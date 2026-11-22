@@ -1,0 +1,66 @@
+site_name: PiNozCam
+site_description: AI print-failure detection that runs on your printer's own board
+site_url: https://pinozcam.readthedocs.io/
+repo_url: https://github.com/DrAlexLiu/OctoPrint-PiNozCam
+repo_name: DrAlexLiu/OctoPrint-PiNozCam
+edit_uri: blob/master/docs/
+
+# docs/index.md and docs/assets/ are generated from README.md and assets/
+# by the pre_build job in .readthedocs.yaml (tools: docs/prepare.sh).
+docs_dir: docs
+exclude_docs: |
+  prepare.sh
+  requirements.txt
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      # Same anchors as GitHub (headings start with an emoji: "#-install").
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.superfences
+  - pymdownx.details
+
+nav:
+  - Home: index.md
+  - User guide:
+      - Camera setup: camera.md
+      - Detection and tuning: detection-and-tuning.md
+      - Telegram and Discord: notifications.md
+      - Performance: performance.md
+      - Rockchip NPU: rockchip-npu.md
+      - Allwinner NPU: allwinner-npu.md
+  - Maintainers:
+      - Installation and runtime pipeline: runtime-install-pipeline.md
+      - Native runtime release: runtime-release.md
+      - Native runtime CI: runtime-ci.md
+      - A733 runtime CI: a733-ci.md
+      - macOS runtime CI: macos-runtime.md
+      - Releasing: releasing.md
+
+validation:
+  links:
+    not_found: warn
+    anchors: warn
