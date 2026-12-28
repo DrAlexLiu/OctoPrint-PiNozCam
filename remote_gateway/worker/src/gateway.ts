@@ -9,14 +9,14 @@
 // The Worker authenticates before it wakes an instance; what it routed
 // arrives in the internal route header (route.ts).
 import { DurableObject } from "cloudflare:workers";
-import { BROWSER_TIMEOUT_MS, CHUNK, CLAIM_GRACE_S, CRED_GRACE_S, FREEZE_S, HEAD_TIMEOUT_MS, HIGH_BYTES, LOW_BYTES, NULL_BODY,
-  UPLOAD_IDLE_MS } from "./constants.ts";
+import { BOARD_STALL_MS, BROWSER_TIMEOUT_MS, CHUNK, CLAIM_GRACE_S, CRED_GRACE_S, FREEZE_S, HEAD_TIMEOUT_MS, HIGH_BYTES,
+  LINK_POLL_MS, LOW_BYTES, NULL_BODY, SILENT_MS, UPLOAD_IDLE_MS } from "./constants.ts";
 import type { Env } from "./env.ts";
 import { boardHeaders } from "./filter.ts";
 import { newGuard, right, waiting, wrong } from "./guard.ts";
 import type { Guard } from "./guard.ts";
 import { KIND_BINARY, KIND_BODY, KIND_TEXT, frame, parseFrame } from "./frames.ts";
-import { encode, parseFromBoard } from "./protocol.ts";
+import { closeCode, encode, parseFromBoard } from "./protocol.ts";
 import type { FromBoard, RequestMeta, ToBoard } from "./protocol.ts";
 import { registry, soleRecord } from "./registry.ts";
 import { CONFLICT_MSG, authRequired, notFound, text, tooManyWrong, unavailable, viewEnded, waitText } from "./responses.ts";
@@ -31,8 +31,9 @@ const dec = new TextDecoder();
 const nowS = (): number => Math.floor(Date.now() / 1000);
 
 type Attachment =
-  // view: what the board said last about signed camera addresses.
-  | { role: "board"; gen: number; printer: string; install: string; view?: boolean }
+  // view: what the board said last about signed camera addresses. credit: it
+  // gives credit for uploads, and each may start with so many bytes.
+  | { role: "board"; gen: number; printer: string; install: string; view?: boolean; credit?: number }
   // install and credVersion: the credentials the socket was opened under.
   | { role: "app"; id: number; install: string; credVersion: number; printer: string };
 
@@ -66,7 +67,10 @@ interface EndReason {
 
 interface StreamState {
   id: number;
-  writer: WritableStreamDefaultWriter<Uint8Array>;
+  // The answer's body, from its head on.
+  writer: WritableStreamDefaultWriter<Uint8Array> | null;
+  readable: ReadableStream<Uint8Array> | null;
+  noBody: boolean; // a HEAD request
   queued: number;
   paused: boolean;
   done: boolean;
@@ -78,6 +82,13 @@ interface StreamState {
   headTimer: number | null;
   uploadStopped: Promise<void>;
   resolveUploadStopped: () => void;
+  // The upload's bytes: sent to the board, on the board (got), and allowed
+  // (limit; null: this board gives no credit). free: allowed from the start.
+  sent: number;
+  got: number;
+  limit: number | null;
+  free: number;
+  creditCame: () => void;
   resolveHead: (m: Head) => void;
 }
 
@@ -105,6 +116,9 @@ export class Gateway extends DurableObject<Env> {
   // list a closing socket for a while. In memory only: after hibernation a
   // closed socket is no longer listed.
   private gone = new WeakSet<WebSocket>();
+  // When a board link last brought a message. In memory only: this object
+  // sleeps after 10 s of silence, so its last ping is about as new.
+  private heard = new WeakMap<WebSocket, number>();
   // The stored Seen; undefined until it was read.
   private seen: Seen | null | undefined;
   // The stored Guard (guard.ts); undefined until it was read.
@@ -258,6 +272,15 @@ export class Gateway extends DurableObject<Env> {
     return rec !== null && rec.install === att.install && this.claimOwner() === att.install;
   }
 
+  // Whether the board's power or network is gone: such a link closes nothing
+  // for a long time. Its pings are answered without waking this object, which
+  // notes the time of the last one; a board that sends protocol pings (before
+  // build 7) leaves no time, and counts as alive.
+  silent(ws: WebSocket): boolean {
+    const ping = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+    return ping !== null && Date.now() - Math.max(ping.getTime(), this.heard.get(ws) ?? 0) > SILENT_MS;
+  }
+
   // The newest valid board connection. Each gets a generation in its
   // attachment (kept across hibernation); a replaced one may still be listed
   // while it closes and must not receive new work.
@@ -277,15 +300,22 @@ export class Gateway extends DurableObject<Env> {
   }
 
   // Close board links that no longer speak for the printer (its record was
-  // replaced or removed, the claim moved), ending the work of the newest.
+  // replaced or removed, the claim moved) or say nothing any more, ending the
+  // work of the newest.
   pruneBoards(): void {
     const all = this.ctx.getWebSockets("board");
     let newest: WebSocket | null = null;
     for (const b of all) if (!newest || boardGen(b) > boardGen(newest)) newest = b;
     for (const b of all) {
-      if (this.boardValid(b)) continue;
-      if (b === newest) this.endAll(503, "the board is no longer registered", false, 1012, "board offline");
-      try { b.close(1008, "identity changed"); } catch { /* closing */ }
+      if (this.gone.has(b)) continue;
+      const valid = this.boardValid(b);
+      if (valid && !this.silent(b)) continue;
+      if (valid) this.gone.add(b);
+      if (b === newest) {
+        const why = valid ? "the board went offline" : "the board is no longer registered";
+        this.endAll(503, why, false, 1012, "board offline");
+      }
+      try { b.close(valid ? 1001 : 1008, valid ? "no sign of life" : "identity changed"); } catch { /* closing */ }
     }
   }
 
@@ -368,7 +398,7 @@ export class Gateway extends DurableObject<Env> {
       }
       return this.openSocket(rm, meta);
     }
-    return this.relayRequest(request, rm);
+    return this.relayRequest(request, rm, (attachment(board) as { credit?: number }).credit);
   }
 
   // Why there is no board: it said remote access is off before it closed,
@@ -429,13 +459,13 @@ export class Gateway extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  async relayRequest(request: Request, meta: RequestMeta): Promise<Response> {
-    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  async relayRequest(request: Request, meta: RequestMeta, credit?: number): Promise<Response> {
     let resolveUploadStopped: () => void = () => {};
     const uploadStopped = new Promise<void>((resolve) => { resolveUploadStopped = resolve; });
     const st: StreamState = {
-      id: meta.id, writer: writable.getWriter(), queued: 0, paused: false, done: false, headSeen: false,
-      reader: null, uploadTimer: null, headTimer: null, uploadStopped, resolveUploadStopped,
+      id: meta.id, writer: null, readable: null, noBody: request.method === "HEAD", queued: 0, paused: false, done: false,
+      headSeen: false, reader: null, uploadTimer: null, headTimer: null, uploadStopped, resolveUploadStopped,
+      sent: 0, got: 0, limit: credit ?? null, free: credit ?? 0, creditCame: () => {},
       resolveHead: () => {},
     };
     const head = new Promise<Head>((resolve) => {
@@ -448,10 +478,8 @@ export class Gateway extends DurableObject<Env> {
         resolve(m);
       };
     });
-    // The client went away (or the stream failed): stop the board's upstream read.
-    st.writer.closed.catch(() => this.abandon(st));
-    // The same before the head: an app gives up after 5 to 10 s, and what
-    // still waits on the board for it must not reach OctoPrint.
+    // The client went away before the head: an app gives up after 5 to 10 s,
+    // and what still waits on the board for it must not reach OctoPrint.
     request.signal?.addEventListener("abort", () => this.abandon(st));
     this.streams.set(meta.id, st);
 
@@ -476,11 +504,57 @@ export class Gateway extends DurableObject<Env> {
     }
     const out = new Headers();
     for (const [k, v] of res.headers || []) out.append(k, v);
-    if (NULL_BODY.has(res.status) || request.method === "HEAD") {
+    if (!st.readable) {
       this.abandon(st);
       return new Response(null, { status: res.status, headers: out });
     }
-    return new Response(readable, { status: res.status, headers: out });
+    // What OctoPrint compressed already goes out as it is.
+    const encodeBody = out.has("content-encoding") ? "manual" : "automatic";
+    return new Response(st.readable, { status: res.status, headers: out, encodeBody });
+  }
+
+  // The body of an answer, from its head on; none for HEAD, 204 and 304. With
+  // the length the client knows how much comes, and one that ends too early
+  // breaks off there instead of looking whole.
+  openBody(st: StreamState, status: number, length: number | undefined): void {
+    if (st.headSeen || st.noBody || NULL_BODY.has(status)) return;
+    const { readable, writable } = length === undefined ? new TransformStream<Uint8Array, Uint8Array>()
+      : new FixedLengthStream(length);
+    st.readable = readable;
+    st.writer = writable.getWriter();
+    // The client went away (or the stream failed): stop the board's upstream read.
+    st.writer.closed.catch(() => this.abandon(st));
+  }
+
+  // How many bytes of an upload the board does not have yet. One that gives no
+  // credit (before build 7) says nothing: then what still waits here for its
+  // link, or 0 where the runtime cannot tell.
+  private behind(st: StreamState): number {
+    return st.limit === null ? this.board()?.bufferedAmount ?? 0 : st.sent - st.got;
+  }
+
+  // Wait while `held`. Without this wait an upload that comes faster than the
+  // board's link takes it would pile up in this object's memory, and all that
+  // the board is told meanwhile would wait behind it. False once the request
+  // has ended; the board takes nothing for BOARD_STALL_MS: 504.
+  private async taken(st: StreamState, held: () => boolean): Promise<boolean> {
+    let before = this.behind(st), moved = Date.now();
+    while (!st.headSeen && held()) {
+      let timer: number | null = null;
+      const news = new Promise<void>((resolve) => {
+        st.creditCame = resolve;
+        timer = setTimeout(resolve, st.limit === null ? LINK_POLL_MS : 1000);
+      });
+      await Promise.race([news, st.uploadStopped]);
+      clearTimeout(timer);
+      const now = this.behind(st);
+      if (now < before) moved = Date.now();
+      else if (Date.now() - moved >= BOARD_STALL_MS) {
+        this.endStream(st, { status: 504, msg: "the board takes nothing of the upload" }, true);
+      }
+      before = now;
+    }
+    return !st.headSeen;
   }
 
   // Relay the client's body to the board in CHUNK frames, then req_end.
@@ -488,7 +562,9 @@ export class Gateway extends DurableObject<Env> {
   // answer or error from the board, board replacement or loss, a password
   // change (all cancel the reader, so a read pending on a silent client
   // returns at once), a send to the board that fails, the client breaking
-  // off, or UPLOAD_IDLE_MS without a byte from the client.
+  // off, UPLOAD_IDLE_MS without a byte from the client, or a board that takes
+  // no more. Returns when the board has all of it: the time for its answer
+  // starts there.
   async upload(st: StreamState, body: ReadableStream<Uint8Array>): Promise<void> {
     const reader = body.getReader();
     st.reader = reader;
@@ -500,15 +576,19 @@ export class Gateway extends DurableObject<Env> {
     // Also stops a reader that does not honour cancel() at once.
     const stopped = st.uploadStopped.then((): ReadableStreamReadResult<Uint8Array> => ({ done: true, value: undefined }));
     try {
-      idle();
       for (;;) {
+        idle();
         const { value, done } = await Promise.race([reader.read(), stopped]);
         if (done || st.headSeen) break;
-        idle();
+        clearTimeout(st.uploadTimer); // now the client waits for the board
         for (let off = 0; off < value.byteLength; off += CHUNK) {
-          if (!this.toBoard(frame(KIND_BODY, st.id, value.subarray(off, off + CHUNK)))) {
+          const part = value.subarray(off, off + CHUNK);
+          const held = (): boolean => st.limit === null ? this.behind(st) > HIGH_BYTES : st.sent + part.byteLength > st.limit;
+          if (!await this.taken(st, held)) return;
+          if (!this.toBoard(frame(KIND_BODY, st.id, part))) {
             return this.endStream(st, { status: 502, msg: "the board went offline during the upload" }, false);
           }
+          st.sent += part.byteLength;
         }
       }
     } catch {
@@ -520,8 +600,10 @@ export class Gateway extends DurableObject<Env> {
     }
     if (st.headSeen) return;
     if (!this.toBoard({ op: "req_end", id: st.id })) {
-      this.endStream(st, { status: 502, msg: "the board went offline during the upload" }, false);
+      return this.endStream(st, { status: 502, msg: "the board went offline during the upload" }, false);
     }
+    // For what fits into the free bytes the board does not write a credit.
+    await this.taken(st, () => st.limit === null ? this.behind(st) > CHUNK : st.sent > st.free && st.got < st.sent);
   }
 
   // Stop relaying the client's upload: no more reads, no idle deadline.
@@ -551,8 +633,10 @@ export class Gateway extends DurableObject<Env> {
     const answer: Head = { op: "err", status: (err && err.status) || 502, msg: (err && err.msg) || "the board sent no answer" };
     if (err && err.state) answer.state = err.state;
     st.resolveHead(answer);
-    if (err) st.writer.abort(err.msg).catch(() => {});
-    else st.writer.close().catch(() => {});
+    // close() of a body that is shorter than its head said fails, and the
+    // client sees it break off.
+    if (err) st.writer?.abort(err.msg).catch(() => {});
+    else st.writer?.close().catch(() => {});
     if (cancel) this.toBoard({ op: "cancel", id: st.id });
   }
 
@@ -561,6 +645,7 @@ export class Gateway extends DurableObject<Env> {
   }
 
   write(st: StreamState, payload: Uint8Array): void {
+    if (!st.writer) return; // before the head, or an answer without a body
     const n = payload.byteLength;
     st.queued += n;
     st.writer.write(payload).then(() => {
@@ -579,9 +664,11 @@ export class Gateway extends DurableObject<Env> {
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const att = attachment(ws);
     if (att.role === "board") {
-      // A replaced connection may still deliver queued messages; its work is
-      // gone. A link that no longer speaks for the printer is closed.
-      if (this.replaced(ws)) return;
+      // A replaced connection, or one given up as silent, may still deliver
+      // queued messages; its work is gone. A link that no longer speaks for
+      // the printer is closed.
+      if (this.gone.has(ws) || this.replaced(ws)) return;
+      this.heard.set(ws, Date.now());
       if (!this.boardValid(ws)) return this.pruneBoards();
       return this.fromBoard(message, ws);
     }
@@ -629,17 +716,25 @@ export class Gateway extends DurableObject<Env> {
       if (m.state === "view on" || m.state === "view off") {
         ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attachment), view: m.state === "view on" });
       }
+      const credit = /^credit (\d{1,9})$/.exec(m.state);
+      if (credit) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attachment), credit: Number(credit[1]) });
       return;
     }
     if (m.op === "ws_close") {
       for (const app of this.ctx.getWebSockets("a" + m.id)) {
-        try { app.close(1000, "closed by OctoPrint"); } catch { /* closing */ }
+        const why = m.code === undefined ? "connection to OctoPrint lost" : "closed by OctoPrint";
+        try { app.close(closeCode(m.code), why); } catch { /* closing */ }
       }
       return;
     }
     const st = this.streams.get(m.id);
     if (!st) return;
-    if (m.op === "res") {
+    if (m.op === "credit") {
+      st.got = Math.max(st.got, m.got);
+      if (st.limit !== null) st.limit = Math.max(st.limit, m.n);
+      st.creditCame();
+    } else if (m.op === "res") {
+      this.openBody(st, m.status, m.length);
       st.resolveHead(m);
     } else if (m.op === "end") {
       this.endStream(st, null, false);

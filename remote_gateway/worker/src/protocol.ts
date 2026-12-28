@@ -3,7 +3,7 @@
 // side is octoprint_pinozcam/gateway/board.py.
 //
 //   to the board:   hello, req, req_end, ws, ws_close, cancel, pause, resume, note
-//   from the board: res, end, err, ws_close, drop_clients, state
+//   from the board: res, end, err, credit, ws_close, drop_clients, state
 //
 // Unknown ops and unknown fields from the board are ignored.
 
@@ -44,10 +44,14 @@ export type ToBoard =
   | { op: "note"; msg: string };
 
 export type FromBoard =
-  | { op: "res"; id: number; status: number; headers: HeaderPairs }
+  // length: of the body, if the board passes it on as OctoPrint sends it.
+  | { op: "res"; id: number; status: number; headers: HeaderPairs; length?: number }
   | { op: "end"; id: number }
   | { op: "err"; id: number; status?: number; msg?: string; state?: string }
-  | { op: "ws_close"; id: number }
+  // Of an upload: the board has the first `got` bytes, and may be sent `n`.
+  | { op: "credit"; id: number; got: number; n: number }
+  // code: OctoPrint's own; none if its socket broke or never opened.
+  | { op: "ws_close"; id: number; code?: number }
   | { op: "drop_clients" }
   | { op: "state"; state: string };
 
@@ -56,6 +60,7 @@ export function encode(m: ToBoard): string {
 }
 
 const isId = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
+const isSize = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
 function isHeaderPairs(v: unknown): v is HeaderPairs {
   return Array.isArray(v) && v.every((p) => Array.isArray(p) && p.length === 2
@@ -73,7 +78,8 @@ export function parseFromBoard(text: string): FromBoard | null {
   switch (o["op"]) {
     case "res":
       return isId(o["id"]) && typeof o["status"] === "number" && (o["headers"] === undefined || isHeaderPairs(o["headers"]))
-        ? { op: "res", id: o["id"], status: o["status"], headers: (o["headers"] as HeaderPairs | undefined) ?? [] }
+        ? { op: "res", id: o["id"], status: o["status"], headers: (o["headers"] as HeaderPairs | undefined) ?? [],
+          ...(isSize(o["length"]) ? { length: o["length"] } : {}) }
         : null;
     case "end":
       return isId(o["id"]) ? { op: "end", id: o["id"] } : null;
@@ -85,8 +91,11 @@ export function parseFromBoard(text: string): FromBoard | null {
       if (typeof o["state"] === "string") out.state = o["state"];
       return out;
     }
+    case "credit":
+      return isId(o["id"]) && isSize(o["got"]) && isSize(o["n"])
+        ? { op: "credit", id: o["id"], got: o["got"], n: o["n"] } : null;
     case "ws_close":
-      return isId(o["id"]) ? { op: "ws_close", id: o["id"] } : null;
+      return isId(o["id"]) ? { op: "ws_close", id: o["id"], ...(isSize(o["code"]) ? { code: o["code"] } : {}) } : null;
     case "drop_clients":
       return { op: "drop_clients" };
     case "state":
@@ -94,4 +103,14 @@ export function parseFromBoard(text: string): FromBoard | null {
     default:
       return null;
   }
+}
+
+// The code an app's socket is closed with when OctoPrint's is: OctoPrint's
+// own, if a close frame may carry it, else 1012 (service restart). OctoPrint's
+// page connects again after every code but 1000, so it gets that one only
+// from OctoPrint itself.
+export function closeCode(code: number | undefined): number {
+  const sendable = code !== undefined
+    && ((code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999));
+  return sendable ? code : 1012;
 }

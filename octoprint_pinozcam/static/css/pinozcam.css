@@ -250,6 +250,11 @@
     overflow-wrap: anywhere;
 }
 
+/* Bootstrap keeps code on one line, a URL too. */
+.pinozcam-help-text code {
+    white-space: normal;
+}
+
 .pinozcam-help-text ul {
     margin: 0;
     padding-left: 1.2em;

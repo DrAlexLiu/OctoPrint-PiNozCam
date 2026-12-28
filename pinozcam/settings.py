@@ -80,6 +80,7 @@ class SettingsMixin(SettingsStoreMixin):
         id_checks = {
             "telegramChatID": credentials.telegram_chat_id_error,
             "discordChannelID": credentials.discord_channel_id_error,
+            "webhookURL": credentials.webhook_url_error,
         }
         for key, validate in id_checks.items():
             if key not in cleaned:
@@ -281,6 +282,12 @@ class SettingsMixin(SettingsStoreMixin):
         new_enable_discord = schema.parse_bool(
             data.get("enableDiscord", self.enable_discord),
             self.enable_discord)
+        new_enable_webhook = schema.parse_bool(
+            data.get("enableWebhook", self.enable_webhook),
+            self.enable_webhook)
+        new_webhook_picture = schema.parse_bool(
+            data.get("webhookPicture", self.webhook_picture),
+            self.webhook_picture)
         new_action = int(data.get("action", self.action))
         new_ai_start_delay = int(data.get("aiStartDelay", self.ai_start_delay))
         new_img_sensitivity = float(data.get(
@@ -319,6 +326,8 @@ class SettingsMixin(SettingsStoreMixin):
         new_discord_bot_token = data.get("discordBotToken", self.discord_bot_token)
         new_discord_channel_id = data.get(
             "discordChannelID", self.discord_channel_id)
+        new_webhook_url = data.get("webhookURL", self.webhook_url)
+        credentials.hide_webhook_url(new_webhook_url)
 
         # Clamp server-side; img_sensitivity is a C++ divisor.
         new_img_sensitivity = min(1.0, max(1e-4, new_img_sensitivity))
@@ -343,6 +352,9 @@ class SettingsMixin(SettingsStoreMixin):
                 new_discord_bot_token != self.discord_bot_token
                 or new_discord_channel_id != self.discord_channel_id
                 or new_enable_discord != self.enable_discord)
+            if (new_webhook_url != self.webhook_url
+                    or new_enable_webhook != self.enable_webhook):
+                self.webhook_failed = False
             detection_before = self._detection_inputs()
             self.enable_AI = new_enable_AI
             self.debug_logging = new_debug_logging
@@ -370,6 +382,9 @@ class SettingsMixin(SettingsStoreMixin):
             self.telegram_chat_id = new_telegram_chat_id
             self.discord_bot_token = new_discord_bot_token
             self.discord_channel_id = new_discord_channel_id
+            self.enable_webhook = new_enable_webhook
+            self.webhook_url = new_webhook_url
+            self.webhook_picture = new_webhook_picture
             # Rebuild the active source only when its URL changes.
             if camera_source_changed:
                 self._camera_source_generation += 1
@@ -390,7 +405,8 @@ class SettingsMixin(SettingsStoreMixin):
         return telegram_changed, discord_changed, detection_changed
 
     def set_channel_enabled(self, channel, on):
-        """Switch Telegram or Discord on or off from its status chip.
+        """Switch Telegram, Discord or the webhook on or off from its
+        status chip.
 
         Only that switch: a full settings save also retires the frame
         buffer and re-runs camera setup, which a click on a chip must not.
@@ -400,7 +416,8 @@ class SettingsMixin(SettingsStoreMixin):
         not provably unchanged.
         """
         key, attr = {"telegram": ("enableTelegram", "enable_telegram"),
-                     "discord": ("enableDiscord", "enable_discord")}[channel]
+                     "discord": ("enableDiscord", "enable_discord"),
+                     "webhook": ("enableWebhook", "enable_webhook")}[channel]
         on = bool(on)
         # The stored and the runtime value change together: an older click
         # finishing after a newer one must not leave them apart. Stored
@@ -415,7 +432,10 @@ class SettingsMixin(SettingsStoreMixin):
                 if changed:
                     self._revoke_confirms(channel)
                     self.action_tracker.retire_channel(channel)
-            if changed:
+                    if channel == "webhook":
+                        self.webhook_failed = False
+            # The webhook has nothing to set up.
+            if changed and channel != "webhook":
                 self.start_channel_setup(telegram=channel == "telegram",
                                          discord=channel == "discord",
                                          welcome=True)
@@ -434,6 +454,7 @@ class SettingsMixin(SettingsStoreMixin):
         return {"at": at,
                 "enabled": {"telegram": bool(self.enable_telegram),
                             "discord": bool(self.enable_discord),
+                            "webhook": bool(self.enable_webhook),
                             "remote": schema.parse_bool(
                                 self.setting_get("enableRemote"), False)}}
 
@@ -482,6 +503,7 @@ class SettingsMixin(SettingsStoreMixin):
                 continue
             setattr(self, setting.attr,
                     self._coerce(setting, self.setting_get(setting.key)))
+        credentials.hide_webhook_url(self.webhook_url)
         self.apply_log_level()
         self._ensure_printer_id()
 

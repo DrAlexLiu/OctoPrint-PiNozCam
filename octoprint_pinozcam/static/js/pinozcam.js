@@ -363,11 +363,29 @@ $(function () {
             },
             "Discord Channel ID must be 17-19 digits, at most 9223372036854775807.");
 
+        self.currentEnableWebhook = ko.observable();
+        self.newEnableWebhook = ko.observable();
+        self.currentWebhookURL = ko.observable();
+        self.newWebhookURL = validatedOptionalId(
+            undefined, {
+                // A scheme, a login if there is one, a host and perhaps a
+                // port, 1 to 65535: as credentials.webhook_url_error. Only
+                // an IPv6 address has brackets.
+                test: function (v) {
+                    var m = /^https?:\/\/(?:[^\/?#\[\]]*@)?(?:\[[\da-f]*:[\da-f]*:[\da-f.:]*(?:%[^\]\/?#\s]+)?\]|[^\/?#@:\s\[\]]+)(?::(\d*))?(?:[\/?#]|$)/i.exec(v);
+                    return !!m && (!m[1] || (+m[1] > 0 && +m[1] < 65536));
+                }
+            },
+            "Webhook URL must start with http:// or https:// and have a host.");
+        self.showWebhookURL = ko.observable(false);
+        self.currentWebhookPicture = ko.observable();
+        self.newWebhookPicture = ko.observable();
+
         self.currentEnableRemote = ko.observable();
         self.newEnableRemote = ko.observable();
         self.currentDebugLogging = ko.observable();
         self.newDebugLogging = ko.observable();
-        // "Alert only" with no chat channel on sends nothing anywhere: the
+        // "Alert only" with no alert channel on sends nothing anywhere: the
         // settings page says so under Action on Failure.
         self.alertOnlyNoChannel = ko.pureComputed(function () {
             function on(enabled, token, id) {
@@ -375,7 +393,8 @@ $(function () {
             }
             return self.newAction() === "0"
                 && !on(self.newEnableTelegram, self.newTelegramBotToken, self.newTelegramChatId)
-                && !on(self.newEnableDiscord, self.newDiscordBotToken, self.newDiscordChannelID);
+                && !on(self.newEnableDiscord, self.newDiscordBotToken, self.newDiscordChannelID)
+                && !(self.newEnableWebhook() && trimmedString(self.newWebhookURL()));
         });
 
         self.aiImage = ko.observable("");
@@ -1177,7 +1196,7 @@ $(function () {
         self.aiChipClass = ko.computed(function () {
             return "chip " + (AI_CLASS[self.aiState()] || "chip-off");
         });
-        // An administrator's click on the Telegram, Discord or remote-access
+        // An administrator's click on the Telegram, Discord, webhook or remote
         // chip opens that feature's settings. Switching happens only there,
         // with its checkbox and Save: a chip that switches on a click is too
         // easy to hit by accident. Settings are administrator-only, so the
@@ -1217,12 +1236,14 @@ $(function () {
                                       self.newEnableTelegram, "enableTelegram");
             var discord = syncSwitch(on.discord, self.currentEnableDiscord,
                                      self.newEnableDiscord, "enableDiscord");
+            var webhook = syncSwitch(on.webhook, self.currentEnableWebhook,
+                                     self.newEnableWebhook, "enableWebhook");
             var gateway = syncSwitch(on.remote, self.currentEnableRemote,
                                      self.newEnableRemote, "enableRemote");
             // OctoPrint's Save sends only what differs from its last reading.
             // Without a new one it would not send a switch that the user sets
             // back to the old value. true: OctoPrint keeps its own edits.
-            if (telegram || discord || gateway) self.settingsViewModel.requestData(true);
+            if (telegram || discord || webhook || gateway) self.settingsViewModel.requestData(true);
         };
 
         self.discordStatus = ko.observable("UNSET");
@@ -1251,6 +1272,28 @@ $(function () {
         });
         self.discordChipClick = function () {
             self.openSettingsAt("notify", "pinozcam-section-discord");
+        };
+
+        // A webhook only sends, so nothing connects. ERROR: the last message
+        // failed. The chip is hidden while no address is set (UNSET).
+        self.webhookStatus = ko.observable("UNSET");
+        var WEBHOOK_LABEL = {OFF: "off", ON: "on", MUTED: "muted", ERROR: "failed"};
+        var WEBHOOK_CLASS = {OFF: "chip-off", ON: "chip-on", MUTED: "chip-warm",
+                             ERROR: "chip-hot"};
+        self.webhookChipText = ko.computed(function () {
+            return WEBHOOK_LABEL[self.webhookStatus()] || "not set";
+        });
+        self.webhookChipClass = ko.computed(function () {
+            return "chip " + (WEBHOOK_CLASS[self.webhookStatus()] || "chip-off")
+                + (self.canSwitch() ? " chip-click" : "");
+        });
+        self.webhookChipTitle = ko.computed(function () {
+            var failed = self.webhookStatus() === "ERROR";
+            return "Custom Webhook alerts" + (failed ? ": the last message failed" : "")
+                + (self.canSwitch() ? OPEN_HINT : "");
+        });
+        self.webhookChipClick = function () {
+            self.openSettingsAt("notify", "pinozcam-section-webhook");
         };
 
         function tester(url, busy, result, okFlag, badFlag, draft) {
@@ -1341,6 +1384,19 @@ $(function () {
             self.testDiscordOk, self.testDiscordBad,
             {discordBotToken: self.newDiscordBotToken,
              discordChannelID: self.newDiscordChannelID,
+             customSnapshotURL: self.newCustomSnapshotURL});
+
+        self.testWebhookBusy = ko.observable(false);
+        self.testWebhookResult = ko.observable("");
+        self.testWebhookOk = ko.observable(false);
+        self.testWebhookBad = ko.observable(false);
+        self.testWebhookLabel = ko.observable("Test webhook");
+        self.testWebhook = tester(
+            "plugin/pinozcam/test_notify?channel=webhook",
+            self.testWebhookBusy, self.testWebhookResult,
+            self.testWebhookOk, self.testWebhookBad,
+            {webhookURL: self.newWebhookURL,
+             webhookPicture: self.newWebhookPicture,
              customSnapshotURL: self.newCustomSnapshotURL});
 
         // The PiNozCam tab's remote-access chip (remote_fixed.py's state,
@@ -1459,7 +1515,7 @@ $(function () {
         // dialogOpened). One that still runs stays, its answer comes while
         // the user looks.
         var TESTS = ["testSnapshot", "testInference", "testTelegram",
-                     "testDiscord"];
+                     "testDiscord", "testWebhook"];
         // OctoPrint closes the settings when the answer to Save comes. If the
         // user closed them before that, as can happen on a slow board, this
         // second closing leaves a dialog behind without its smallest height,
@@ -1498,6 +1554,7 @@ $(function () {
         self.onSettingsHidden = function () {
             self.showTelegramBotToken(false);
             self.showDiscordBotToken(false);
+            self.showWebhookURL(false);
             if (!self._saveRefused) self._dropEdits();
             self._saveRefused = false;
             if (remote) remote.dialogClosed();
@@ -1830,6 +1887,9 @@ $(function () {
             telegramChatID: trimmedString,
             discordBotToken: text,
             discordChannelID: trimmedString,
+            enableWebhook: flag,
+            webhookURL: trimmedString,
+            webhookPicture: flag,
             enableRemote: flag,
             debugLogging: flag
         };
@@ -1842,6 +1902,8 @@ $(function () {
             cpuSpeedControl: String,
             enableTelegram: flag,
             enableDiscord: flag,
+            enableWebhook: flag,
+            webhookPicture: flag,
             enableRemote: flag,
             debugLogging: flag
         };
@@ -2028,6 +2090,7 @@ $(function () {
                                     || r.telegramState === "muted"
                                     || r.telegramState === "starting");
                     self.discordStatus(r.discordStatus || "UNSET");
+                    self.webhookStatus(r.webhookStatus || "UNSET");
                     self._setRemoteState(r.remote || null);
                     self._setSwitches(r.switches);
                     self.cpuTemperature(r.cpuTemperature);
@@ -2178,6 +2241,7 @@ $(function () {
             newNotifyInterval: "notify",
             newTelegramChatId: "notify",
             newDiscordChannelID: "notify",
+            newWebhookURL: "notify",
             newRemotePrinterName: "remote",
             newRemoteAppUser: "remote",
             newRemoteAppPassword: "remote"
@@ -2278,6 +2342,28 @@ $(function () {
             }
         };
     }
+
+    // Cloudflare refuses a request over 100 MiB. OctoPrint would send the whole
+    // file and then only say that the upload failed. The form around the file
+    // needs some of the space.
+    var REMOTE_UPLOAD_MAX = 100 * 1024 * 1024 - 64 * 1024;
+
+    // Why this file cannot go through the remote address, or null.
+    function remoteUploadProblem(host, size) {
+        if (!/\.workers\.dev$/i.test(host) || !(size > REMOTE_UPLOAD_MAX)) return null;
+        return "This file has " + Math.ceil(size / 1048576) + " MB. Through the remote "
+            + "address, Cloudflare accepts files up to 100 MB. Open OctoPrint in your "
+            + "home network and upload the file there.";
+    }
+
+    $(document).on("fileuploadsubmit", function (event, data) {
+        var file = (data && data.files && data.files[0]) || {};
+        var problem = remoteUploadProblem(window.location.hostname, file.size);
+        if (!problem) return;
+        event.preventDefault();
+        new PNotify({title: "File too large: " + file.name, title_escape: true,
+                     text: problem, type: "error", hide: false});
+    });
 
     OCTOPRINT_VIEWMODELS.push([
         PiNozCAMViewModel,

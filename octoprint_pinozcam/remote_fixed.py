@@ -78,7 +78,7 @@ PUSH_IDLE_SECONDS = 2.0  # the push loop looks again at least this often
 CONTROL_NAME = "control.json"
 RUN_DIR_NAME = "gateway"  # <plugin data folder>/gateway/
 AUTO_OFF_CHECK_SECONDS = 5
-AUTO_OFF_MAX_MINUTES = 43200  # 30 days, as remoteAutoOffMinutes in settings_schema.py
+AUTO_OFF_MAX_MINUTES = 129600  # 90 days, as remoteAutoOffMinutes in settings_schema.py
 LINK_WAIT_SECONDS = 10  # a Test gives a board that was just switched on this long to connect
 # The board's lease on "on" (control.json "leaseUntil"). The plugin renews it
 # while it runs; once it stops (OctoPrint crashed or was killed, the plugin

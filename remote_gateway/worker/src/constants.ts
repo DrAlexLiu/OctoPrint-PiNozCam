@@ -39,6 +39,14 @@ export const BROWSER_TIMEOUT_MS = 90000;
 // the board: the 60 s board.py gives a slow phone that pauses a download
 // (BODY_STALL_SECONDS).
 export const UPLOAD_IDLE_MS = 60000;
+// An upload of which the board takes nothing for this long is ended (504).
+export const BOARD_STALL_MS = 60000;
+// How often an upload looks whether the board's link has taken what waits,
+// when the board itself does not say so (before build 7).
+export const LINK_POLL_MS = 20;
+// The board pings every 25 s. One that was heard for so long no more, three
+// pings and a little, has lost its power or its network.
+export const SILENT_MS = 90000;
 // A claim whose owner has no active record for the name can be taken over
 // after this long: the time a new record needs to reach the Worker after its
 // claim.

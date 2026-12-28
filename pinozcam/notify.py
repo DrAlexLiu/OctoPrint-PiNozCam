@@ -2,8 +2,9 @@
 
 Telegram and Discord, each configured by one credential pair -- a bot token
 plus a chat or channel id -- and each interactive: messages carry buttons and
-clicks come back. Also the credential redaction every log line on these paths
-goes through, because both services put the URL -- which IS the credential --
+clicks come back. The webhook (webhook.py), configured by one address, is
+one-way. Also the credential redaction every log line on these paths
+goes through, because the services put the URL -- which IS the credential --
 into their exception messages.
 
 Part of the shared core: the printer is reached only through the platform
@@ -18,7 +19,7 @@ import threading
 import time
 from io import BytesIO
 
-from . import credentials
+from . import credentials, webhook
 from .discord_bot import DiscordBot
 from .discord_bot import buttons as discord_buttons
 from .discord_bot import confirm_buttons as discord_confirm_buttons
@@ -320,6 +321,7 @@ class NotifyMixin:
         credentials.telegram_chat_id_error)
     discord_channel_id_error = staticmethod(
         credentials.discord_channel_id_error)
+    webhook_url_error = staticmethod(credentials.webhook_url_error)
 
     def _timed(self, what, fn):
         """Run fn, log elapsed time and return its result with milliseconds."""
@@ -773,6 +775,11 @@ class NotifyMixin:
                            and self.channel_setup_running("discord")))),
              bool(self.alerts_muted),
              self._send_discord),
+            ("webhook",
+             bool(self.enable_webhook and self.webhook_url
+                  and not self.webhook_url_error(self.webhook_url)),
+             bool(self.alerts_muted),
+             self._send_webhook),
         )
 
     def _send_telegram(self, caption, image, buttons, silent, bot=None,
@@ -804,6 +811,50 @@ class NotifyMixin:
         return self.discord_deliver(bot=bot, image=image, caption=caption,
                                     components=components, silent=silent)
 
+    def _send_webhook(self, caption, image, buttons, silent, payload):
+        """One message to the saved webhook, which has no buttons and no
+        silent messages; `payload` has the caption. Returns False when it was
+        switched off since."""
+        with self.lock:
+            on, url = self.enable_webhook, self.webhook_url
+        if not (on and url):
+            return False
+        self.webhook_post(url, payload, image)
+        return True
+
+    def webhook_payload(self, event, caption, earlier=False):
+        """The JSON object of one message, without its picture.
+
+        Made with the message and not with each try: the next print can run
+        at a later one. `earlier`: the message itself is about an earlier
+        print, so it names neither the file nor the state of the one that
+        runs now.
+        """
+        status = printer_status_or_unknown(self, self._logger)
+        state, file = status.state, status.file
+        if event == "printer_lost":
+            # The platform's job went with the printer.
+            file = self.print_file or file
+        if earlier:
+            state = file = None
+        return webhook.build_payload(
+            event, caption, self.printer_label(),
+            file.name if file is not None else None,
+            None if state == PrinterState.UNKNOWN else state,
+            self.action, self.plugin_version())
+
+    def webhook_post(self, url, payload, image):
+        """POST one message to `url`, a saved or an unsaved address. Raises
+        webhook.WebhookError."""
+        failed = True
+        try:
+            webhook.send(url, payload, image)
+            failed = False
+        finally:
+            with self.lock:
+                if url == self.webhook_url:
+                    self.webhook_failed = failed
+
     # Messages one medium may have waiting. Small on purpose: this is an
     # alert channel, not a mail spool, and a backlog of stale spaghetti
     # warnings helps nobody. Overflow drops the OLDEST -- see _enqueue.
@@ -818,7 +869,7 @@ class NotifyMixin:
             try:
                 if job is None:                     # shutdown sentinel
                     return
-                caption, image, buttons, silent, receipt = job
+                caption, image, buttons, silent, receipt, extra = job
                 if self.shutting_down.is_set():
                     if receipt is not None:
                         receipt.report(False)
@@ -827,7 +878,7 @@ class NotifyMixin:
                 started = time.monotonic()
                 for attempt in range(1, self.NOTIFY_SEND_ATTEMPTS + 1):
                     try:
-                        if send(caption, image, buttons, silent):
+                        if send(caption, image, buttons, silent, *extra):
                             sent = True
                             self._logger.info(
                                 "%s message sent in %.1f s (try %d, %s).",
@@ -990,7 +1041,7 @@ class NotifyMixin:
         if self._tell_no_more(again) and not self.shutting_down.is_set():
             again()
 
-    def _notify_lasting(self, text, again):
+    def _notify_lasting(self, text, again, event):
         """Queue a notice about a state that lasts, outside the alert quota.
         If no chat gets it, `again()` is called later (_tell_later). Never
         under self.lock."""
@@ -1001,7 +1052,7 @@ class NotifyMixin:
                 self._tell_later(again)
         self._tell_no_more(again)               # this notice is the newest
         attempted, _ = self.notify_all(text, buttons=True, wait=False,
-                                       on_settled=settled)
+                                       on_settled=settled, event=event)
         if not attempted and self.alerts_muted:
             self._tell_later(again, muted=True)
 
@@ -1018,15 +1069,20 @@ class NotifyMixin:
 
     def notify_all(self, caption, image=None, buttons=False, silent=False,
                    respect_mute=True, respect_confirm=False, only=None,
-                   wait=True, on_settled=None, on_held=None):
+                   wait=True, on_settled=None, on_held=None, event="message",
+                   earlier=False):
         """Send one message through every configured medium.
 
         Returns ``(attempted, delivered)``. With ``wait=False``, ``delivered``
         counts jobs accepted by workers, not messages delivered by transports.
         When supplied, ``on_settled(any_sent)`` reports the final result once
-        all queued calls finish. ``only`` limits the targeted media.
+        all queued calls finish; the webhook's counts only when no chat is a
+        target. ``only`` limits the targeted media.
         ``on_held(name)`` is called for each medium that only an open Yes/No
         question keeps the message from, before anything is sent.
+        ``event`` is the kind of message and ``earlier`` says that it is
+        about an earlier print; only the webhook tells them
+        (webhook_payload).
         """
         if self.shutting_down.is_set():
             return 0, 0
@@ -1053,11 +1109,20 @@ class NotifyMixin:
                     on_held(name)
                 continue
             attempted += 1
+            picture, extra = image, ()
+            if name == "webhook":
+                picture = image if self.webhook_picture else None
+                try:
+                    extra = (self.webhook_payload(event, caption, earlier),)
+                except Exception:                           # noqa: BLE001
+                    # The chats still get theirs.
+                    self._logger.exception("The webhook message failed.")
+                    continue
             if not wait:
-                targets.append((name, send))
+                targets.append((name, send, picture, extra))
                 continue
             try:
-                sent = send(caption, image, buttons, silent)
+                sent = send(caption, picture, buttons, silent, *extra)
                 self._logger.info("Message to %s %s.", name,
                                   "sent" if sent else "not sent")
                 if sent:
@@ -1070,15 +1135,23 @@ class NotifyMixin:
             # job is queued: a worker can report the moment its job lands,
             # and an expected count still growing at that point would fire
             # on_settled early. Hence the two phases.
-            receipt = None
+            #
+            # Next to a chat the webhook does not count: a receiver in the
+            # home network also answers while no chat can be reached, and
+            # one that hangs would hold back the chats' result.
+            counted = {target[0] for target in targets}
+            if len(counted) > 1:
+                counted.discard("webhook")
+            settling = None
             if on_settled is not None:
-                receipt = AlertReceipt(len(targets), on_settled,
-                                       self._logger)
-            for name, send in targets:
+                settling = AlertReceipt(len(counted), on_settled,
+                                        self._logger)
+            for name, send, picture, extra in targets:
+                receipt = settling if name in counted else None
                 try:
                     accepted = self._enqueue(
                         name, send,
-                        (caption, image, buttons, silent, receipt))
+                        (caption, picture, buttons, silent, receipt, extra))
                 except Exception as exc:                  # noqa: BLE001
                     self._logger.error(
                         "%s message could not be queued: %s", name,
@@ -1416,6 +1489,17 @@ class NotifyMixin:
         if bot.connected:
             return "ON"
         return "FAILED" if bot.last_error else "CONNECTING"
+
+    def _webhook_status(self):
+        """The webhook's status chip: UNSET without an address, OFF when
+        switched off, ERROR when the last message did not arrive."""
+        if not self.webhook_url:
+            return "UNSET"
+        if not self.enable_webhook:
+            return "OFF"
+        if self.webhook_failed or self.webhook_url_error(self.webhook_url):
+            return "ERROR"
+        return "MUTED" if self.alerts_muted else "ON"
 
     def check_reply(self):
         """Build the shared Telegram/Discord camera and printer reply."""

@@ -135,9 +135,9 @@ pictures. Only OctoApp can have direct video too: see
 **Press Test** in **Settings → PiNozCam → AI Detection → Camera**. The answer
 says what is wrong.
 
-**During a print** you get a message in Telegram or Discord when no picture came
-for 30 seconds, and when the camera is back. In between, the AI sees nothing,
-but the print continues.
+**During a print** you get a message in Telegram, in Discord or from the webhook
+when no picture came for 30 seconds, and when the camera is back. In between, the
+AI sees nothing, but the print continues.
 
 ### No picture on an iPhone, iPad or in Safari
 

@@ -76,14 +76,14 @@
     {% endcall %}
 
     <div class="pinozcam-action-gap">
-    {% call f.select(_('Action on Failure'), 'newAction', 'help-action-on-failure', options=[('0', _('Alert only (Telegram/Discord)')), ('1', _('Pause')), ('2', _('Stop'))]) %}
+    {% call f.select(_('Action on Failure'), 'newAction', 'help-action-on-failure', options=[('0', _('Alert only')), ('1', _('Pause')), ('2', _('Stop'))]) %}
       What PiNozCam does when it finds a failure:
       <ul><li><strong>Alert only</strong> &mdash; it sends an alert and does not touch the printer.</li><li><strong>Pause</strong> &mdash; it sends an alert and pauses the print.</li><li><strong>Stop</strong> &mdash; it sends an alert and cancels the print.</li></ul>
-      Alerts go through Telegram or Discord. If both are off, you see a failure
-      only on the PiNozCam tab.
+      Alerts go through Telegram, Discord or a webhook. If all are off, you see
+      a failure only on the PiNozCam tab.
     {% endcall %}
     <p class="text-warning pinozcam-remote-note" data-bind="visible: alertOnlyNoChannel" style="display:none;">
-      {{ _('No alert channel is set up. You see a failure only on the PiNozCam tab. To get alerts, set up Telegram or Discord.') }}
+      {{ _('No alert channel is set up. You see a failure only on the PiNozCam tab. To get alerts, set up Telegram, Discord or a webhook.') }}
     </p>
     </div>
 
@@ -285,6 +285,42 @@
     {% endcall %}
 
     </fieldset>
+
+    {{ f.section(_('Custom Webhook'), anchor='pinozcam-section-webhook') }}
+    <p><strong>{{ _('Alerts:') }}</strong>
+       {{ _('PiNozCam sends each alert to another program: Home Assistant, Node-RED, n8n or your own server. A webhook has no buttons and no commands.') }}</p>
+
+    {{ f.checkbox(_('Enable Webhook'), 'newEnableWebhook') }}
+
+    <fieldset data-bind="enable: newEnableWebhook,
+                         css: {'pinozcam-gated': !newEnableWebhook()}">
+
+    {% call f.text(_('Webhook URL'), 'newWebhookURL', 'help-webhook-url', link='https://pinozcam.readthedocs.io/en/latest/notifications/#custom-webhook', error_for='newWebhookURL', show='showWebhookURL', show_label=_('Show or hide the address')) %}
+      The address that gets the alerts. PiNozCam sends each alert as a POST with
+      JSON. An address of Home Assistant looks like this:<br>
+      <code>http://homeassistant.local:8123/api/webhook/ID</code>
+      <br><br>
+      If PiNozCam does not find the name in the address, use the IP address.
+      <br><br>
+      ⚠️ Everyone who knows this address can send messages to it. Keep it secret.
+    {% endcall %}
+
+    {% call f.checkbox(_('Send Picture'), 'newWebhookPicture', 'help-webhook-picture') %}
+      PiNozCam adds the picture to the message, as base64 text in the key
+      <code>image</code>. It has the boxes of the AI. Default: off. For Home
+      Assistant, leave this box clear and use a camera of Home Assistant.
+    {% endcall %}
+
+    {% call f.action(_('Connection Test'), 'help-test-webhook',
+                     'testWebhook', 'testWebhookLabel',
+                     _('Test webhook'),
+                     state='testWebhook', result='testWebhookResult',
+                     disabled='newWebhookURL.error()') %}
+      PiNozCam sends a test message to this address and shows the result. It uses
+      the values on this page, also before you save.
+    {% endcall %}
+
+    </fieldset>
     </div>
 
     <div class="tab-pane" id="pinozcam_pane_remote">
@@ -319,7 +355,7 @@
     </span>
     {% endset %}
     {% call f.shell(_('Turn off after'), 'help-remote-auto-off', control, field_id='settings-pinozcam-remoteAutoOffAmount') %}
-      Remote access turns off by itself after this time. The time starts when you turn remote access on or save a new time. A restart does not change it. 0 (default) means that it stays on. The maximum is 30 days.
+      Remote access turns off by itself after this time. The time starts when you turn remote access on or save a new time. A restart does not change it. 0 (default) means that it stays on. The maximum is 90 days.
     {% endcall %}
     </fieldset>
 

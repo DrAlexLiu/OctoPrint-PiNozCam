@@ -79,14 +79,26 @@ the open streams.
 
 | From the board | Meaning |
 |---|---|
-| `res`, `end` | Status and headers of an answer, and the end of its body |
-| `err` | The request failed |
-| `ws_close` | OctoPrint closed the WebSocket |
+| `res`, `end` | Status and headers of an answer, and the end of its body. `length`: of a body that passes as OctoPrint sends it |
+| `err` | The request failed. After `res`: the body broke off |
+| `credit` | Of an upload: the board has `got` bytes and may be sent the first `n` |
+| `ws_close` | The WebSocket to OctoPrint is closed. `code`: the one OctoPrint gave |
 | `drop_clients` | The login changed: end every open connection |
-| `state` | `off`: Remote Control is switched off. `view on`, `view off`: whether the signed address of a camera's page works without the login |
+| `state` | `off`: Remote Control is switched off. `view on`, `view off`: whether the signed address of a camera's page works without the login. `credit <bytes>`: this board gives credit, and each upload may start with so many bytes |
 
 - **Bodies** go in pieces of 64 KiB. An answer that comes before the end of an
   upload is final. An upload that is silent for 60 s ends with 408.
+- **Uploads:** the object sends no more than the board's credit: 256 KiB at the
+  start, then up to 1 MiB that the board has not written yet, for all uploads
+  together. So a large file never fills the object's memory (128 MB), and other
+  requests do not wait behind it. A board of before build 7 gives no credit:
+  then the object waits while more than 1 MiB is queued for its link. If the
+  board takes nothing for 60 s, the upload ends with 504. The time for
+  OctoPrint's answer (30 s, a browser 90 s) starts when the board has all of it.
+- **Downloads:** with `length` the client gets a Content-Length. A body that
+  ends too early breaks off for the client.
+- **WebSocket closes:** an app gets OctoPrint's code. Without one it gets 1012,
+  because OctoPrint's page does not connect again after 1000.
 - **Slow clients:** the object sends `pause` when 1 MiB waits for a client and
   `resume` at 256 KiB. The board drops camera pictures meanwhile. A camera
   stream paused for 10 s ends, another body after 60 s.
@@ -97,4 +109,6 @@ the open streams.
   questions of phone apps, then all else.
 - **Session:** each switch-on of Remote Control starts a new session. A request
   or a WebSocket message of an older session never reaches OctoPrint.
-- **Keepalive:** a protocol ping every 25 s, which does not wake the object.
+- **Keepalive:** a text `ping` every 25 s. The runtime answers it without waking
+  the object, and notes the time. When a request comes and the board was not
+  heard for 90 s, the board is offline at once and its link is closed.

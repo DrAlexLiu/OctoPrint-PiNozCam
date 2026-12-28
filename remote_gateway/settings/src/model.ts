@@ -227,7 +227,7 @@ export interface RemoteHooks {
 }
 
 // Turn off after: the page shows a number and a unit, the setting is minutes.
-const AUTO_OFF_MAX = 43200; // 30 days, as in settings_schema.py
+const AUTO_OFF_MAX = 129600; // 90 days, as in settings_schema.py
 function autoOffWithUnit(ko: Ko, self: RemoteMembers): void {
   const minutes = self.newRemoteAutoOffMinutes;
   self.remoteAutoOffAmount = ko.observable<unknown>(0);

@@ -295,6 +295,13 @@ SETTINGS = (
             strip="ends", secret=True, detection=False),
     Setting("discordChannelID", "discord_channel_id", str, default="",
             strip="ends", secret=True, detection=False),
+    Setting("enableWebhook", "enable_webhook", bool, default=False,
+            detection=False),
+    Setting("webhookURL", "webhook_url", str, default="", strip="all",
+            secret=True, detection=False,
+            note="whoever has the address can start the automation behind it"),
+    Setting("webhookPicture", "webhook_picture", bool, default=False,
+            detection=False),
 
     # Remote access through the user's own Cloudflare account.
     Setting("enableRemote", None, bool, default=False),
@@ -314,7 +321,7 @@ SETTINGS = (
     Setting("remoteAppUser", None, str, default="", strip="all", secret=True,
             note="gateway login; defaults to the OctoPrint user who sets it up"),
     Setting("remoteAppPassword", None, str, default="", strip="all", secret=True),
-    Setting("remoteAutoOffMinutes", None, int, default=0, lo=0, hi=43200),
+    Setting("remoteAutoOffMinutes", None, int, default=0, lo=0, hi=129600),
     # When remote access was last turned on (epoch s; 0 = off); the auto-off clock.
     Setting("remoteOnSince", None, float, default=0.0, secret=True),
     # The remote session that switch-on started (opaque; "" = off). The

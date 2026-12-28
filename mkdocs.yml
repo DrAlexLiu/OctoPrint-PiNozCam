@@ -63,7 +63,7 @@ nav:
   - Guides:
       - Camera setup: camera.md
       - Detection and tuning: detection-and-tuning.md
-      - Telegram and Discord: notifications.md
+      - Telegram, Discord, webhook: notifications.md
       - Remote access: remote-access.md
   - Hardware:
       - Performance: performance.md

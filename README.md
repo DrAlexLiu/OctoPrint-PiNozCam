@@ -42,6 +42,8 @@ control the print from the chat.
 - ⏸️ **Pause / Resume** and 🛑 **Stop** ask for a confirmation first.
 - 🚨 **Failure alert** shows the picture that the AI checked, with its boxes.
 - 🖨️ **Several printers** can use one chat.
+- 🔗 A [**Custom Webhook**](docs/notifications.md#custom-webhook) sends the alerts
+  to Home Assistant, Node-RED, n8n or your own server.
 
 Setup guide: [docs/notifications.md](docs/notifications.md)
 
@@ -165,8 +167,8 @@ The wizard has five steps:
 1. **The camera.** PiNozCam uses the camera of OctoPrint.
 2. **The sensitivity.** The default fits the AI model of your board.
 3. **What happens at a failure.** Start with **Alert only**.
-4. **Your phone.** Telegram and Discord are off. You can connect them in the
-   settings ([docs/notifications.md](docs/notifications.md)).
+4. **Your phone.** Telegram, Discord and the webhook are off. You can connect
+   them in the settings ([docs/notifications.md](docs/notifications.md)).
 5. **Remote Control.** It opens your OctoPrint from anywhere. It is off until
    you set it up ([docs/remote-access.md](docs/remote-access.md)).
 
@@ -192,13 +194,16 @@ data leave your network only when **you** turn on one of these:
 - **Telegram or Discord.** Alerts, **Check**, the connection test and the first
   message after a save send a camera picture and text to that service.
   [What each message contains](docs/notifications.md#privacy-notes)
+- **Custom Webhook.** Alerts go to the address that you enter. They have a picture
+  only if you select **Send Picture**.
 - **Remote Access.** Your OctoPrint pages, your commands and the camera
   pictures go through your own Cloudflare account. They are encrypted on the way
   to Cloudflare and from there to your board. At Cloudflare the data is
   readable, so this is **not** end-to-end encryption.
   [Details](docs/remote-access.md#privacy)
 
-Keep the bot tokens, the Cloudflare token and the remote password secret.
+Keep the bot tokens, the webhook URL, the Cloudflare token and the remote
+password secret.
 
 ## 🖥️ OctoPrint interface
 

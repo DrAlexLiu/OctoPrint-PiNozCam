@@ -475,6 +475,10 @@ class Host:
         """The name the user gave this printer or host, or None."""
         return None
 
+    def plugin_version(self) -> Optional[str]:
+        """The installed version of PiNozCam, or None."""
+        return None
+
     def push_to_page(self, kind: str, data) -> None:
         """Send a live update to open pages. No page, nothing to do."""
         return None
@@ -493,7 +497,7 @@ REQUIRED_HOOKS = (
     "data_folder",
 )
 OPTIONAL_HOOKS = (
-    "instance_name", "push_to_page", "runtime_roots",
+    "instance_name", "plugin_version", "push_to_page", "runtime_roots",
 )
 
 

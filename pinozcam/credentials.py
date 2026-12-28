@@ -5,11 +5,14 @@ notifications and UI validation paths.
 """
 
 import re
+import threading
+from urllib.parse import urlsplit
 
 # Match known credential-like text fragments so logs stay safe.
 SECRET_RE = re.compile(
     r"(?:/webhooks/\d+/[\w-]+)"
     r"|(?:/interactions/\d+/[\w.-]+)"
+    r"|(?:/api/webhook/[^\s\"'<>]+)"
     r"|(?:/bot\d+:[\w-]+)"
     r"|(?:\b\d{5,20}:[\w-]{30,}\b)"
     r"|(?:\b[\w-]{24,28}\.[\w-]{6}\.[\w-]{27,}\b)"
@@ -50,11 +53,66 @@ def discord_channel_id_error(value):
     return None
 
 
+def webhook_url_error(value):
+    """Validate a webhook address. The sentence quotes nothing of it.
+
+    Empty values are valid and treated as "not configured".
+    """
+    value = "" if value is None else str(value).strip()
+    if not value:
+        return None
+    try:
+        parts = urlsplit(value)
+        # .port raises ValueError for anything but a port number.
+        valid = (parts.scheme in ("http", "https") and parts.hostname
+                 and parts.port != 0)
+    except ValueError:
+        valid = False
+    if not valid:
+        return "Webhook URL must start with http:// or https:// and have a host."
+    return None
+
+
+# What redact() hides of the webhook addresses seen lately, as patterns, the
+# newest last. No general pattern can find them: any path can be a secret.
+WEBHOOK_PATTERNS_MAX = 100
+_webhook_lock = threading.Lock()
+_webhook_patterns = []
+_webhook_re = None
+
+
+def hide_webhook_url(url):
+    """Have redact() hide the login, the path and the query of this webhook
+    address from now on, together and alone."""
+    global _webhook_patterns, _webhook_re
+    rest = str(url or "").partition("://")[2]
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    target = rest[len(authority):].partition("#")[0]
+    path, _, query = target.partition("?")
+    # Not "/" and the like: they hide nothing and every line has them. And
+    # not a longer path that only starts the same.
+    found = [re.escape(part) + r"(?![\w/-])"
+             for part in (target, path, query) if len(part) > 3]
+    if "@" in authority:
+        found.append(re.escape(authority.rpartition("@")[0] + "@"))
+    if not found:
+        return
+    with _webhook_lock:
+        kept = [p for p in _webhook_patterns if p not in found]
+        _webhook_patterns = (kept + found)[-WEBHOOK_PATTERNS_MAX:]
+        # The longest first: an address before its parts.
+        _webhook_re = re.compile("|".join(
+            sorted(_webhook_patterns, key=len, reverse=True)))
+
+
 def redact(text):
     """Redact credential-like fragments before writing to logs."""
     if not text:
         return text
-    return SECRET_RE.sub("<redacted>", str(text))
+    text = str(text)
+    if _webhook_re is not None:
+        text = _webhook_re.sub("<redacted>", text)
+    return SECRET_RE.sub("<redacted>", text)
 
 
 def describe_pieces(value):

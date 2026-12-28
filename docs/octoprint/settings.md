@@ -10,16 +10,25 @@ setting, press the small **i** beside it.
 | **AI Detection** | Detection on or off, **Sensitivity** and its three thresholds, **Black Box Length (s)**, **Action on Failure**, **Detection Start Delay (s)**, three advanced settings | [Detection and tuning](../detection-and-tuning.md) |
 | **AI Detection → Performance** | **Compute Backend** (leave it on **Auto**), **CPU Cores Used**, **Min. Check Interval (s)**, **Speed Test** | [Performance](../performance.md) |
 | **AI Detection → Camera** | **Custom camera URL** with a **Test**, for a camera that OctoPrint does not use | [Camera setup](../camera.md) |
-| **Monitoring & Alerts** | The number of alerts and the time between them, **Telegram**, **Discord**, a **Connection Test** for each | [Telegram and Discord](../notifications.md) |
+| **Monitoring & Alerts** | The number of alerts and the time between them, **Telegram**, **Discord**, **Custom Webhook**, a **Connection Test** for each | [Telegram, Discord and webhook](../notifications.md) |
 | **Remote Control** | An address for your OctoPrint from anywhere, for a browser and for phone apps | [Remote access](../remote-access.md) |
 | **Debug** | **Debug Logging** for all of the above | below |
 
 The **Undetect Zone** is not in the settings. Draw it on the PiNozCam tab, with
 the button that shows a crossed-out eye.
 
+**Custom Webhook** in **Monitoring & Alerts** has three settings:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Enable Webhook** | off | PiNozCam sends each alert to the **Webhook URL**: to Home Assistant, Node-RED, n8n or your own server. See [how to set it up](../notifications.md#custom-webhook). |
+| **Webhook URL** | empty | The address that gets the alerts. It starts with `http://` or `https://`. Keep it secret. |
+| **Send Picture** | off | PiNozCam adds the picture of the alert, as base64 text. Leave it off for Home Assistant. |
+
 **Debug Logging** writes every step to the log files. Select it only while you
 look for an error, because it writes a lot to the SD card. It starts when you
-press **Save**. PiNozCam never writes passwords and tokens to the logs.
+press **Save**. PiNozCam never writes passwords, tokens or the webhook URL to the
+logs.
 
 | Part | Log file |
 | --- | --- |

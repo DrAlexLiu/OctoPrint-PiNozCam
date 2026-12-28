@@ -115,20 +115,21 @@ If you move the camera, draw the zone again.
 
 | Setting | Default | Range | What it does |
 |---|---|---|---|
-| **Enable AI Failure Analysis** | on | | Off: no detection. The camera, Telegram, Discord and remote access continue. |
+| **Enable AI Failure Analysis** | on | | Off: no detection. The camera, Telegram, Discord, the webhook and remote access continue. |
 | **Sensitivity** | 2 or 3 | 1 to 5 | See above. |
 | **Failure Area Threshold** | 0.05 or 0.04 | 0.0001 to 1 | How much of the picture the boxes must cover. Lower means more sensitive. |
 | **Score Threshold** | 0.90 or 0.87 | 0 to 1 | How sure the AI must be. Lower means more sensitive. |
 | **Failure Ratio Threshold** | 0.08 or 0.05 | 0.01 to 1 | Which part of the pictures must be alarming. Lower means a faster reaction. |
 | **Black Box Length (s)** | 120 | 10 to 3600 | How far PiNozCam looks back. **Sensitivity** does not change it. |
-| **Action on Failure** | Alert only | | **Alert only (Telegram/Discord)**, **Pause** or **Stop**. |
+| **Action on Failure** | Alert only | | **Alert only**, **Pause** or **Stop**. |
 | **Detection Start Delay (s)** | 0 | 0 to 60000 | The wait after the start of a print. Use it for bed leveling and heating. A pause does not start it again. |
 | **Compute Backend** | Auto | | Which chip does the work. **Auto** is right for almost everyone. |
 | **CPU Cores Used** | 50% or 75% | 25%, 50%, 75% | See the [performance guide](performance.md#cpu-cores-and-print-quality). |
 | **Min. Check Interval (s)** | 0 | 0 to 3600 | The shortest time between two checks. 0 means as fast as possible. |
 | **Custom camera URL** | empty | | See the [camera guide](camera.md#supported-camera-sources). |
 
-If Telegram and Discord are both off, you see a failure only on the PiNozCam tab.
+If Telegram, Discord and the webhook are off, you see a failure only on the
+PiNozCam tab.
 
 **Show advanced settings** shows three more. Most users do not need them.
 

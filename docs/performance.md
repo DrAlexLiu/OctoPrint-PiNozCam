@@ -115,8 +115,8 @@ valid.
 - If you selected an NPU or GPU yourself and it fails, the CPU does not take over.
 - If the CPU fails too, or does not take over, the tab shows **AI cannot start** and
   the reasons. PiNozCam then finds no failures. It tries again after 1 second, after
-  5 seconds, and then every 30 seconds. If Telegram or Discord is on, you get one
-  message about it in each print, and one more when the AI starts.
+  5 seconds, and then every 30 seconds. If Telegram, Discord or the webhook is on,
+  you get one message about it in each print, and one more when the AI starts.
 
 The small label on the tab shows the state:
 

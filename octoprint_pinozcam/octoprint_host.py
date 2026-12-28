@@ -234,6 +234,10 @@ class OctoPrintHostMixin(Host):
         name = str(name).strip() if name else ""
         return name or None
 
+    def plugin_version(self):
+        """The version OctoPrint read from the installed package."""
+        return getattr(self, "_plugin_version", None)
+
     def push_to_page(self, kind, data):
         """A plugin message {"type": kind, kind: data} to open pages.
         Best effort: a push that fails is logged, never raised into the

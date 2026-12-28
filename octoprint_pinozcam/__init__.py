@@ -321,8 +321,9 @@ _PRERELEASE_CHECK = _PrereleaseCheck()
 __plugin_name__ = "PiNozCam"
 __plugin_pythoncompat__ = ">=3.7,<4"
 # Detection is local, but the optional Telegram and Discord integrations
-# upload camera images to a third party. The Plugin Manager surfaces this
-# link where a user deciding whether to install will look for it.
+# upload camera images to a third party, and a webhook sends its messages to
+# any address. The Plugin Manager surfaces this link where a user deciding
+# whether to install will look for it.
 __plugin_privacypolicy__ = (
     "https://github.com/DrAlexLiu/OctoPrint-PiNozCam/"
     "blob/master/docs/notifications.md#privacy-notes"

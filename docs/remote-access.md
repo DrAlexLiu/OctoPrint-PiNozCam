@@ -192,7 +192,7 @@ once, tests the address and shows the result. When it is off, your board closes 
 says that remote access is off. The gateway, the address and the login stay.
 
 **Set a time limit.** **Turn off after** is the time that remote access stays on,
-in minutes, hours or days: at most 30 days. `0`, the default, means no limit. The
+in minutes, hours or days: at most 90 days. `0`, the default, means no limit. The
 time starts when you switch remote access on, or when you save a new time. A
 restart does not change it.
 
@@ -342,4 +342,4 @@ The board answers too slowly. Apps wait only a few seconds.
 | An app never asks for a login and never connects | The app has no login. Use the **Address for apps**, or the fields for the login. |
 | Pages work, but there is no camera picture | Look at the camera address in OctoPrint's webcam settings. Remote access shows only cameras that are set up there. |
 | No camera picture on an iPhone only | See [the camera guide](camera.md#no-picture-on-an-iphone-ipad-or-in-safari). |
-| You cannot upload a big file | Cloudflare's free plan takes at most 100 MB in one upload. Upload the file at home. |
+| You cannot upload a file of more than 100 MB | Cloudflare does not take it. Upload the file at home. |

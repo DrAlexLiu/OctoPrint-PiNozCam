@@ -17,7 +17,7 @@ import octoprint.plugin
 from flask import Response
 from octoprint.access.permissions import Permissions
 
-from pinozcam import cpu_affinity, settings_schema
+from pinozcam import cpu_affinity, settings_schema, webhook
 from pinozcam.host import HostError, Picture, PictureInfo
 from pinozcam.image import AnalysisFrame
 from pinozcam.mask import MASK_GRID
@@ -375,6 +375,7 @@ class ApiMixin:
             "aiState": self._ai_state(ai_on, worker_on),
             "telegramState": self._telegram_state(),
             "discordStatus": self._discord_status(),
+            "webhookStatus": self._webhook_status(),
             # Who is using the fixed remote address right now (names only).
             "remote": self.remote_fixed_state(),
             # The switches a chip click can change, so an open settings
@@ -579,14 +580,15 @@ class ApiMixin:
     @octoprint.plugin.BlueprintPlugin.route("/enable", methods=["POST"])
     def enable_feature(self):
         """A click on a status chip: {"feature": "telegram" | "discord" |
-        "remote", "on": true | false}. Administrators only, like the
-        settings it changes."""
+        "webhook" | "remote", "on": true | false}. Administrators only, like
+        the settings it changes."""
         denied = self._remote_admin_only()
         if denied is not None:
             return denied
         body = flask.request.get_json(silent=True) or {}
         feature, on = body.get("feature"), body.get("on")
-        if feature not in ("telegram", "discord", "remote") or not isinstance(on, bool):
+        if (feature not in ("telegram", "discord", "webhook", "remote")
+                or not isinstance(on, bool)):
             return Response(json.dumps({"ok": False, "message": "bad request"}),
                             status=400, mimetype="application/json")
         if on and feature == "remote" and not self._remote_registered():
@@ -599,6 +601,8 @@ class ApiMixin:
                 self.discord_bot_token and self.discord_channel_id):
             return flask.jsonify(
                 ok=False, message="Add the Discord bot token and channel ID first.")
+        if on and feature == "webhook" and not self.webhook_url:
+            return flask.jsonify(ok=False, message="Add the webhook URL first.")
         if feature == "remote":
             problem = self.set_remote_enabled(on, "status chip")
             if problem:
@@ -650,13 +654,14 @@ class ApiMixin:
             return denied
         # An omitted channel retains the combined-test API behaviour.
         wanted = (flask.request.args.get("channel") or "").strip().lower()
-        if wanted and wanted not in ("telegram", "discord"):
+        if wanted and wanted not in ("telegram", "discord", "webhook"):
             return Response(
                 json.dumps({"error": f"unknown channel {wanted!r}"}),
                 status=400, mimetype="application/json")
         # Read once and never log the draft credentials.
         posted = self._draft("telegramBotToken", "telegramChatID",
                              "discordBotToken", "discordChannelID",
+                             "webhookURL", "webhookPicture",
                              "customSnapshotURL")
         # ONE snapshot of the saved settings. Everything below works from
         # it and from the posted values, never from self again: fetching the
@@ -669,9 +674,14 @@ class ApiMixin:
                      "telegramChatID": self.telegram_chat_id or "",
                      "discordBotToken": self.discord_bot_token or "",
                      "discordChannelID": self.discord_channel_id or "",
+                     "webhookURL": self.webhook_url or "",
+                     "webhookPicture": bool(self.webhook_picture),
                      "customSnapshotURL": self.custom_snapshot_url or ""}
             enabled = {"telegram": bool(self.enable_telegram),
                        "discord": bool(self.enable_discord)}
+        if "webhookPicture" in posted:
+            posted["webhookPicture"] = settings_schema.parse_bool(
+                posted["webhookPicture"], saved["webhookPicture"])
         # What this test sends with: the posted value where the page sent
         # one, the snapshot where it did not.
         use = dict(saved, **posted)
@@ -692,6 +702,8 @@ class ApiMixin:
         if wanted in ("", "discord"):
             id_checks.append(self.discord_channel_id_error(
                 use["discordChannelID"]))
+        if wanted in ("", "webhook"):
+            id_checks.append(self.webhook_url_error(use["webhookURL"]))
         for problem in id_checks:
             if problem:
                 self._logger.warning(
@@ -701,9 +713,12 @@ class ApiMixin:
                                 mimetype="application/json")
         # The URL from the snapshot too. The camera geometry is recorded
         # for the saved URL, not for an unsaved one.
-        image = self.notification_image(
-            "PiNozCam test", url_override=use["customSnapshotURL"],
-            record_geometry="customSnapshotURL" not in draft)
+        image = None
+        if wanted != "webhook" or (use["webhookURL"]
+                                   and use["webhookPicture"]):
+            image = self.notification_image(
+                "PiNozCam test", url_override=use["customSnapshotURL"],
+                record_geometry="customSnapshotURL" not in draft)
         caption = ("PiNozCam test message. If you can read this, monitoring "
                    "replies and failure alerts from this printer can reach "
                    "you.")
@@ -711,7 +726,7 @@ class ApiMixin:
         # Per channel, which client sent: "bot" (buttons), "connecting"
         # (the Discord bot before READY: no buttons) or "draft" (none).
         via = {}
-        if wanted == "discord":
+        if wanted in ("discord", "webhook"):
             pass
         elif use["telegramBotToken"] and use["telegramChatID"]:
             use_token, use_chat = use["telegramBotToken"], use["telegramChatID"]
@@ -743,7 +758,7 @@ class ApiMixin:
         else:
             results["telegram"] = "not configured"
 
-        if wanted == "telegram":
+        if wanted in ("telegram", "webhook"):
             pass
         else:
             use_token = use["discordBotToken"]
@@ -784,8 +799,33 @@ class ApiMixin:
                         detail = f"{detail} ({hint})"
                     results["discord"] = f"failed: {detail}"
 
-        if wanted != "telegram" and (self.discord_bot_token
-                                     and self.discord_channel_id):
+        # What the user reads of the webhook. It names scheme and host, but
+        # only to an administrator: with some services the host is the secret.
+        # The log line below never names them.
+        webhook_text = ""
+        if wanted in ("", "webhook") and use["webhookURL"]:
+            admin = Permissions.ADMIN.can()
+            host = webhook.place(use["webhookURL"]) if admin else "The webhook"
+            try:
+                self.webhook_post(
+                    use["webhookURL"], self.webhook_payload(
+                        "test", "PiNozCam test message. Failure alerts from "
+                        "this printer can reach this address."),
+                    image if use["webhookPicture"] else None)
+                results["webhook"] = "sent"
+                webhook_text = "Working: {} accepted the test message.".format(
+                    host if admin else "the webhook")
+                if "/api/webhook/" in use["webhookURL"]:
+                    webhook_text += (
+                        " Home Assistant also accepts an unknown webhook ID. "
+                        "Make sure that your automation ran.")
+            except Exception as exc:                    # noqa: BLE001
+                detail = self.redact(str(exc))
+                results["webhook"] = f"failed: {detail}"
+                webhook_text = f"{host} did not accept the test message. {detail}"
+
+        if wanted in ("", "discord") and (self.discord_bot_token
+                                          and self.discord_channel_id):
             # A separate line because it answers a different question:
             # "discord" says whether a message got through, this says whether
             # a BUTTON would work. Sending is REST and needs no gateway, so
@@ -817,6 +857,8 @@ class ApiMixin:
                     any(name.lower().startswith(channel) for name in draft)))
             else:
                 parts.append(f"{channel}: {results[channel]}")
+        if webhook_text:
+            parts.append(webhook_text)
         message = " ".join(parts)
         # Button connectivity is diagnostic. A REST message that arrived is
         # still a successful connection test while the gateway reconnects.

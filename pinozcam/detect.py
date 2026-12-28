@@ -343,7 +343,7 @@ class DetectMixin(ImageMixin):
         """
         buf, notice = self._refresh_picture_input()
         if notice is not None:
-            self._notify_camera(notice)
+            self._notify_camera(notice, event="camera_lost")
         return buf
 
     def _refresh_picture_input(self):
@@ -577,12 +577,12 @@ class DetectMixin(ImageMixin):
                 "⚠️ The camera's pictures are too large for AI detection "
                 "(%d x %d pixels). Print failure detection is BLIND until "
                 "you choose a lower camera resolution." % tuple(too_large),
-                self._camera_again)
+                self._camera_again, event="camera_lost")
             return
         self._notify_camera(
             f"⚠️ Camera lost: no frame for {int(CAMERA_OFFLINE_AFTER)} "
             "s. Print failure detection is BLIND until the camera "
-            "returns.", self._camera_again)
+            "returns.", self._camera_again, event="camera_lost")
 
     def _camera_again(self):
         """No chat got the camera-lost notice (NotifyMixin._tell_later): the
@@ -608,9 +608,9 @@ class DetectMixin(ImageMixin):
             self._watch_frameless_cycle(now, too_large)
         elif self._camera_watch(True, now) == "recovered":
             self._notify_camera("⚠️ Camera is back. Print failure detection "
-                                "has resumed.")
+                                "has resumed.", event="camera_back")
 
-    def _notify_camera(self, text, again=None):
+    def _notify_camera(self, text, again=None, event="message"):
         """One operational notice to every configured medium.
 
         Mute is respected. Used for camera-offline and AI-cannot-start
@@ -619,9 +619,9 @@ class DetectMixin(ImageMixin):
         """
         self._logger.warning("%s", text)
         if again is None:
-            self.notify_all(text, buttons=True, wait=False)
+            self.notify_all(text, buttons=True, wait=False, event=event)
         else:
-            self._notify_lasting(text, again)
+            self._notify_lasting(text, again, event)
 
     def _publish_backend_failure(self, exc, config=None):
         """Record a failed backend selection or start under its configuration.
@@ -959,7 +959,7 @@ class DetectMixin(ImageMixin):
         # already makes it the only one of this print.
         self._notify_camera(
             f"⚠️ {AI_CANNOT_START}: print failure detection is OFF. "
-            f"{describe_reasons(short)}", self._ai_again)
+            f"{describe_reasons(short)}", self._ai_again, event="ai_error")
 
     def _ai_again(self):
         """No chat got the AI-cannot-start notice of this print
@@ -989,7 +989,7 @@ class DetectMixin(ImageMixin):
                 self._ai_started_told = serial
         if tell:
             self._notify_camera("⚠️ AI has started. Print failure detection "
-                                "has resumed.")
+                                "has resumed.", event="ai_back")
         return True
 
     def _decode_encoded_frame(self, frame, warn_state):
@@ -2060,6 +2060,9 @@ class DetectMixin(ImageMixin):
         receipt will come. `attempt` is the send of an alert that resends
         itself (_own_alert_settled), None for any other.
         """
+        with self.lock:
+            kept = self._alert_resends().get(alert_id)
+            earlier = kept is not None and kept.serial != self.print_serial
         held = []
         settled = self._receipt(
             held, caption, image, lambda any_sent, **how:
@@ -2069,7 +2072,8 @@ class DetectMixin(ImageMixin):
             attempted, delivered = self.notify_all(
                 caption, image=image, buttons=True,
                 respect_confirm=True, wait=False,
-                on_settled=settled, on_held=held.append)
+                on_settled=settled, on_held=held.append,
+                event="failure", earlier=earlier)
         except Exception as exc:                           # noqa: BLE001
             self._logger.error(
                 "Alert dispatch failed before it could be queued: %s",
@@ -2876,7 +2880,7 @@ class DetectMixin(ImageMixin):
                 on_settled=self._receipt(
                     held, text, None, lambda any_sent, **how:
                         self._failure_text_settled(any_sent, text_id, **how)),
-                on_held=held.append)
+                on_held=held.append, event="action_failed")
         except Exception as exc:                           # noqa: BLE001
             self._logger.error(
                 "Failure notice dispatch failed before it could be queued: "
@@ -2973,7 +2977,7 @@ class DetectMixin(ImageMixin):
                     held, text, None, lambda any_sent, **how:
                         self._action_text_settled(any_sent, text_id, attempt,
                                                   **how)),
-                on_held=held.append)
+                on_held=held.append, event="action")
         except Exception as exc:                           # noqa: BLE001
             self._logger.error(
                 "Printer action message dispatch failed before it could be "

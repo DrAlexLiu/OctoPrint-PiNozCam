@@ -68,9 +68,10 @@
 
 {#- show: the observable that says if a secret is readable. The field hides it
     and gets an eye button. new-password: the browser does not fill in the
-    saved OctoPrint login. -#}
+    saved OctoPrint login. show_label: what the button says if the secret is
+    not a token. -#}
 {% macro text(label, bind, help_id, link=None, test=None, error_for=None,
-              inputmode=None, show=None) -%}
+              inputmode=None, show=None, show_label=None) -%}
 {%- set field_id = 'settings-pinozcam-' ~ bind -%}
 {%- set control -%}
 {%- if show %}
@@ -79,7 +80,7 @@
     <input type="password" id="{{ field_id }}" class="input-block-level"
            autocomplete="new-password" spellcheck="false"
            data-bind="value: {{ bind }}, valueUpdate: 'input', attr: {type: {{ show }}() ? 'text' : 'password'}"/>
-    <button type="button" class="btn add-on" title="{{ _('Show or hide') }}" aria-label="{{ _('Show or hide the token') }}"
+    <button type="button" class="btn add-on" title="{{ _('Show or hide') }}" aria-label="{{ show_label or _('Show or hide the token') }}"
             data-bind="click: function () { {{ show }}(!{{ show }}()); }"><i class="fas" data-bind="css: {{ show }}() ? 'fa-eye-slash' : 'fa-eye'" aria-hidden="true"></i></button>
 </span>
 {%- elif test %}

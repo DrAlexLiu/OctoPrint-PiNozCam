@@ -63,6 +63,7 @@ import signal
 import socket
 import ssl
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -136,6 +137,22 @@ STEP_SECONDS = 10
 APP_WAIT_SECONDS = 10
 # An upload with no chunk, end or cancel for this long is dropped with its buffer.
 UPLOAD_IDLE_SECONDS = 30
+# So much of one upload may be on its way: sent by the gateway, and not kept here yet. The gateway
+# (from CREDIT_BUILD on) sends no more until this board says that it has it (Board.credit), so an
+# upload never fills the gateway's memory, and a request behind it waits 0.8 s at 10 Mbit/s instead
+# of for all of the file. 1 MiB is also enough for 80 Mbit/s when an answer takes 100 ms. Several
+# uploads share it. CREDIT_FREE: each may send that much at once, so a small one never waits.
+CREDIT_BYTES = 1024 * 1024
+CREDIT_FREE = 256 * 1024
+CREDIT_BUILD = 7
+# A body up to this size is kept as it comes. A longer one gets a thread that keeps it (Body).
+SMALL_BODY = 128 * 1024
+# So little of what this board sends waits unsent in the kernel. Without a limit a camera fills up
+# to 4 MB there, and the answer to an app waits behind it: 2 s at 10 Mbit/s, 0.2 s with it.
+LINK_UNSENT_BYTES = 128 * 1024
+UNSENT_OPTION = getattr(
+    socket, "TCP_NOTSENT_LOWAT", {"linux": 25, "darwin": 0x201}.get(sys.platform)
+)
 # A polite close of the gateway link gets this long. Then its socket is shut down.
 CLOSE_GRACE = 1.0
 # The gateway pauses a response its client is not reading. A phone that went
@@ -283,8 +300,8 @@ CLIENTS_NAME = "clients.json"
 CONTROL_NAME = "control.json"
 LEASE_SECONDS = 120  # "leaseUntil" = "updated" + this (the plugin's LEASE_SECONDS)
 LEASE_SLACK = 10  # a lease further ahead than LEASE_SECONDS + this is refused
-# The longest auto-off the plugin offers (remoteAutoOffMinutes <= 43200).
-MAX_SESSION_SECONDS = 43200 * 60
+# The longest auto-off the plugin offers (remoteAutoOffMinutes <= 129600).
+MAX_SESSION_SECONDS = 129600 * 60
 DEADLINE_SLACK = 60
 # The monotonic deadlines of the auto-off and of the current lease, kept
 # across a restart of this process (not of the machine): {"boot": kernel boot
@@ -1502,6 +1519,11 @@ class LinkSocket:
         self.timeout = sock.gettimeout()
         self._closed = False  # by this name websocket-client asks for it
         sock.setblocking(False)
+        if UNSENT_OPTION is not None:
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, UNSENT_OPTION, LINK_UNSENT_BYTES)
+            except OSError:  # an old kernel: as before
+                pass
 
     def fileno(self):
         return self.sock.fileno()
@@ -1663,18 +1685,169 @@ class Turns:
             self.line.clear()
 
 
+class Body:
+    """What arrived of a request's body. The first MAX_JSON_REWRITE bytes stay
+    in memory: every body that this board has to read fits there. A longer
+    one, a G-code file, goes to a file without a name in the board's folder:
+    99 MB in memory are too much for a Pi Zero 2 W, and /tmp is often memory
+    itself. The file has no name, so nothing of it stays after a crash.
+
+    An SD card can take seconds for a write, and all other requests come
+    through the thread that calls add(). So a body over SMALL_BODY has a
+    thread of its own that keeps it, and add() only puts the piece in a
+    queue. A gateway that waits for credit never sends more than fits in
+    there; for an older one add() has to wait.
+
+    `kept` is called after each piece, `failed` with the error when the disk
+    is full: both by that thread, and never after close()."""
+
+    def __init__(self, folder=None, kept=None, failed=None):
+        self.folder = folder
+        self.kept, self.failed = kept, failed
+        self.data = bytearray()
+        self.file = None
+        self.size = 0  # that arrived
+        self.stored = 0  # of it in `data` or `file`
+        self.queue, self.queued = collections.deque(), 0
+        self.cond = threading.Condition()
+        self.writing = False  # the thread runs: `data` and `file` are its own
+        self.closed = self.broken = False
+        self.then = None  # finish()
+
+    def __len__(self):
+        return self.size
+
+    def __bytes__(self):
+        """All of it in memory: for a body that has to be read after all."""
+        if self.file is None:
+            return bytes(self.data)
+        self.file.seek(0)
+        return self.file.read()
+
+    def add(self, payload):
+        """Raises RuntimeError if the system has no thread for it."""
+        with self.cond:
+            if self.closed or self.broken:
+                return
+            self.size += len(payload)
+            if not self.writing:
+                if self.size <= SMALL_BODY:
+                    self.data += payload
+                    self.stored = self.size
+                    return
+                threading.Thread(target=self._write, daemon=True).start()
+                self.writing = True
+            while self.queued and self.queued + len(payload) > CREDIT_BYTES:
+                self.cond.wait()
+                if self.closed or self.broken:
+                    return
+            self.queue.append(payload)
+            self.queued += len(payload)
+            self.cond.notify_all()
+
+    def finish(self, then):
+        """Nothing more comes: call `then` once all of it is kept."""
+        with self.cond:
+            if self.closed or self.broken:
+                return
+            if self.writing:
+                self.then = then
+                self.cond.notify_all()
+                return
+        then()
+
+    def _write(self):
+        error = None
+        try:
+            while True:
+                with self.cond:
+                    while not self.queue and self.then is None and not self.closed:
+                        self.cond.wait()
+                    if self.closed or not self.queue:
+                        break
+                    payload = self.queue[0]
+                self._keep(payload)
+                with self.cond:
+                    if self.closed:
+                        break
+                    self.queue.popleft()
+                    self.queued -= len(payload)
+                    self.stored += len(payload)
+                    self.cond.notify_all()
+                if self.kept is not None:
+                    self.kept()
+            if self.file is not None and not self.closed:
+                self.file.flush()
+        except (OSError, MemoryError) as exc:
+            error = exc
+        with self.cond:
+            self.writing, self.broken = False, error is not None
+            self.queue.clear()
+            self.queued = 0
+            closed = self.closed
+            self.cond.notify_all()
+            if closed:
+                self._drop()
+        if closed:
+            return
+        if error is None:
+            self.then()
+        elif self.failed is not None:
+            self.failed(error)
+
+    def _keep(self, payload):
+        if self.file is None:
+            if len(self.data) + len(payload) <= MAX_JSON_REWRITE:
+                self.data += payload
+                return
+            self.file = tempfile.TemporaryFile(dir=self.folder)
+            self.file.write(self.data)
+            self.data = bytearray()
+        self.file.write(payload)
+
+    def take(self):
+        """The body for http.client: None, the bytes, or the file from its
+        start."""
+        if self.file is None:
+            return self.data or None
+        self.file.seek(0)
+        return self.file
+
+    def _drop(self):
+        self.data = bytearray()
+        if self.file is not None:
+            try:
+                self.file.close()
+            except OSError:  # what it still had to write does not matter
+                pass
+
+    def close(self):
+        """Never waits for the disk: a write that runs ends first, and its
+        thread then gives the file back."""
+        with self.cond:
+            self.closed, self.size = True, 0
+            self.queue.clear()
+            self.queued = 0
+            self.cond.notify_all()
+            if not self.writing:
+                self._drop()
+
+
 class Stream:
     """One relayed HTTP request. Dispatch to the local server and
     cancellation compete for one lock: a request cancelled (or rejected)
     before dispatch never reaches OctoPrint or a camera; one cancelled after
     has an unknown outcome and is never sent again."""
 
-    def __init__(self, meta, generation=None):
+    def __init__(self, meta, generation=None, folder=None, kept=None, failed=None):
         self.meta = meta
         self.id = meta["id"]
         # The board's generation at arrival: the remote session it belongs to.
         self.generation = generation
-        self.body = bytearray()
+        self.body = Body(
+            folder, kept and (lambda: kept(self)), failed and (lambda e: failed(self, e))
+        )
+        self.allowed = CREDIT_FREE  # so much of its body the gateway may send (Board.credit)
         self.cancelled = threading.Event()
         self.running = threading.Event()  # cleared while the gateway asks us to pause
         self.running.set()
@@ -1706,13 +1879,15 @@ class Stream:
     def expire_idle(self, seconds):
         """One atomic step for the upload idle deadline: True only if the
         upload has had no word for `seconds`, has not ended, is not
-        dispatched and not cancelled -- it is then marked expired and
-        cancelled, so dispatch can no longer claim it, and the caller answers
-        408. If dispatch (or the upload's end) won, nothing changes."""
+        dispatched and not cancelled, and nothing of it still waits for the
+        disk -- it is then marked expired and cancelled, so dispatch can no
+        longer claim it, and the caller answers 408. If dispatch (or the
+        upload's end) won, nothing changes."""
         with self.lock:
             if (
                 self.dispatched
                 or self.ended
+                or self.body.queued
                 or self.cancelled.is_set()
                 or time.monotonic() - self.touched <= seconds
             ):
@@ -2160,6 +2335,7 @@ class Board:
     parent_pid = None
     login_names = LOGIN_HEADERS  # with the names in config.yaml, read with the cameras
     far_ahead = None  # the deadline before_deadline refused last as too far ahead
+    gives_credit = False  # the gateway of this link waits for it (serve, credit)
 
     def __init__(
         self,
@@ -2168,7 +2344,7 @@ class Board:
         port,
         cameras,
         max_fps=DEFAULT_FPS,
-        ping="protocol",
+        ping="text",
         clients=None,
         control_path=None,
         config_path=None,
@@ -2240,9 +2416,10 @@ class Board:
         # receiver checks it itself, so expiry stops dispatch at once, not at
         # the next look at the control file.
         self.permit_until = self.control_until if self.enabled else -INF
-        # Protocol-level pings are free on Cloudflare. A text "ping", which the
-        # object's auto-response answers, may bill as an inbound message;
-        # "text" is there only to measure the difference.
+        # A text "ping" is answered by the object's auto-response, without
+        # waking it, and leaves the time there: the gateway sees when a board
+        # without power went silent. A protocol ping leaves nothing. At most
+        # 3,456 messages a day, which bill as 173 of the 100,000 requests.
         self.ping = ping
         self.clients = clients
         self.ws = None
@@ -2950,7 +3127,7 @@ class Board:
             self.set_state(exc.state)
             raise
         try:
-            self.await_hello(ws, identity)
+            build = self.await_hello(ws, identity).get("build")
         except BaseException as exc:
             try:
                 ws.abort()
@@ -2982,10 +3159,13 @@ class Board:
         log.info("connected to the gateway as printer %s", identity.printer)
         if self.view_on():  # said for every link; a gateway that hears nothing serves none
             self.tell_view()
+        self.gives_credit = isinstance(build, int) and build >= CREDIT_BUILD
         stop = threading.Event()
         threading.Thread(target=self.pinger, args=(ws, stop), daemon=True).start()
         after = "connecting"
         try:
+            if self.gives_credit:
+                self.send_json({"op": "state", "state": "credit %d" % CREDIT_FREE})
             while True:
                 op, data = ws.recv_data(control_frame=True)
                 if op in (
@@ -3041,6 +3221,8 @@ class Board:
     def drop_all(self):
         for s in list(self.streams.values()):
             s.cancel()
+            if not s.dispatched:  # else the thread that sends it to OctoPrint ends it
+                s.body.close()
         for sock in list(self.sockets.values()):
             sock.close()
         self.turns.clear()
@@ -3054,7 +3236,7 @@ class Board:
         if self.streams.get(s.id) is s:
             self.streams.pop(s.id, None)  # pop: another thread may have removed it meanwhile
         self.turns.leave(s)
-        s.body = bytearray()
+        s.body.close()
 
     @staticmethod
     def works(path):
@@ -3190,13 +3372,15 @@ class Board:
                 return self.send_json(
                     {"op": "err", "id": sid, "status": 503, "msg": "the board is busy"}
                 )
-            s = self.streams[sid] = Stream(m, generation)
+            s = self.streams[sid] = Stream(
+                m, generation, getattr(self, "run_dir", None), self.credit, self.no_room
+            )
             if not m.get("body"):
                 self.answer(s)
         elif op == "req_end":
             s = self.streams.get(sid)
             if s is not None and s.touch(end=True):
-                self.answer(s)
+                s.body.finish(lambda: self.whole(s))
         elif op == "ws":
             if len(self.sockets) >= MAX_APP_SOCKETS:
                 self.stats["refused"] = self.stats.get("refused", 0) + 1
@@ -3223,6 +3407,51 @@ class Board:
         elif op == "resume" and sid in self.streams:
             self.streams[sid].running.set()
 
+    # -- uploads -----------------------------------------------------------
+
+    def credit(self, s, whole=False):
+        """Tell the gateway how much of the upload `s` is kept here, and up to
+        which byte it may send now. Not for every piece: each message bills
+        as 1/20 request. The last one, for a `whole` upload, starts the time
+        that the gateway waits for the answer."""
+        s.touched = time.monotonic()  # it moves, if only to the disk
+        if not self.gives_credit:
+            return
+        others = sum(
+            1
+            for x in list(self.streams.values())
+            if x.meta.get("body") and not x.ended and x is not s
+        )
+        got, window = s.body.stored, max(CREDIT_FREE, CREDIT_BYTES // (others + 1))
+        allowed = max(s.allowed, got + window)
+        if whole:
+            if got <= CREDIT_FREE:
+                return  # the gateway knows that it needs no word
+        elif got < CREDIT_FREE // 2 or allowed - s.allowed < window // 4:
+            return
+        s.allowed = allowed
+        try:
+            self.send_json({"op": "credit", "id": s.id, "got": got, "n": allowed})
+        except Exception:  # noqa: BLE001 -- the link is gone, and the upload with it
+            pass
+
+    def whole(self, s):
+        """All of the upload `s` is kept: it can go to OctoPrint."""
+        self.credit(s, whole=True)
+        if not s.cancelled.is_set():
+            self.answer(s)
+
+    def no_room(self, s, exc):
+        log.warning("no room for an upload after %d bytes: %s", len(s.body), exc)
+        s.cancel()
+        self.drop_stream(s)
+        try:
+            self.send_json(
+                {"op": "err", "id": s.id, "status": 507, "msg": "no space left on the board"}
+            )
+        except Exception:  # noqa: BLE001 -- the link is gone, and the client with it
+            pass
+
     def on_frame(self, data):
         if len(data) < 5:
             return
@@ -3231,7 +3460,12 @@ class Board:
         if kind == KIND_BODY:
             s = self.streams.get(sid)
             if s is not None and s.touch():
-                s.body += payload
+                try:
+                    s.body.add(payload)
+                except RuntimeError:  # no memory for one more thread
+                    log.exception("no thread for an upload")
+                    s.cancel()
+                    return self.refuse(s)
                 small = is_live(s.meta.get("path")) or view_path(s.meta.get("path"))
                 if len(s.body) > (live.MAX_BODY if small else MAX_BODY):
                     # Final: the rest of the upload and its req_end find nothing,
@@ -3359,8 +3593,7 @@ class Board:
             method = m.get("method", "GET")
             if not valid_path(path):
                 return self.send_json({"op": "err", "id": sid, "status": 400, "msg": "bad path"})
-            # Handed on as it is: one copy of an upload, not two.
-            body, s.body = (s.body or None), bytearray()
+            size, body = len(s.body), s.body.take()
             if is_live(path):
                 status = self.live_request(s, method, path, body)
                 return
@@ -3417,7 +3650,13 @@ class Board:
                         for k, v in headers.items()
                         if k.lower() not in ("if-none-match", "if-modified-since")
                     }
-                if body:
+                if size > MAX_JSON_REWRITE:
+                    if is_json_type(header_value(m.get("headers"), "content-type")):
+                        body = bytes(s.body)  # must be looked at; nothing real is that large
+                    else:
+                        # Without a length http.client would send it in chunks.
+                        headers["Content-Length"] = str(size)
+                if isinstance(body, (bytes, bytearray)):
                     try:
                         body = cameras.restore_json(
                             body, header_value(m.get("headers"), "content-type")
@@ -3479,6 +3718,8 @@ class Board:
                 )
                 conn = cls(host, port, timeout=30)
             s.conn = conn
+            if size > MAX_JSON_REWRITE:
+                conn.blocksize = CHUNK
             conn.request(method, path, body=body, headers=headers)
             res = conn.getresponse()
             self.heard(s)
@@ -3613,7 +3854,12 @@ class Board:
                             first = paged
                             out = [h for h in out if h[0].lower() not in ("etag", "last-modified")]
             if not head_sent:
-                self.send_json({"op": "res", "id": sid, "status": res.status, "headers": out})
+                head = {"op": "res", "id": sid, "status": res.status, "headers": out}
+                # Only for a body that passes as it comes, so never for one read above.
+                as_it_comes = not first and scan is None and method != "HEAD"
+                if as_it_comes and getattr(res, "length", None) is not None:
+                    head["length"] = res.length
+                self.send_json(head)
                 head_sent = True
             for off in range(0, len(first), CHUNK):
                 self.send_frame(KIND_BODY, sid, first[off : off + CHUNK])
@@ -3626,6 +3872,10 @@ class Board:
                     break
                 chunk = res.read1(CHUNK)
                 if not chunk:
+                    if getattr(res, "length", None):
+                        # read1() ends without an error when OctoPrint breaks off. Said to the
+                        # client, or half a file would look like all of it.
+                        raise http.client.IncompleteRead(b"", res.length)
                     if scan is not None:
                         chunk = scan.flush()
                         scan = None
@@ -4419,6 +4669,7 @@ class Board:
 
     def proxy_socket(self, m, sock):
         sid, path = m["id"], m.get("path")
+        closed = {"op": "ws_close", "id": sid}
         self.stats["sockets"] += 1
         if sock.closed:
             return  # closed (the client left) before this thread ran
@@ -4495,6 +4746,10 @@ class Board:
                         break
                     continue  # websocket-client keeps a partly read frame for the next call
                 if op == websocket.ABNF.OPCODE_CLOSE:
+                    # Only then with a code: OctoPrint's page connects again after every other
+                    # end, but not after a normal one (1000).
+                    if len(data or b"") >= 2:
+                        closed["code"] = int.from_bytes(data[:2], "big")
                     break
                 if op in (websocket.ABNF.OPCODE_TEXT, websocket.ABNF.OPCODE_BINARY):
                     self.send_frame(
@@ -4505,7 +4760,7 @@ class Board:
         finally:
             if self.forget_socket(sid, sock):
                 try:
-                    self.send_json({"op": "ws_close", "id": sid})
+                    self.send_json(closed)
                 except Exception:  # noqa: BLE001
                     pass
             sock.close()
@@ -4561,9 +4816,7 @@ def main():
         default=DEFAULT_FPS,
         help="camera stream frame cap while control.json names none, 0 = off",
     )
-    ap.add_argument(
-        "--ping", choices=("protocol", "text"), default="protocol", help="keepalive kind"
-    )
+    ap.add_argument("--ping", choices=("protocol", "text"), default="text", help="keepalive kind")
     ap.add_argument(
         "--web-front",
         default="auto",
@@ -4669,6 +4922,7 @@ def main():
         gateway_config_path=os.path.abspath(args.gateway_config),
     )
     b.parent_pid = args.parent_pid
+    b.run_dir = run_dir
 
     def terminate(signum, frame):
         # The plugin stops the board (shutdown, disable, Unlock): leave the
