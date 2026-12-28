@@ -102,7 +102,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install --yes \
             --no-install-recommends \
-            ca-certificates cmake curl file g++ gcc make python3 \
+            ca-certificates cmake curl file g++ gcc git make python3 \
             python3-venv binutils xz-utils zstd unzip
 
       - name: Check out PiNozCam
