@@ -59,6 +59,7 @@ import math
 import os
 import re
 import select
+import shutil
 import signal
 import socket
 import ssl
@@ -147,6 +148,9 @@ CREDIT_FREE = 256 * 1024
 CREDIT_BUILD = 7
 # A body up to this size is kept as it comes. A longer one gets a thread that keeps it (Body).
 SMALL_BODY = 128 * 1024
+# An upload stops (507) before the disk has less than this and a copy of what came so far:
+# OctoPrint writes the file once more, and must still be able to save its settings after it.
+KEEP_FREE = 50 * 1024 * 1024
 # So little of what this board sends waits unsent in the kernel. Without a limit a camera fills up
 # to 4 MB there, and the answer to an app waits behind it: 2 s at 10 Mbit/s, 0.2 s with it.
 LINK_UNSENT_BYTES = 128 * 1024
@@ -888,6 +892,23 @@ def may_hold_alias(data):
     if ALIAS_SEGMENT in data:
         return True
     return b"\\u00" in data and ALIAS_SEGMENT_IN_JSON.search(data) is not None
+
+
+def file_may_hold_alias(file):
+    """may_hold_alias() for a body that is in a file, or True if it is
+    UTF-16/32. Reads 1 MiB at a time and goes back to the start."""
+    held, longest = b"", 6 * len(ALIAS_SEGMENT)  # "\\u005f" for each character
+    file.seek(0)
+    try:
+        while True:
+            piece = file.read(1024 * 1024)
+            if not piece:
+                return False
+            if (not held and b"\x00" in piece[:4]) or may_hold_alias(held + piece):
+                return True
+            held = piece[-longest:]
+    finally:
+        file.seek(0)
 
 
 def is_json_type(content_type):
@@ -1803,6 +1824,8 @@ class Body:
             self.file = tempfile.TemporaryFile(dir=self.folder)
             self.file.write(self.data)
             self.data = bytearray()
+        if shutil.disk_usage(self.folder or tempfile.gettempdir()).free < KEEP_FREE + self.size:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
         self.file.write(payload)
 
     def take(self):
@@ -3208,7 +3231,9 @@ class Board:
                 pass
 
     def pinger(self, ws, stop):
-        while not stop.wait(PING_SECONDS):
+        """The first ping goes at once: the gateway knows a board that lost its
+        power by the time of its last ping."""
+        while True:
             try:
                 if self.ping == "text":
                     self._send("ping", websocket.ABNF.OPCODE_TEXT, ws)
@@ -3216,6 +3241,8 @@ class Board:
                     self._send(b"", websocket.ABNF.OPCODE_PING, ws)
                 self.stats["pings"] += 1
             except Exception:  # noqa: BLE001
+                return
+            if stop.wait(PING_SECONDS):
                 return
 
     def drop_all(self):
@@ -3651,16 +3678,15 @@ class Board:
                         if k.lower() not in ("if-none-match", "if-modified-since")
                     }
                 if size > MAX_JSON_REWRITE:
-                    if is_json_type(header_value(m.get("headers"), "content-type")):
-                        body = bytes(s.body)  # must be looked at; nothing real is that large
-                    else:
-                        # Without a length http.client would send it in chunks.
-                        headers["Content-Length"] = str(size)
-                if isinstance(body, (bytes, bytearray)):
+                    # Without a length http.client would send it in chunks.
+                    headers["Content-Length"] = str(size)
+                if body is not None:
+                    kind = header_value(m.get("headers"), "content-type")
                     try:
-                        body = cameras.restore_json(
-                            body, header_value(m.get("headers"), "content-type")
-                        )
+                        if isinstance(body, (bytes, bytearray)):
+                            body = cameras.restore_json(body, kind)
+                        elif is_json_type(kind) and file_may_hold_alias(body):
+                            raise AliasUnchecked("JSON body too large to check for camera aliases")
                     except ForeignAlias:
                         # Not an alias of this printer's current cameras: nothing is forwarded.
                         status = "refused:foreign camera alias"

@@ -32,7 +32,9 @@ export const HIGH_BYTES = 1024 * 1024;
 export const LOW_BYTES = 256 * 1024;
 // How long a request may wait for the head of its answer. OctoPrint builds its
 // page once after a start: 44 s on an Orange Pi Zero 2 that prints, so a
-// browser gets more. No phone app waits that long.
+// browser gets more. No phone app waits that long. An upload over HIGH_BYTES
+// gets the browser's time too, whoever sends it: Cloudflare ends a request
+// after about 100 s, so more is not possible.
 export const HEAD_TIMEOUT_MS = 30000;
 export const BROWSER_TIMEOUT_MS = 90000;
 // An upload that sends nothing for this long is ended (408) and cancelled on

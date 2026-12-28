@@ -492,8 +492,10 @@ export class Gateway extends DurableObject<Env> {
       await this.upload(st, request.body);
     }
     if (!st.headSeen) {
+      // OctoPrint answers a large upload only after it wrote its own copy to a slow SD card.
+      const long = st.sent > HIGH_BYTES || (request.headers.get("user-agent") ?? "").includes("Mozilla");
       st.headTimer = setTimeout(() => this.endStream(st, { status: 504, msg: "the board did not answer" }, true),
-        (request.headers.get("user-agent") ?? "").includes("Mozilla") ? BROWSER_TIMEOUT_MS : HEAD_TIMEOUT_MS);
+        long ? BROWSER_TIMEOUT_MS : HEAD_TIMEOUT_MS);
     }
     const res = await head;
     clearTimeout(st.headTimer);
