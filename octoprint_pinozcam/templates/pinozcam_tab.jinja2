@@ -3,39 +3,21 @@
 
         <div id="ai-image-wrap">
 
-            <img id="ai-image" data-bind="attr: {src: displaySrc}, style: {transform: liveTransform}" alt="">
-            <canvas id="ai-overlay"></canvas>
+            <img id="ai-image" data-bind="attr: {src: displaySrc}, style: {transform: liveTransform}, visible: !webrtcShowing()" alt="">
+            <canvas id="ai-overlay" data-bind="visible: !webrtcShowing()"></canvas>
+            {# WebRTC live view (pinozcam_live.js): shown once the first frame is decoded; the snapshot view stays until then. #}
+            {# No native menu, fullscreen, PiP or casting: each would show the raw stream without the zone, flips or rotation. #}
+            <div id="ai-video-box" data-bind="visible: webrtcShowing, event: {contextmenu: blockVideoMenu}" style="display:none;">
+                <video id="ai-video" muted autoplay playsinline disablepictureinpicture disableremoteplayback
+                       controlslist="nofullscreen nodownload noremoteplayback noplaybackrate"></video>
+                <canvas id="ai-video-mask"></canvas>
+            </div>
         </div>
+        {# Which live view this is (WebRTC video or snapshots) and why; only for a WebRTC webcam stream. #}
+        <div class="pinozcam-live-status" data-bind="visible: liveViewStatus, text: liveViewStatus, click: startDirectByTap, css: {'pinozcam-live-tap': directBlocked}" style="display:none;"></div>
         <div class="pinozcam-panel">
             <div class="pinozcam-panel-head">
                 <h4 class="pinozcam-status-heading">{{ _('Status') }}</h4>
-                <div class="pinozcam-actions">
-                    <button class="btn btn-primary pinozcam-icon-btn" type="button"
-                            data-bind="click: openMaskDialog"
-                            title="{{ _('Set Undetect Zone \u2014 mark areas the detector should ignore') }}"
-                            aria-label="{{ _('Set Undetect Zone') }}"><i
-                            class="fas fa-eye-slash" aria-hidden="true"></i></button>
-                    <button class="btn pinozcam-icon-btn" type="button"
-                            data-bind="click: openSettings"
-                            title="{{ _('PiNozCam settings') }}"
-                            aria-label="{{ _('PiNozCam settings') }}"><i
-                            class="fas fa-wrench" aria-hidden="true"></i></button>
-                </div>
-            </div>
-
-            <div class="pinozcam-panel-head">
-                <div class="pinozcam-chips">
-                    <span data-bind="text: aiChipText, css: aiChipClass" class="chip chip-off">{{ _('AI not started') }}</span>
-                    <span data-bind="css: telegramChipClass" class="chip chip-off"
-                          title="{{ _('Telegram monitoring and alerts') }}"><i
-                          class="fab fa-telegram" aria-hidden="true"></i><span
-                          data-bind="text: telegramChipText">{{ _('not set') }}</span></span>
-                    <span data-bind="css: discordChipClass" class="chip chip-off"
-                          title="{{ _('Discord monitoring and alerts') }}"><i
-                          class="fab fa-discord" aria-hidden="true"></i><span
-                          data-bind="text: discordChipText">{{ _('not set') }}</span></span>
-                    <span data-bind="text: tempChipText, css: tempChipClass" class="chip">--&deg;C</span>
-                </div>
                 <div class="pinozcam-actions">
                     {# External links keep rel="noopener noreferrer" so popup windows cannot access window.opener. #}
                     <a href="https://github.com/DrAlexLiu/OctoPrint-PiNozCam"
@@ -60,12 +42,43 @@
                         <path fill="currentColor" d="M20.317 4.3698C18.7873 3.70243 17.1499 3.24428 15.4479 3.02089C15.4007 3.01339 15.3522 3.02748 15.3139 3.05949C14.9911 3.38082 14.6424 3.8111 14.3767 4.14111C12.5572 3.86032 10.7238 3.86032 8.90623 4.14111C8.64054 3.80654 8.28819 3.38082 7.96892 3.05949C7.93053 3.02764 7.88211 3.01339 7.83488 3.02089C6.13298 3.24428 4.4956 3.70243 2.96588 4.3698C2.94211 4.37646 2.92026 4.39079 2.90227 4.41049C0.463112 8.67768 -0.243922 12.8592 0.0953659 16.9916C0.0985729 17.0238 0.11089 17.0549 0.128178 17.0809C1.85701 18.5207 3.55079 19.4457 5.21149 20.0002C5.24462 20.0087 5.27961 19.9993 5.30719 19.9744C5.78988 19.4803 6.23065 18.9509 6.62182 18.3914C6.65186 18.3338 6.63368 18.2596 6.58269 18.221C6.06877 17.9002 5.57649 17.5431 5.10595 17.1546C5.05362 17.114 5.04743 17.0403 5.08823 17.0036C5.17719 16.9206 5.26615 16.8359 5.35273 16.7527C5.38117 16.7213 5.42094 16.7081 5.45817 16.7157C9.01527 18.1131 12.9856 18.1131 16.526 16.7157C16.5633 16.7065 16.603 16.7213 16.6315 16.7527C16.7181 16.8359 16.807 16.9206 16.8959 17.0036C16.9367 17.0403 16.9321 17.114 16.8782 17.1546C16.4077 17.5481 15.9154 17.9002 15.4015 18.221C15.3505 18.2596 15.3339 18.3354 15.3639 18.3914C15.7567 18.9509 16.1975 19.4803 16.6802 19.9744C16.7077 19.9993 16.7427 20.0087 16.7759 20.0002C18.4398 19.4457 20.1368 18.5207 21.8656 17.0809C21.8829 17.0549 21.8952 17.0238 21.8984 16.9916C22.2835 12.2572 21.1736 8.11505 18.8065 4.41033C18.7902 4.39079 18.7683 4.37646 18.7446 4.3698V4.3698ZM8.14189 14.2794C7.0261 14.2794 6.11379 13.2653 6.11379 12.0155C6.11379 10.7656 6.99648 9.75155 8.14189 9.75155C9.2888 9.75155 10.1826 10.7734 10.165 12.0155C10.165 13.2653 9.28568 14.2794 8.14189 14.2794ZM15.8656 14.2794C14.7498 14.2794 13.8375 13.2653 13.8375 12.0155C13.8375 10.7656 14.7202 9.75155 15.8656 9.75155C17.0111 9.75155 17.9049 10.7734 17.8889 12.0155C17.8889 13.2653 17.0111 14.2794 15.8656 14.2794Z"/>
                         </svg>
                     </a>
+                    <button class="btn btn-primary pinozcam-icon-btn" type="button"
+                            data-bind="click: openMaskDialog"
+                            title="{{ _('Set Undetect Zone \u2014 paint the areas that the AI must ignore') }}"
+                            aria-label="{{ _('Set Undetect Zone') }}"><i
+                            class="fas fa-eye-slash" aria-hidden="true"></i></button>
+                    <button class="btn pinozcam-icon-btn" type="button"
+                            data-bind="click: openSettings"
+                            title="{{ _('PiNozCam settings') }}"
+                            aria-label="{{ _('PiNozCam settings') }}"><i
+                            class="fas fa-wrench" aria-hidden="true"></i></button>
+                </div>
+            </div>
+
+            <div class="pinozcam-panel-head">
+                <div class="pinozcam-chips">
+                    <span data-bind="text: aiChipText, css: aiChipClass" class="chip chip-off">{{ _('AI not started') }}</span>
+                    <span data-bind="text: tempChipText, css: tempChipClass" class="chip">--&deg;C</span>
+                    <span data-bind="css: telegramChipClass, click: telegramChipClick,
+                                     attr: {title: telegramChipTitle}" class="chip chip-off"
+                          title="{{ _('Telegram monitoring and alerts') }}"><i
+                          class="fab fa-telegram" aria-hidden="true"></i><span
+                          data-bind="text: telegramChipText">{{ _('not set') }}</span></span>
+                    <span data-bind="css: discordChipClass, click: discordChipClick,
+                                     attr: {title: discordChipTitle}" class="chip chip-off"
+                          title="{{ _('Discord monitoring and alerts') }}"><i
+                          class="fab fa-discord" aria-hidden="true"></i><span
+                          data-bind="text: discordChipText">{{ _('not set') }}</span></span>
+                    <span data-bind="css: remoteChipClass, click: remoteChipClick,
+                                     attr: {title: remoteChipTitle}" class="chip chip-off"><i
+                          class="fas fa-globe" aria-hidden="true"></i><span
+                          data-bind="text: remoteChipText">{{ _('not set') }}</span></span>
                 </div>
             </div>
 
 
             <div class="pinozcam-gauge"
-                 title="{{ _('What fraction of the recent window was alarming (detected failure area above the threshold). The bar fills toward the point where PiNozCam acts; the tick marks that threshold.') }}">
+                 title="{{ _('How many of the last pictures were alarming. When the bar reaches the mark, PiNozCam does the Action on Failure.') }}">
                 <div class="gauge-head">
                     <span class="gauge-name">{{ _('Failure ratio') }}</span>
                     <span class="gauge-value" data-bind="text: gaugeValue">{{ _('no data yet') }}</span>
@@ -77,10 +90,13 @@
                 <div class="gauge-detail" data-bind="text: gaugeDetail"></div>
             </div>
 
-            <div class="ai-detail" data-bind="text: rateDetail"></div>
+            <div class="ai-detail" data-bind="text: rateDetail, attr: {title: rateTitle}"></div>
 
 
-            <div class="alert alert-error" data-bind="visible: backendError, text: backendError" style="display:none;"></div>
+            <div class="alert alert-error" data-bind="visible: aiUnavailableNote, text: aiUnavailableNote" style="display:none;"></div>
+            <div class="alert alert-error" data-bind="visible: backendErrorShown, text: backendErrorShown" style="display:none;"></div>
+            <div class="alert" data-bind="visible: backendFallbackNote, text: backendFallbackNote" style="display:none;"></div>
+            <div class="alert" data-bind="visible: acceleratorNote, text: acceleratorNote" style="display:none;"></div>
             <div class="alert alert-error" data-bind="visible: cameraWarning, text: cameraWarning" style="display:none;"></div>
             <div class="alert" data-bind="visible: maskWarning, text: maskWarning" style="display:none;"></div>
         </div>
@@ -90,13 +106,13 @@
 
                 <h3>{{ _('Set Undetect Zone') }}</h3>
                 {% set head_link %}<a href="https://github.com/DrAlexLiu/OctoPrint-PiNozCam/issues/22" target="_blank" rel="noopener noreferrer">{{ _('print head') }}</a>{% endset %}
-                <p class="dialog-intro">{{ _('Paint over anything the detector should ignore \u2014 the %(link)s, its grill, a paper clip, a logo, a guitar string.', link=head_link) }}</p>
+                <p class="dialog-intro">{{ _('Paint over things that the AI must ignore: the %(link)s, a bed clip, a cable, a logo. Do not cover the place where the printer prints.', link=head_link) }}</p>
                 <div class="mask-toolbar">
                     <span class="mask-tools">
-                        <button type="button" data-bind="click: function () { pickTool('brush'); }, css: {active: maskTool() === 'brush'}" class="btn" title="Paint areas the AI should ignore. Use the -/+ buttons to change the brush size.">{{ _('Brush') }}</button>
-                        <button type="button" data-bind="click: function () { pickTool('erase'); }, css: {active: maskTool() === 'erase'}" class="btn" title="Remove areas from the mask. The old editor could only add, so a stray stroke meant clearing everything and starting over.">{{ _('Eraser') }}</button>
-                        <button type="button" data-bind="click: function () { pickTool('rect'); }, css: {active: maskTool() === 'rect'}" class="btn" title="Drag a rectangle to mask a whole region at once. Most real exclusions are rectangular: a bed edge, a logo on the bed, the print head parking spot.">{{ _('Rectangle') }}</button>
-                        <button type="button" data-bind="click: function () { pickTool('rectErase'); }, css: {active: maskTool() === 'rectErase'}" class="btn" title="Drag a rectangle to unmask a region.">{{ _('Rect erase') }}</button>
+                        <button type="button" data-bind="click: function () { pickTool('brush'); }, css: {active: maskTool() === 'brush'}" class="btn" title="Paint the areas that the AI must ignore. The -/+ buttons change the brush size.">{{ _('Brush') }}</button>
+                        <button type="button" data-bind="click: function () { pickTool('erase'); }, css: {active: maskTool() === 'erase'}" class="btn" title="Remove paint. The -/+ buttons change the brush size.">{{ _('Eraser') }}</button>
+                        <button type="button" data-bind="click: function () { pickTool('rect'); }, css: {active: maskTool() === 'rect'}" class="btn" title="Draw a rectangle over an area that the AI must ignore.">{{ _('Rectangle') }}</button>
+                        <button type="button" data-bind="click: function () { pickTool('rectErase'); }, css: {active: maskTool() === 'rectErase'}" class="btn" title="Draw a rectangle to remove the paint in it.">{{ _('Rect erase') }}</button>
                     </span>
                     <span class="mask-brush">
                         {{ _('Brush') }}
@@ -108,25 +124,25 @@
                         <button type="button" class="btn" data-bind="click: maskUndo, disable: !canUndo()" title="Undo the last stroke">{{ _('Undo') }}</button>
                         <button type="button" class="btn" data-bind="click: maskRedo, disable: !canRedo()" title="Redo">{{ _('Redo') }}</button>
 
-                        <button type="button" class="btn" data-bind="click: maskClear" title="Clear the whole mask (undoable)">{{ _('Clear') }}</button>
+                        <button type="button" class="btn" data-bind="click: maskClear" title="Remove all paint. Undo brings it back.">{{ _('Clear') }}</button>
                     </span>
                     <span class="mask-meta">{{ _('Masked') }} <span data-bind="text: maskCoverage">0.0%</span></span>
                 </div>
                 <canvas id="mask-canvas" width="854" height="480"
                         data-bind="maskCanvas: {mask: draftMaskImageData, gridSize: maskGridSize, editor: maskEditor, status: onMaskStatus}"
-                        title="Draw the areas the AI should ignore. Drawn blocks are excluded from failure detection, which is how you stop the plugin alarming on a fixed object such as the print head, a bed clip or a logo. The view is the live camera frame WITHOUT the current mask applied, so clearing works as expected."></canvas>
+                        title="Paint the areas that the AI must ignore. This camera picture also shows what is under the paint."></canvas>
                 <div class="mask-meta" data-bind="text: maskStatus"></div>
                 <div class="dialog-buttons">
-                    <button type="button" class="btn btn-primary" data-bind="click: saveMask" title="Save exactly what is shown and close">{{ _('Save') }}</button>
+                    <button type="button" class="btn btn-primary" data-bind="click: saveMask" title="Save the zone and close">{{ _('Save') }}</button>
 
-                    <button type="button" class="btn" data-bind="click: cancelMask" title="Close without saving; anything drawn since opening is lost">{{ _('Discard') }}</button>
+                    <button type="button" class="btn" data-bind="click: cancelMask" title="Close and keep the old zone">{{ _('Discard') }}</button>
                 </div>
             </div>
         </dialog>
 
         <div class="evidence-strip" data-bind="visible: hasEvidence" style="display:none;">
             <div class="evidence-title">{{ _('Recent detections') }}
-                <span class="mask-meta">{{ _('most recent alarms, newest first') }}</span>
+                <span class="mask-meta">{{ _('newest first') }}</span>
             </div>
             <div class="evidence-items" data-bind="foreach: evidence">
                 <div class="evidence-card">
@@ -136,8 +152,8 @@
                     <div class="evidence-meta">
                         <span data-bind="text: age"></span>{{ _('s ago') }}
                         &middot; {{ _('severity') }} <span data-bind="text: severity"></span>
-                        &middot; {{ _('sustained') }} <span data-bind="text: failureCount"></span>
-                        {{ _('of') }} <span data-bind="text: windowFrames"></span> {{ _('frames') }}
+                        &middot; {{ _('alarming') }} <span data-bind="text: failureCount"></span>
+                        {{ _('of') }} <span data-bind="text: windowFrames"></span> {{ _('pictures') }}
                     </div>
                 </div>
             </div>

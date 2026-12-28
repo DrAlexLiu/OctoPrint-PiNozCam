@@ -1,0 +1,937 @@
+Vulkan: load-time fusions around the int8 cooperative-matrix convolutions.
+
+PiNozCam patch 3/4 (needs patch 2/4). While building the graph,
+VulkanBackend plans and builds these fused nodes on devices where the
+cooperative-matrix routes are available (q8ta_coopmat_available), when the
+intermediate tensors have no other user and are not graph inputs/outputs:
+
+1. dequantize -> max_pool2d_with_indices -> quantize: one int8 max pool
+   (exact: dequantize and quantize are monotone).
+2. [clone ->] q8ta_conv2d_pw -> q8ta_add: the conv epilogue adds the other
+   operand.
+3. [clone ->] q8ta_conv2d_pw, dequantize -> upsample_nearest2d (exact 2x) ->
+   quantize -> q8ta_add (FPN lateral).
+4. clone (4C1W -> 4W4C) -> q8ta_conv2d_pw: the conv reads the clone source.
+5. aten.sub -> quantize (input normalization, C <= 4).
+
+Every fused node computes the same values as the original ops. Fusions 2
+and 3 use the add evaluation order chosen by q8ta_add_epilogue_form() (patch
+2/4) and are skipped where the probe finds no unique bit-exact order. Fusion
+5 requires alpha == 1, where X - alpha * Y has the same value however the
+compiler contracts it. A fused output that would share a
+memory object with one of its reads gets its own memory object
+(interval-reused among themselves; about 34 MiB for the A720 detector). A
+builder that rejects its operands leaves the graph untouched and the
+original ops are built. There is no switch; on a device without the
+routes the pass plans nothing.
+
+Original code written for PiNozCam; nothing is derived from ncnn or other
+third-party kernels.
+
+diff --git a/backends/vulkan/runtime/VulkanBackend.cpp b/backends/vulkan/runtime/VulkanBackend.cpp
+index 04ee102..5d79c84 100644
+--- a/backends/vulkan/runtime/VulkanBackend.cpp
++++ b/backends/vulkan/runtime/VulkanBackend.cpp
+@@ -14,6 +14,8 @@
+ #include <executorch/backends/vulkan/runtime/graph/ComputeGraph.h>
+ 
+ #include <executorch/backends/vulkan/runtime/graph/ops/OperatorRegistry.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/Q8taFused.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.h>
+ 
+ #include <executorch/backends/vulkan/runtime/vk_api/Runtime.h>
+ 
+@@ -29,12 +31,17 @@
+ #include <executorch/runtime/platform/compiler.h>
+ #include <executorch/runtime/platform/profiler.h>
+ 
++#include <algorithm>
++#include <cstdint>
+ #include <cstdio>
+ #include <cstdlib> /* strtol */
+ #include <cstring>
+ #include <memory>
++#include <string>
+ #include <type_traits>
+ #include <unordered_map>
++#include <unordered_set>
++#include <utility>
+ #include <vector>
+ 
+ namespace executorch {
+@@ -337,7 +344,8 @@ class GraphBuilder {
+           dtype,
+           storage_type,
+           memory_layout,
+-          tensor_fb->mem_obj_id());
++          fused_private_mem_.count(fb_id) != 0 ? fused_private_mem_.at(fb_id)
++                                               : tensor_fb->mem_obj_id());
+     }
+ 
+     ref_mapping_[fb_id] = ref;
+@@ -451,10 +459,315 @@ class GraphBuilder {
+     return get_scalar_type(tensor_fb->staging_datatype());
+   }
+ 
++  //
++  // Load-time fusion pass (PiNozCam). On devices that run the int8
++  // cooperative-matrix convolutions (q8ta_coopmat_available), contiguous op
++  // patterns whose intermediates have no other use are built as one fused
++  // node:
++  //   1  dequantize -> max_pool2d_with_indices -> quantize (int8 max pool)
++  //   2  [clone ->] q8ta_conv2d_pw -> q8ta_add
++  //   3  [clone ->] q8ta_conv2d_pw, dequantize -> upsample_nearest2d ->
++  //      quantize -> q8ta_add (FPN lateral + exact 2x upsample)
++  //   4  clone -> q8ta_conv2d_pw (the pw reads the 4C1W clone source)
++  //   5  aten.sub -> quantize (input normalization)
++  // Every fused node computes the same values as the original ops. A fused
++  // builder that rejects its operands leaves the graph untouched and the
++  // original ops are built.
++  //
++  struct FusionPlan {
++    int kind = 0;
++    size_t count = 0;
++    bool clone = false;
++  };
++  std::unordered_map<size_t, FusionPlan> fusions_;
++  // Fused outputs that would share a memory object with one of their reads
++  // (the AOT plan may reuse a buffer that dies inside the pattern) get fresh
++  // memory objects, reused among themselves by lifetime (fb id -> mem obj).
++  std::unordered_set<uint32_t> fused_private_;
++  std::unordered_map<uint32_t, size_t> fused_private_start_;
++  std::unordered_map<uint32_t, int> fused_private_mem_;
++
++  std::vector<uint32_t> fb_list_items(const uint32_t id) const {
++    std::vector<uint32_t> r;
++    if (id >= flatbuffer_->values()->size()) {
++      return r;
++    }
++    VkValuePtr v = flatbuffer_->values()->Get(id);
++    if (v->value_type() == vkgraph::GraphTypes::ValueList) {
++      for (const auto it : *v->value_as_ValueList()->items()) {
++        r.push_back(static_cast<uint32_t>(it));
++      }
++    }
++    return r;
++  }
++
++  int fb_mem_obj_of(const uint32_t id) const {
++    if (id >= flatbuffer_->values()->size()) {
++      return -1;
++    }
++    VkValuePtr v = flatbuffer_->values()->Get(id);
++    if (v->value_type() != vkgraph::GraphTypes::VkTensor) {
++      return -1;
++    }
++    VkTensorPtr t = v->value_as_VkTensor();
++    return t->constant_id() >= 0 ? -1 : t->mem_obj_id();
++  }
++
++  void plan_fusions() {
++    if (!vkcompute::q8ta_coopmat_available(*compute_graph_)) {
++      return;
++    }
++    const auto* chain = flatbuffer_->chain();
++    const size_t n_ops = chain->size();
++    const size_t n_vals = flatbuffer_->values()->size();
++    std::vector<std::string> names(n_ops);
++    std::vector<std::vector<uint32_t>> args(n_ops);
++    std::vector<int> uses(n_vals, 0);
++    for (size_t i = 0; i < n_ops; ++i) {
++      names[i] = chain->Get(i)->name()->str();
++      for (const auto a : *chain->Get(i)->args()) {
++        const uint32_t id = static_cast<uint32_t>(a);
++        args[i].push_back(id);
++        if (id < n_vals) {
++          uses[id]++;
++          for (const uint32_t it : fb_list_items(id)) {
++            if (it < n_vals) {
++              uses[it]++;
++            }
++          }
++        }
++      }
++    }
++    // Graph inputs and outputs are never fused away.
++    for (uint32_t i = 0; i < flatbuffer_->output_ids()->size(); ++i) {
++      const uint32_t id = flatbuffer_->output_ids()->Get(i);
++      if (id < n_vals) {
++        uses[id] += 1000;
++      }
++    }
++    for (uint32_t i = 0; i < flatbuffer_->input_ids()->size(); ++i) {
++      const uint32_t id = flatbuffer_->input_ids()->Get(i);
++      if (id < n_vals) {
++        uses[id] += 1000;
++      }
++    }
++    auto use = [&](const uint32_t id) { return id < n_vals ? uses[id] : 1000; };
++    static const std::string kNone;
++    auto name_at = [&](const size_t i) -> const std::string& {
++      return i < n_ops ? names[i] : kNone;
++    };
++    auto out_of = [&](const size_t i) { return args[i].back(); };
++    auto plan = [&](const size_t first,
++                    const int kind,
++                    const size_t count,
++                    const bool clone,
++                    const uint32_t written,
++                    const std::vector<uint32_t>& reads) {
++      fusions_[first] = FusionPlan{kind, count, clone};
++      const int wm = fb_mem_obj_of(written);
++      bool alias = false;
++      for (const uint32_t r : reads) {
++        alias = alias || (wm >= 0 && fb_mem_obj_of(r) == wm);
++      }
++      if (alias) {
++        fused_private_.insert(written);
++        fused_private_start_[written] = first;
++      }
++    };
++    static const std::string kPw = "et_vk.q8ta_conv2d_pw.default";
++    static const std::string kAdd = "et_vk.q8ta_add.default";
++    static const std::string kDeq =
++        "quantized_decomposed.dequantize_per_tensor.default";
++    static const std::string kQ =
++        "quantized_decomposed.quantize_per_tensor.default";
++    static const std::string kPool = "aten.max_pool2d_with_indices.default";
++    static const std::string kUp = "aten.upsample_nearest2d.vec";
++    static const std::string kClone = "aten.clone.default";
++    static const std::string kSub = "aten.sub.Tensor";
++    for (size_t i = 0; i < n_ops; ++i) {
++      if (args[i].empty()) {
++        continue;
++      }
++      // sub -> quantize (input normalization)
++      if (name_at(i) == kSub && name_at(i + 1) == kQ && args[i].size() == 4 &&
++          !args[i + 1].empty() && args[i + 1][0] == out_of(i) &&
++          use(out_of(i)) == 2) {
++        plan(i, 5, 2, false, out_of(i + 1), {args[i][0], args[i][1]});
++        i += 1;
++        continue;
++      }
++      // dequantize -> max_pool2d_with_indices -> quantize
++      if (name_at(i) == kDeq && name_at(i + 1) == kPool && name_at(i + 2) == kQ &&
++          !args[i + 1].empty() && !args[i + 2].empty()) {
++        const uint32_t f = out_of(i);
++        const std::vector<uint32_t> items = fb_list_items(out_of(i + 1));
++        const uint32_t po = items.empty() ? out_of(i + 1) : items[0];
++        const bool idx_ok =
++            items.empty() || (items.size() == 2 && use(items[1]) == 1);
++        if (args[i + 1][0] == f && args[i + 2][0] == po && use(f) == 2 &&
++            use(po) == 2 && idx_ok) {
++          plan(i, 1, 3, false, out_of(i + 2), {args[i][0]});
++          i += 2;
++          continue;
++        }
++      }
++      // [clone ->] pw [-> add | -> dequantize -> upsample -> quantize -> add]
++      size_t p = i;
++      bool clone = false;
++      if (name_at(i) == kClone && name_at(i + 1) == kPw &&
++          !args[i + 1].empty() && args[i + 1][0] == out_of(i) &&
++          use(out_of(i)) == 2) {
++        clone = true;
++        p = i + 1;
++      }
++      if (name_at(p) != kPw) {
++        continue;
++      }
++      const uint32_t read_in = clone ? args[i][0] : args[p][0];
++      const uint32_t c = out_of(p);
++      if (name_at(p + 1) == kDeq && name_at(p + 2) == kUp &&
++          name_at(p + 3) == kQ && name_at(p + 4) == kAdd &&
++          !args[p + 1].empty() && !args[p + 2].empty() &&
++          !args[p + 3].empty() && args[p + 4].size() >= 2) {
++        const auto& d = args[p + 1];
++        const auto& u = args[p + 2];
++        const auto& q = args[p + 3];
++        const auto& a = args[p + 4];
++        const uint32_t qo = q.back();
++        if (u[0] == d.back() && q[0] == u.back() &&
++            ((a[0] == c && a[1] == qo) || (a[1] == c && a[0] == qo)) &&
++            use(c) == 2 && use(d.back()) == 2 && use(u.back()) == 2 &&
++            use(qo) == 2) {
++          plan(i, 3, (p - i) + 5, clone, a.back(), {read_in, d[0]});
++          i = p + 4;
++          continue;
++        }
++      }
++      if (name_at(p + 1) == kAdd && args[p + 1].size() >= 2) {
++        const auto& a = args[p + 1];
++        if (((a[0] == c) != (a[1] == c)) && use(c) == 2) {
++          plan(
++              i,
++              2,
++              (p - i) + 2,
++              clone,
++              a.back(),
++              {read_in, a[0] == c ? a[1] : a[0]});
++          i = p + 1;
++          continue;
++        }
++      }
++      if (clone) {
++        plan(i, 4, 2, true, c, {read_in});
++        i = p;
++      }
++    }
++    assign_private_memory(args);
++  }
++
++  // Interval assignment of the private outputs: [fused node, last use].
++  void assign_private_memory(const std::vector<std::vector<uint32_t>>& args) {
++    if (fused_private_.empty()) {
++      return;
++    }
++    const size_t n_vals = flatbuffer_->values()->size();
++    std::vector<size_t> last(n_vals, 0);
++    for (size_t i = 0; i < args.size(); ++i) {
++      for (const uint32_t id : args[i]) {
++        if (id < n_vals) {
++          last[id] = i;
++          for (const uint32_t it : fb_list_items(id)) {
++            if (it < n_vals) {
++              last[it] = i;
++            }
++          }
++        }
++      }
++    }
++    for (uint32_t i = 0; i < flatbuffer_->output_ids()->size(); ++i) {
++      const uint32_t id = flatbuffer_->output_ids()->Get(i);
++      if (id < n_vals) {
++        last[id] = SIZE_MAX;
++      }
++    }
++    int max_mem = -1;
++    for (uint32_t id = 0; id < n_vals; ++id) {
++      max_mem = std::max(max_mem, fb_mem_obj_of(id));
++    }
++    std::vector<std::pair<size_t, uint32_t>> order;
++    for (const uint32_t id : fused_private_) {
++      order.emplace_back(fused_private_start_.at(id), id);
++    }
++    std::sort(order.begin(), order.end());
++    std::vector<size_t> obj_end;
++    for (const auto& [start, id] : order) {
++      size_t obj = obj_end.size();
++      for (size_t o = 0; o < obj_end.size(); ++o) {
++        if (obj_end[o] < start) {
++          obj = o;
++          break;
++        }
++      }
++      if (obj == obj_end.size()) {
++        obj_end.push_back(0);
++      }
++      obj_end[obj] = last[id];
++      fused_private_mem_[id] = max_mem + 1 + static_cast<int>(obj);
++    }
++  }
++
++  // Builds a planned fusion; false builds the original ops instead.
++  bool build_fusion(const size_t first, const FusionPlan& f) {
++    std::vector<std::vector<ValueRef>> va(f.count);
++    for (size_t k = 0; k < f.count; ++k) {
++      for (const auto a : *flatbuffer_->chain()->Get(first + k)->args()) {
++        va[k].push_back(get_fb_id_valueref(static_cast<int>(a)));
++      }
++    }
++    vkcompute::ComputeGraph& g = *compute_graph_;
++    const size_t p = f.clone ? 1 : 0;
++    const ValueRef override_in =
++        f.clone ? va[0].at(0) : vkcompute::kDummyValueRef;
++    bool ok = false;
++    switch (f.kind) {
++      case 1:
++        ok = vkcompute::q8ta_fused_max_pool2d(g, va[0], va[1], va[2]);
++        break;
++      case 2:
++        ok = vkcompute::q8ta_conv2d_pw_coopmat_fused(
++            g, va[p], override_in, &va[p + 1], nullptr, nullptr, nullptr);
++        break;
++      case 3:
++        ok = vkcompute::q8ta_conv2d_pw_coopmat_fused(
++            g,
++            va[p],
++            override_in,
++            &va[p + 4],
++            &va[p + 1],
++            &va[p + 2],
++            &va[p + 3]);
++        break;
++      case 4:
++        ok = vkcompute::q8ta_conv2d_pw_coopmat_fused(
++            g, va[1], override_in, nullptr, nullptr, nullptr, nullptr);
++        break;
++      case 5:
++        ok = vkcompute::q8ta_fused_sub_quantize(g, va[0], va[1]);
++        break;
++      default:
++        break;
++    }
++    return ok;
++  }
++
+   void build_graph() {
+     // Resize the mapping to the number of values in the flatbuffer
+     resize(flatbuffer_->values()->size());
+ 
++    // Plan load-time fusions before the values are created, so a fused output
++    // that would share memory with one of its reads gets its own allocation.
++    plan_fusions();
++
+     // First, add all values to the graph
+     for (uint32_t fb_id = 0; fb_id < flatbuffer_->values()->size(); ++fb_id) {
+       VkValuePtr value = flatbuffer_->values()->Get(fb_id);
+@@ -475,7 +788,15 @@ class GraphBuilder {
+     }
+ 
+     // Parse the operators
+-    for (OpCallPtr op_call : *(flatbuffer_->chain())) {
++    const size_t n_ops = flatbuffer_->chain()->size();
++    for (size_t op_index = 0; op_index < n_ops; ++op_index) {
++      const auto fusion = fusions_.find(op_index);
++      if (fusion != fusions_.end() &&
++          build_fusion(op_index, fusion->second)) {
++        op_index += fusion->second.count - 1;
++        continue;
++      }
++      OpCallPtr op_call = flatbuffer_->chain()->Get(op_index);
+       std::string op_name = op_call->name()->str();
+       ET_CHECK_MSG(VK_HAS_OP(op_name), "Missing operator: %s", op_name.c_str());
+ 
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/q8ta_fused/q8ta_fused_max_pool2d.glsl b/backends/vulkan/runtime/graph/ops/glsl/q8ta_fused/q8ta_fused_max_pool2d.glsl
+new file mode 100644
+index 0000000..dd4cd95
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/glsl/q8ta_fused/q8ta_fused_max_pool2d.glsl
+@@ -0,0 +1,115 @@
++/*
++ * Copyright (c) PiNozCam contributors.
++ * All rights reserved.
++ *
++ * This source code is licensed under the BSD-style license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++/*
++ * Fused q8ta_dequantize -> max_pool2d -> q8ta_quantize on packed int8x4
++ * buffers (4C1W or 4W4C in and out). The float dequantize and quantize are
++ * monotone non-decreasing, so max(dequantize(x)) == dequantize(max(x)) and
++ * the result equals the three-op chain exactly; the dequantize and quantize
++ * below use the statements of q8ta_dequantize.glsl and q8ta_quantize.glsl.
++ * The host requires ceil_mode == false, dilation 1 and 2 * pad <= kernel, so
++ * every window has a valid tap. Built by the load-time fusion pass
++ * (VulkanBackend.cpp, Q8taFused.cpp).
++ * One invocation computes 4 consecutive output pixels of one channel block.
++ */
++
++#version 450 core
++
++#define PRECISION highp
++
++${define_active_storage_type("buffer")}
++
++#extension GL_EXT_control_flow_attributes : require
++
++layout(std430) buffer;
++
++#include "indexing.glslh"
++#include "common.glslh"
++
++${layout_declare_tensor(B, "w", "t_out", "int", "buffer", is_scalar_array=True)}
++${layout_declare_tensor(B, "r", "t_in", "int", "buffer", is_scalar_array=True)}
++
++${layout_declare_ubo(B, "BufferMetadata", "outp")}
++${layout_declare_ubo(B, "BufferMetadata", "inp")}
++
++layout(push_constant) uniform restrict Block {
++  ivec4 kernel_stride; // kernel x, kernel y, stride x, stride y
++  ivec4 pad_dil; // padding x, padding y, dilation x, dilation y
++  float deq_scale;
++  int deq_zp;
++  float q_inv_scale;
++  int q_zp;
++};
++
++layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
++
++${layout_declare_spec_const(C, "int", "outp_layout", "CONTIG_LAYOUT_INT")}
++${layout_declare_spec_const(C, "int", "inp_layout", "CONTIG_LAYOUT_INT")}
++
++int in_idx(const int x, const int y, const int n, const int c4) {
++  if (get_outer_packed_dim_block_size(inp_layout) == 1) {
++    return n * int(inp.strides[0][3]) + y * int(inp.strides[0][1]) +
++        x * int(inp.strides[0][0]) + c4 * int(inp.strides[0][2]);
++  }
++  return mul_4(n * int(inp.strides[0][3]) + y * int(inp.strides[0][1]) +
++               div_4(x) * int(inp.strides[0][0]) +
++               c4 * int(inp.strides[0][2])) + mod_4(x);
++}
++
++int out_idx(const int x, const int y, const int n, const int c4) {
++  if (get_outer_packed_dim_block_size(outp_layout) == 1) {
++    return n * int(outp.strides[0][3]) + y * int(outp.strides[0][1]) +
++        x * int(outp.strides[0][0]) + c4 * int(outp.strides[0][2]);
++  }
++  return mul_4(n * int(outp.strides[0][3]) + y * int(outp.strides[0][1]) +
++               div_4(x) * int(outp.strides[0][0]) +
++               c4 * int(outp.strides[0][2])) + mod_4(x);
++}
++
++void main() {
++  const int c4 = int(gl_GlobalInvocationID.x);
++  const int w4 = int(gl_GlobalInvocationID.y);
++  const int hn = int(gl_GlobalInvocationID.z);
++  const int W = int(outp.sizes[0][0]);
++  const int H = int(outp.sizes[0][1]);
++  const int C4 = div_up_4(int(outp.sizes[0][2]));
++  const int N = int(outp.sizes[0][3]);
++  const int n = hn / H;
++  const int y = hn - n * H;
++  if (c4 >= C4 || mul_4(w4) >= W || n >= N) {
++    return;
++  }
++  const int in_W = int(inp.sizes[0][0]);
++  const int in_H = int(inp.sizes[0][1]);
++  const int y0 = y * kernel_stride.w - pad_dil.y;
++
++  [[unroll]] for (int s = 0; s < 4; ++s) {
++    const int x = mul_4(w4) + s;
++    if (x < W) {
++      const int x0 = x * kernel_stride.z - pad_dil.x;
++      ivec4 m = ivec4(-0x7fffffff);
++      for (int ky = 0; ky < kernel_stride.y; ++ky) {
++        const int iy = y0 + ky * pad_dil.w;
++        if (iy >= 0 && iy < in_H) {
++          for (int kx = 0; kx < kernel_stride.x; ++kx) {
++            const int ix = x0 + kx * pad_dil.z;
++            if (ix >= 0 && ix < in_W) {
++              m = max(m, unpack_int8x4(t_in[in_idx(ix, iy, n, c4)]));
++            }
++          }
++        }
++      }
++      // q8ta_dequantize: (q - zp) * scale
++      const vec4 f = vec4(m - deq_zp) * deq_scale;
++      // q8ta_quantize: round(val * inv_scale) + zp, clamped to [-128, 127]
++      ivec4 quantized = ivec4(round(f * q_inv_scale)) + q_zp;
++      quantized = clamp(quantized, -128, 127);
++      t_out[out_idx(x, y, n, c4)] = pack_into_int32(quantized);
++    }
++  }
++}
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/q8ta_fused/q8ta_fused_max_pool2d.yaml b/backends/vulkan/runtime/graph/ops/glsl/q8ta_fused/q8ta_fused_max_pool2d.yaml
+new file mode 100644
+index 0000000..471f9db
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/glsl/q8ta_fused/q8ta_fused_max_pool2d.yaml
+@@ -0,0 +1,11 @@
++# Copyright (c) PiNozCam contributors.
++# All rights reserved.
++#
++# This source code is licensed under the BSD-style license found in the
++# LICENSE file in the root directory of this source tree.
++
++q8ta_fused_max_pool2d:
++  parameter_names_with_default_values:
++    DTYPE: float
++  shader_variants:
++    - NAME: q8ta_fused_max_pool2d
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/q8ta_fused/q8ta_fused_sub_quantize.glsl b/backends/vulkan/runtime/graph/ops/glsl/q8ta_fused/q8ta_fused_sub_quantize.glsl
+new file mode 100644
+index 0000000..ab98019
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/glsl/q8ta_fused/q8ta_fused_sub_quantize.glsl
+@@ -0,0 +1,63 @@
++/*
++ * Copyright (c) PiNozCam contributors.
++ * All rights reserved.
++ *
++ * This source code is licensed under the BSD-style license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++/*
++ * Fused input normalization: aten.sub (float texture, broadcast [1, C, 1, 1]
++ * second operand) followed by q8ta_quantize into a packed int8x4 buffer, for
++ * N == 1 and C <= 4 (one channel block). Same per-lane arithmetic as
++ * binary_op (X - alpha * Y) and q8ta_quantize; the float intermediate is not
++ * stored. One invocation handles one pixel. Built by the load-time fusion
++ * pass (VulkanBackend.cpp, Q8taFused.cpp).
++ */
++
++#version 450 core
++
++#define PRECISION highp
++
++${define_active_storage_type("buffer")}
++
++layout(std430) buffer;
++
++#include "indexing.glslh"
++#include "common.glslh"
++
++${layout_declare_tensor(B, "w", "t_out", "int", "buffer", is_scalar_array=True)}
++${layout_declare_tensor(B, "r", "t_in", "float", "texture3d")}
++${layout_declare_tensor(B, "r", "t_other", "float", "texture3d")}
++
++${layout_declare_ubo(B, "BufferMetadata", "outp")}
++
++layout(push_constant) uniform restrict Block {
++  float alpha;
++  float inv_scale;
++  int zp;
++};
++
++layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
++
++${layout_declare_spec_const(C, "int", "outp_layout", "CONTIG_LAYOUT_INT")}
++
++void main() {
++  const int x = int(gl_GlobalInvocationID.x);
++  const int y = int(gl_GlobalInvocationID.y);
++  if (x >= int(outp.sizes[0][0]) || y >= int(outp.sizes[0][1])) {
++    return;
++  }
++  const vec4 in_texel = texelFetch(t_in, ivec3(x, y, 0), 0);
++  const vec4 other_texel = texelFetch(t_other, ivec3(0, 0, 0), 0);
++  // apply_binary_op, BINARY_OP_SUB.
++  const vec4 out_texel = in_texel - alpha * other_texel;
++  // q8ta_quantize: round(val * inv_scale) + zp, clamped to [-128, 127].
++  ivec4 quantized = ivec4(round(out_texel * inv_scale)) + zp;
++  quantized = clamp(quantized, -128, 127);
++  const int idx = get_outer_packed_dim_block_size(outp_layout) == 1
++      ? y * int(outp.strides[0][1]) + x * int(outp.strides[0][0])
++      : mul_4(y * int(outp.strides[0][1]) + div_4(x) * int(outp.strides[0][0])) +
++          mod_4(x);
++  t_out[idx] = pack_into_int32(quantized);
++}
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/q8ta_fused/q8ta_fused_sub_quantize.yaml b/backends/vulkan/runtime/graph/ops/glsl/q8ta_fused/q8ta_fused_sub_quantize.yaml
+new file mode 100644
+index 0000000..15b1716
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/glsl/q8ta_fused/q8ta_fused_sub_quantize.yaml
+@@ -0,0 +1,11 @@
++# Copyright (c) PiNozCam contributors.
++# All rights reserved.
++#
++# This source code is licensed under the BSD-style license found in the
++# LICENSE file in the root directory of this source tree.
++
++q8ta_fused_sub_quantize:
++  parameter_names_with_default_values:
++    DTYPE: float
++  shader_variants:
++    - NAME: q8ta_fused_sub_quantize
+diff --git a/backends/vulkan/runtime/graph/ops/impl/Q8taFused.cpp b/backends/vulkan/runtime/graph/ops/impl/Q8taFused.cpp
+new file mode 100644
+index 0000000..899ef86
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/impl/Q8taFused.cpp
+@@ -0,0 +1,259 @@
++/*
++ * Copyright (c) PiNozCam contributors.
++ * All rights reserved.
++ *
++ * This source code is licensed under the BSD-style license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++// Load-time fusions without a convolution, built by the fusion pass in
++// VulkanBackend.cpp. Each returns false (graph untouched) when any condition
++// fails, and the original ops are built instead.
++
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/Q8taFused.h>
++
++#include <executorch/backends/vulkan/runtime/graph/ops/OperatorRegistry.h>
++
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/Common.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dCommon.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/utils/KernelUtils.h>
++
++#include <cstdlib>
++#include <cstring>
++
++namespace vkcompute {
++
++namespace {
++
++bool is_q8ta_tensor(ComputeGraph& graph, const ValueRef ref) {
++  return graph.val_is_tensor(ref) && graph.dtype_of(ref) == vkapi::kInt8x4 &&
++      graph.storage_type_of(ref) == utils::kBuffer &&
++      graph.sizes_of(ref).size() == 4 &&
++      q8ta_conv2d_check_packed_dim_info(graph.packed_dim_info_of(ref));
++}
++
++bool int_is(ComputeGraph& graph, const ValueRef ref, const int64_t v) {
++  return graph.val_is_int(ref) && graph.get_int(ref) == v;
++}
++
++bool int_pair(ComputeGraph& graph, const ValueRef ref, int64_t out[2]) {
++  if (!graph.val_is_int_list(ref)) {
++    return false;
++  }
++  const auto l = graph.get_int_list(ref);
++  if (l->size() == 1) {
++    out[0] = out[1] = l->at(0);
++    return true;
++  }
++  if (l->size() != 2) {
++    return false;
++  }
++  out[0] = l->at(0);
++  out[1] = l->at(1);
++  return true;
++}
++
++GlobalWorkGrid pick_fused_max_pool_gwg(
++    ComputeGraph* graph,
++    const vkapi::ShaderInfo& shader,
++    const std::vector<ArgGroup>& args,
++    const std::vector<ValueRef>& resize_args) {
++  (void)shader;
++  (void)resize_args;
++  const ValueRef out = args.at(0).refs.at(0);
++  const uint32_t W = graph->size_at<uint32_t>(-1, out);
++  const uint32_t H = graph->size_at<uint32_t>(-2, out);
++  const uint32_t C = graph->size_at<uint32_t>(-3, out);
++  const uint32_t N = graph->size_at<uint32_t>(-4, out);
++  return GlobalWorkGrid(
++      {utils::div_up_4(C), utils::div_up_4(W), H * N}, kTiledWorkGrid);
++}
++
++LocalWorkGroup pick_fused_max_pool_lwg(
++    ComputeGraph* graph,
++    const vkapi::ShaderInfo& shader,
++    const GlobalWorkGrid& gwg,
++    const std::vector<ArgGroup>& args,
++    const std::vector<ValueRef>& resize_args) {
++  (void)graph;
++  (void)shader;
++  (void)args;
++  (void)resize_args;
++  // Up to 16 channel blocks in x (a power of two, as LocalWorkGroup requires),
++  // the rest of 64 invocations in y.
++  uint32_t x = 1u;
++  while (x < 16u && 2u * x <= gwg[0u]) {
++    x *= 2u;
++  }
++  return LocalWorkGroup(x, 64u / x, 1u);
++}
++
++} // namespace
++
++bool q8ta_fused_max_pool2d(
++    ComputeGraph& graph,
++    const std::vector<ValueRef>& deq,
++    const std::vector<ValueRef>& pool,
++    const std::vector<ValueRef>& q) {
++  const char* reason = nullptr;
++  int64_t k[2], s[2], p[2], d[2];
++  if (deq.size() != 8 || q.size() != 7 || pool.size() != 7) {
++    reason = "arg counts";
++  } else if (!is_q8ta_tensor(graph, deq[0]) || !is_q8ta_tensor(graph, q.back())) {
++    reason = "int8 layout";
++  } else if (
++      !graph.val_is_tensor(deq.back()) ||
++      graph.dtype_of(deq.back()) != vkapi::kFloat || pool[0] != deq.back()) {
++    reason = "dequantize output";
++  } else if (
++      !int_is(graph, deq[3], -128) || !int_is(graph, deq[4], 127) ||
++      !int_is(graph, q[3], -128) || !int_is(graph, q[4], 127)) {
++    reason = "quant range";
++  } else if (
++      !int_pair(graph, pool[1], k) || !int_pair(graph, pool[2], s) ||
++      !int_pair(graph, pool[3], p) || !int_pair(graph, pool[4], d) ||
++      !graph.val_is_bool(pool[5]) || graph.get_bool(pool[5])) {
++    reason = "pool params";
++  } else {
++    ValueRef pool_out = pool.back();
++    if (graph.val_is_value_list(pool_out)) {
++      pool_out = graph.get_value_list(pool_out)->at(0);
++    }
++    const std::vector<int64_t> in = graph.sizes_of(deq[0]);
++    const std::vector<int64_t> out = graph.sizes_of(q.back());
++    if (pool_out != q[0] || !graph.val_is_tensor(pool_out) ||
++        graph.dtype_of(pool_out) != vkapi::kFloat) {
++      reason = "pool output";
++    } else if (
++        in[0] != out[0] || in[1] != out[1] ||
++        out[2] != (in[2] + 2 * p[0] - d[0] * (k[0] - 1) - 1) / s[0] + 1 ||
++        out[3] != (in[3] + 2 * p[1] - d[1] * (k[1] - 1) - 1) / s[1] + 1 ||
++        p[0] < 0 || p[1] < 0 || 2 * p[0] > k[0] || 2 * p[1] > k[1] ||
++        d[0] != 1 || d[1] != 1) {
++      // dilation 1 and 2 * pad <= kernel: every window has a valid tap.
++      reason = "sizes";
++    }
++  }
++  if (reason != nullptr) {
++    return false;
++  }
++  // Same scalar extraction as add_q8ta_dequantize_node / add_q8ta_quantize_node.
++  float deq_scale = graph.extract_scalar<float>(deq[1]);
++  int32_t deq_zp = graph.extract_scalar<int32_t>(deq[2]);
++  float q_inv_scale = 1.0f / graph.extract_scalar<float>(q[1]);
++  int32_t q_zp = graph.extract_scalar<int32_t>(q[2]);
++  // HW order in the args, (x, y) in the shader.
++  utils::ivec4 kernel_stride = {
++      utils::safe_downcast<int32_t>(k[1]),
++      utils::safe_downcast<int32_t>(k[0]),
++      utils::safe_downcast<int32_t>(s[1]),
++      utils::safe_downcast<int32_t>(s[0])};
++  utils::ivec4 pad_dil = {
++      utils::safe_downcast<int32_t>(p[1]),
++      utils::safe_downcast<int32_t>(p[0]),
++      utils::safe_downcast<int32_t>(d[1]),
++      utils::safe_downcast<int32_t>(d[0])};
++  const ValueRef in = deq[0];
++  const ValueRef out = q.back();
++  graph.execute_nodes().emplace_back(new DynamicDispatchNode(
++      graph,
++      VK_KERNEL_FROM_STR("q8ta_fused_max_pool2d"),
++      pick_fused_max_pool_gwg,
++      pick_fused_max_pool_lwg,
++      {{out, vkapi::kWrite}, {in, vkapi::kRead}},
++      {graph.buffer_meta_ubo(out), graph.buffer_meta_ubo(in)},
++      {PushConstantDataInfo(&kernel_stride, sizeof(kernel_stride)),
++       PushConstantDataInfo(&pad_dil, sizeof(pad_dil)),
++       PushConstantDataInfo(&deq_scale, sizeof(deq_scale)),
++       PushConstantDataInfo(&deq_zp, sizeof(deq_zp)),
++       PushConstantDataInfo(&q_inv_scale, sizeof(q_inv_scale)),
++       PushConstantDataInfo(&q_zp, sizeof(q_zp))},
++      {graph.hashed_layout_of(out), graph.hashed_layout_of(in)},
++      {},
++      nullptr));
++  return true;
++}
++
++// aten.sub (float textures, second operand [1, C, 1, 1]) -> q8ta_quantize,
++// N == 1, C <= 4, as one q8ta_fused_sub_quantize dispatch.
++bool q8ta_fused_sub_quantize(
++    ComputeGraph& graph,
++    const std::vector<ValueRef>& sub,
++    const std::vector<ValueRef>& q) {
++  const char* reason = nullptr;
++  if (sub.size() != 4 || q.size() != 7 || q[0] != sub[3]) {
++    reason = "args";
++  } else if (
++      !graph.val_is_tensor(sub[0]) || !graph.val_is_tensor(sub[1]) ||
++      !graph.val_is_tensor(sub[3]) || !is_q8ta_tensor(graph, q.back())) {
++    reason = "operand types";
++  } else {
++    const ValueRef a = sub[0], b = sub[1], f = sub[3], out = q.back();
++    const std::vector<int64_t> as = graph.sizes_of(a);
++    const std::vector<int64_t> bs = graph.sizes_of(b);
++    const std::vector<int64_t> os = graph.sizes_of(out);
++    auto tex_ok = [&](const ValueRef t) {
++      return graph.dtype_of(t) == vkapi::kFloat &&
++          graph.storage_type_of(t) == utils::kTexture3D &&
++          graph.packed_dim_info_of(t).packed_dim == WHCN::kChannelsDim &&
++          graph.has_standard_axis_map(t);
++    };
++    if (!tex_ok(a) || !tex_ok(b) || graph.dtype_of(f) != vkapi::kFloat) {
++      reason = "texture layout";
++    } else if (
++        as.size() != 4 || bs.size() != 4 || as[0] != 1 || as[1] > 4 ||
++        bs != std::vector<int64_t>{1, as[1], 1, 1} || os != as ||
++        graph.sizes_of(f) != as) {
++      reason = "sizes";
++    } else if (!int_is(graph, q[3], -128) || !int_is(graph, q[4], 127)) {
++      reason = "quant range";
++    } else if (
++        is_valid(sub[2]) && !graph.val_is_none(sub[2]) &&
++        graph.extract_scalar<float>(sub[2]) != 1.0f) {
++      // X - alpha * Y may be contracted into an fma, which rounds differently
++      // from a separate multiply and subtract unless alpha * Y is exact. With
++      // alpha == 1 every evaluation order gives the same result.
++      reason = "alpha != 1";
++    }
++  }
++  if (reason != nullptr) {
++    return false;
++  }
++  // Same scalar extraction as add_binary_op_node / add_q8ta_quantize_node.
++  float alpha = 1.0f;
++  if (is_valid(sub[2])) {
++    alpha = graph.extract_scalar<float>(sub[2]);
++  }
++  float inv_scale = 1.0f / graph.extract_scalar<float>(q[1]);
++  int32_t zp = graph.extract_scalar<int32_t>(q[2]);
++  const ValueRef out = q.back();
++  graph.execute_nodes().emplace_back(new DynamicDispatchNode(
++      graph,
++      VK_KERNEL_FROM_STR("q8ta_fused_sub_quantize"),
++      [](ComputeGraph* g,
++         const vkapi::ShaderInfo&,
++         const std::vector<ArgGroup>& args,
++         const std::vector<ValueRef>&) {
++        const ValueRef o = args.at(0).refs.at(0);
++        return GlobalWorkGrid(
++            {g->size_at<uint32_t>(-1, o), g->size_at<uint32_t>(-2, o), 1u},
++            kTiledWorkGrid);
++      },
++      [](ComputeGraph*,
++         const vkapi::ShaderInfo&,
++         const GlobalWorkGrid&,
++         const std::vector<ArgGroup>&,
++         const std::vector<ValueRef>&) { return LocalWorkGroup(64u, 1u, 1u); },
++      {{out, vkapi::kWrite}, {{sub[0], sub[1]}, vkapi::kRead}},
++      {graph.buffer_meta_ubo(out)},
++      {PushConstantDataInfo(&alpha, sizeof(alpha)),
++       PushConstantDataInfo(&inv_scale, sizeof(inv_scale)),
++       PushConstantDataInfo(&zp, sizeof(zp))},
++      {graph.hashed_layout_of(out)},
++      {},
++      nullptr));
++  return true;
++}
++
++} // namespace vkcompute
+diff --git a/backends/vulkan/runtime/graph/ops/impl/Q8taFused.h b/backends/vulkan/runtime/graph/ops/impl/Q8taFused.h
+new file mode 100644
+index 0000000..ae277ef
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/impl/Q8taFused.h
+@@ -0,0 +1,38 @@
++/*
++ * Copyright (c) PiNozCam contributors.
++ * All rights reserved.
++ *
++ * This source code is licensed under the BSD-style license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++#pragma once
++
++// Load-time fusions built by the fusion pass in VulkanBackend.cpp (only on
++// devices where q8ta_coopmat_available() holds). Each builder checks every
++// condition first and returns false without touching the graph, in which case
++// the caller builds the original ops.
++
++#include <executorch/backends/vulkan/runtime/graph/ComputeGraph.h>
++
++namespace vkcompute {
++
++// quantized_decomposed.dequantize_per_tensor -> aten.max_pool2d_with_indices
++// -> quantized_decomposed.quantize_per_tensor on packed int8x4 tensors as one
++// int8 max pool (q8ta_fused_max_pool2d). Exact: dequantize and quantize are
++// monotone non-decreasing, so max(dq(x)) == dq(max(x)).
++bool q8ta_fused_max_pool2d(
++    ComputeGraph& graph,
++    const std::vector<ValueRef>& deq,
++    const std::vector<ValueRef>& pool,
++    const std::vector<ValueRef>& q);
++
++// aten.sub.Tensor (float textures, second operand [1, C, 1, 1], N == 1,
++// C <= 4) -> quantize_per_tensor into a packed int8x4 buffer as one dispatch
++// (q8ta_fused_sub_quantize), with the statements of both shaders.
++bool q8ta_fused_sub_quantize(
++    ComputeGraph& graph,
++    const std::vector<ValueRef>& sub,
++    const std::vector<ValueRef>& q);
++
++} // namespace vkcompute

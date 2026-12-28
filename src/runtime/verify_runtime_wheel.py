@@ -70,8 +70,9 @@ def main():
                     f"manifest {key} is {manifest.get(key)!r}, expected {expected!r}"
                 )
 
+        pinned = package_runtime.runtime_models.target_models(args.target)
         expected_models = {
-            name: package_runtime.MODEL_METADATA[name]
+            name: package_runtime.model_metadata(name, pinned[name])
             for name in spec["models"]
         }
         if manifest.get("models") != expected_models:
@@ -115,6 +116,13 @@ def main():
                 mode = (info.external_attr >> 16) & 0o777
                 if not mode & 0o111:
                     raise RuntimeError(f"runner is not executable: {relative}")
+
+        # The packaged models must be the ones models.json pins.
+        for name, entry in pinned.items():
+            if recorded[f"models/{name}"].get("sha256") != entry["sha256"]:
+                raise RuntimeError(
+                    f"models/{name} is not the model models.json pins "
+                    f"({entry['key']}, {entry['sha256']})")
 
         wheel_metadata = _one(names, ".dist-info/WHEEL")
         tag = "Tag: py3-none-{}".format(spec["platform"])

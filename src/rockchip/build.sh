@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
+# Build the RKNN daemon with the board's own SDK. NOZCAM_JPEG_KIT names the
+# libjpeg-turbo link kit, see ../common/build_vendor_common.sh.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 CXX=${CXX:-g++}
 OUT=${OUT:-$HERE/nozcam_rockchip_daemon}
+OBJ_DIR=${OBJ_DIR:-$HERE/.build}
 RKNN_INCLUDE_DIR=${RKNN_INCLUDE_DIR:-/usr/include}
 
 if [ ! -f "$RKNN_INCLUDE_DIR/rknn_api.h" ]; then
@@ -25,10 +28,14 @@ if [ -z "${RKNN_LIB_DIR:-}" ] || [ ! -e "$RKNN_LIB_DIR/librknnrt.so" ]; then
   exit 1
 fi
 
-"$CXX" -O2 -std=c++14 -Wall -Wextra -Werror \
-  -I"$HERE/../common" -I"$RKNN_INCLUDE_DIR" \
-  "$HERE/nozcam_rockchip_daemon.cpp" "$HERE/../common/nozcam_postprocess.cpp" \
-  -L"$RKNN_LIB_DIR" -lrknnrt -Wl,-z,noexecstack -o "$OUT"
+# shellcheck source=src/common/build_vendor_common.sh
+. "$HERE/../common/build_vendor_common.sh"
+CXXFLAGS=(-O2 -std=c++17 -Wall -Wextra -Werror -I"$HERE/../common")
+compile_vendor_common "$OBJ_DIR" "$CXX" "${CXXFLAGS[@]}"
+"$CXX" "${CXXFLAGS[@]}" -I"$RKNN_INCLUDE_DIR" \
+  "$HERE/nozcam_rockchip_daemon.cpp" "${VENDOR_OBJS[@]}" \
+  "${VENDOR_LIBS[@]}" \
+  -L"$RKNN_LIB_DIR" -lrknnrt -pthread -Wl,-z,noexecstack -o "$OUT"
 
 echo "built: $OUT"
 file "$OUT"

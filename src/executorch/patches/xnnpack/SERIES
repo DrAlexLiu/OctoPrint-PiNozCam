@@ -1,0 +1,10 @@
+# XNNPACK patches applied, in this order, by ../../apply_xnnpack_patches.sh
+# to the XNNPACK submodule of ExecuTorch v1.6.0 (XNNPACK commit
+# 92a7ad501b9516f9fecae119e0146dd1f58e54c1). Each changes only how work is
+# tiled or which equivalent kernel runs; outputs are byte-identical.
+# Generate a new entry with git format-patch on top of all earlier entries.
+0001-pinozcam-a3-shared-l2-nc-cap.patch
+0002-pinozcam-a2-fc-c4s2-cortex-a72.patch
+0003-pinozcam-a2b-a72-igemm-c4s2.patch
+0004-pinozcam-a4-smallk-conv-a72.patch
+0005-pinozcam-a5-conv-column-view.patch

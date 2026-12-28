@@ -6,12 +6,23 @@ on:
       version:
         required: true
         type: string
+      models_release:
+        required: false
+        default: ""
+        type: string
   workflow_dispatch:
     inputs:
       version:
         description: Runtime Wheel version
         required: true
-        default: "1.1.1"
+        default: "1.1.2rc1"
+        type: string
+      models_release:
+        description: >-
+          Release of this repository to take the models from (empty: Hugging
+          Face, as every public build)
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -22,100 +33,56 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-cpu-fallback:
+  build-and-test:
+    # One job: a second one would need an artifact for the CPU fallback.
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - name: Check out PiNozCam
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install CPU build tools
+      - name: Install the codegen Python
+        # torch 2.15.0 (the ExecuTorch 1.6.0 codegen) needs Python 3.11+;
+        # ubuntu-22.04 has 3.10. Only the bootstrap's codegen venv uses
+        # this interpreter (CODEGEN_PYTHON); update-environment: false keeps
+        # the system python3 and its apt packages for every other step.
+        id: codegen-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          update-environment: false
+
+      - name: Install native build and software Vulkan tools
         run: |
           sudo apt-get update
-          sudo apt-get install --yes build-essential cmake git python3-venv
+          # nasm: libjpeg-turbo's x86-64 SIMD (the daemons' JPEG input).
+          sudo apt-get install --yes build-essential cmake curl file git \
+            mesa-vulkan-drivers nasm ninja-build python3-venv unzip \
+            vulkan-tools
 
       - name: Build the x86-64 CPU fallback from source
+        env:
+          CODEGEN_PYTHON: ${{ steps.codegen-python.outputs.python-path }}
         run: |
           src/executorch/bootstrap_x86.sh \
             "$RUNNER_TEMP/pinozcam-cpu-build" \
             "$GITHUB_WORKSPACE/runtime-artifacts"
 
-      - name: Upload the CPU fallback
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: pinozcam-gpu-x86-cpu-${{ github.sha }}
-          path: runtime-artifacts/bin/nozcam_daemon.x86_64.static
-          if-no-files-found: error
-          retention-days: 1
-
-  build-vulkan-and-test:
-    needs: build-cpu-fallback
-    runs-on: ubuntu-22.04
-    timeout-minutes: 120
-    env:
-      # Model inputs come from the Hugging Face model repository,
-      # pinned to a commit. A commit SHA is immutable; a release
-      # asset can be replaced under an unchanged tag.
-      HF_BASE: https://huggingface.co/DrAlexLiu/PiNozCam/resolve/cfac74f19ed6ba537d138a047a1f547893123be1
-      HF_REVISION: cfac74f19ed6ba537d138a047a1f547893123be1
-      CPU_MODEL_SHA256: 1057e47d5341bec038f9f7ccdacd3b01ff6b8eb196a7ae72d3e263d7df013221
-      GPU_MODEL_SHA256: 9c5f6d5c2f426e128697e03c87e903d052f9be895b0072a9361691b420b1e181
-    steps:
-      - name: Check out PiNozCam
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Download the source-built CPU fallback
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: pinozcam-gpu-x86-cpu-${{ github.sha }}
-          path: runtime-artifacts/bin
-
-      - name: Install native build and software Vulkan tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes \
-            build-essential \
-            cmake \
-            curl \
-            file \
-            git \
-            mesa-vulkan-drivers \
-            ninja-build \
-            python3-venv \
-            unzip \
-            vulkan-tools
-
       - name: Fetch pinned model inputs
-        # Pinned to a commit in the model repository: a commit SHA
-        # is immutable, where a release asset can be replaced under
-        # an unchanged tag. x-repo-commit is read without --location
-        # because only huggingface.co's own 307 carries it.
+        # models.py takes each file of the target from src/runtime/models.json
+        # and verifies its SHA-256 before writing it under its Wheel name. It
+        # downloads from Hugging Face unless MODELS_RELEASE names a release.
+        env:
+          MODELS_RELEASE: ${{ inputs.models_release }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p runtime-artifacts/models
-          base="https://huggingface.co/DrAlexLiu/PiNozCam/resolve/cfac74f19ed6ba537d138a047a1f547893123be1"
-          fetch_pinned() {
-            remote=$1
-            expected=$2
-            local_name=${remote##*/}
-            commit=$(curl --fail --silent --show-error --head \
-              --retry 5 --retry-all-errors "$base/$remote" \
-              | tr -d '\r' | awk 'tolower($1) == "x-repo-commit:" {print $2}')
-            if [ "$commit" != "cfac74f19ed6ba537d138a047a1f547893123be1" ]; then
-              echo "$remote resolved to commit '$commit', expected cfac74f19ed6ba537d138a047a1f547893123be1"
-              exit 1
-            fi
-            curl --fail --silent --show-error --location \
-              --retry 5 --retry-all-errors \
-              --output "runtime-artifacts/models/$local_name" "$base/$remote"
-            echo "$expected  runtime-artifacts/models/$local_name" \
-              | sha256sum --check
-          }
-          fetch_pinned cpu/nozcam-cpu.pte "1057e47d5341bec038f9f7ccdacd3b01ff6b8eb196a7ae72d3e263d7df013221"
-          fetch_pinned gpu/nozcam-gpu.pte "9c5f6d5c2f426e128697e03c87e903d052f9be895b0072a9361691b420b1e181"
+          python3 src/runtime/models.py fetch --target vulkan_x86_64 \
+            --dest runtime-artifacts/models --release "$MODELS_RELEASE"
 
       - name: Build the x86-64 Vulkan runner from source
+        env:
+          CODEGEN_PYTHON: ${{ steps.codegen-python.outputs.python-path }}
         run: |
-          chmod 0755 runtime-artifacts/bin/nozcam_daemon.x86_64.static
           src/executorch/bootstrap_vulkan_x86_64.sh \
             "$RUNNER_TEMP/pinozcam-vulkan-build" \
             "$GITHUB_WORKSPACE/runtime-artifacts"
@@ -181,7 +148,17 @@ jobs:
 
           "$RUNTIME_PYTHON" src/executorch/smoke_test.py \
             --daemon "$module/bin/nozcam_daemon.x86_64.static" \
+            --canvas model \
             --model "$module/models/nozcam-cpu.pte"
+          # This job's CPU fallback is a build of its own (Ubuntu 22.04), so
+          # the installed daemon and model run over the public pictures
+          # against the model's verified profile, as in the CPU job.
+          "$RUNTIME_PYTHON" src/runtime/frames34.py run --public \
+            --daemon "$module/bin/nozcam_daemon.x86_64.static" \
+            --model "$module/models/nozcam-cpu.pte" \
+            --out "$RUNNER_TEMP/pictures-gpu_x86.json" --label gpu-x86-cpu
+          "$RUNTIME_PYTHON" src/runtime/frames34.py check --public \
+            "$RUNNER_TEMP/pictures-gpu_x86.json"
 
           lavapipe_icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 \
             -type f -name 'lvp_icd*.json' -print -quit)
@@ -192,19 +169,45 @@ jobs:
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-runtime"
           mkdir -p "$XDG_RUNTIME_DIR"
           chmod 0700 "$XDG_RUNTIME_DIR"
+          # For the JPEG check below as well.
+          for name in VK_DRIVER_FILES VK_ICD_FILENAMES LIBGL_ALWAYS_SOFTWARE \
+              XDG_RUNTIME_DIR; do
+            echo "$name=${!name}" >> "$GITHUB_ENV"
+          done
           vulkaninfo --summary
           "$RUNTIME_PYTHON" src/executorch/smoke_test.py \
             --daemon "$module/bin/nozcam_daemon.vulkan.x86_64" \
+            --canvas model \
             --model "$module/models/nozcam-gpu.pte" \
             --timeout 900
           (cd dist && sha256sum --check SHA256SUMS)
 
+      - name: Compare the Vulkan daemon's JPEG input with Pillow
+        if: hashFiles('tools/native_jpeg_check.py') != ''
+        # The daemon also decodes the camera's JPEG itself, on the CPU. It must
+        # give the numbers of the frame Pillow decodes, with and without an
+        # Undetect Zone, while its scoring thread rates frames on CPU 1: a
+        # runner of a private repository has only two. Pillow 12.3.0 bundles
+        # the daemon's libjpeg-turbo.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/jpeg-check-venv"
+          "$RUNNER_TEMP/jpeg-check-venv/bin/python" -m pip install \
+            --disable-pip-version-check 'pillow==12.3.0' requests
+          mkdir "$RUNNER_TEMP/jpeg-check"
+          cp assets/images/failure_detection1.jpg "$RUNNER_TEMP/jpeg-check"
+          module="$RUNNER_TEMP/wheel-install/pinozcam_runner_gpu"
+          "$RUNNER_TEMP/jpeg-check-venv/bin/python" tools/native_jpeg_check.py \
+            --daemon "$module/bin/nozcam_daemon.vulkan.x86_64" \
+            --model "$module/models/nozcam-gpu.pte" \
+            --timeout 600 --threshold 0.05 --zones none,ring --channel 1 \
+            "$RUNNER_TEMP/jpeg-check"
+
       - name: Upload the verified x86-64 GPU runtime
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pinozcam-runner-gpu-x86-64-${{ github.sha }}
           path: |
             dist/*.whl
             dist/SHA256SUMS
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1

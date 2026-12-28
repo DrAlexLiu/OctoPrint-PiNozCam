@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DrAlexLiu <liu1111w@uwindsor.ca>
+Date: Sat, 28 Nov 2026 14:07:17 -0500
+Subject: [PATCH 2/2] PiNozCam A2: FC-only qs8-qc8w GEMM config with 2x8c4s2
+ kernels on Cortex-A72 armv7
+
+The fully-connected operator gets its own copy of the qs8-qc8w GEMM config. Only when that config is the Cortex-A72 armv7 one (2x8c2s4 NEONv8 MLAL) are its GEMM kernels replaced by 1x8c4s2/2x8c4s2 (kr=4, sr=2); IGEMM entries are cleared so convolution keeps the original config. Outputs are unchanged.
+---
+ cmake/gen/neonv8_microkernels.cmake |  5 ++--
+ src/configs/gemm-config.c           | 40 +++++++++++++++++++++++++++++
+ src/operators/fully-connected-nc.c  |  3 ++-
+ src/xnnpack/config.h                |  5 ++++
+ 4 files changed, 50 insertions(+), 3 deletions(-)
+
+diff --git a/cmake/gen/neonv8_microkernels.cmake b/cmake/gen/neonv8_microkernels.cmake
+index 133eee7b..d9f3d409 100644
+--- a/cmake/gen/neonv8_microkernels.cmake
++++ b/cmake/gen/neonv8_microkernels.cmake
+@@ -10,6 +10,9 @@
+ 
+ 
+ SET(PROD_NEONV8_MICROKERNEL_SRCS
++  # PiNozCam A2 patch: FC-only qs8-qc8w GEMM kernels for Cortex-A72 (moved from the non-prod list).
++  src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-1x8c4s2-minmax-fp32-neonv8-mlal.c
++  src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-2x8c4s2-minmax-fp32-neonv8-mlal.c
+   src/f32-qs8-vcvt/gen/f32-qs8-vcvt-neonv8-u32.c
+   src/f32-qu8-vcvt/gen/f32-qu8-vcvt-neonv8-u32.c
+   src/f32-vrnd/gen/f32-vrndd-neonv8-u8.c
+@@ -70,7 +73,6 @@ SET(NON_PROD_NEONV8_MICROKERNEL_SRCS
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-1x8c4-minmax-fp32-neonv8-mlal-dup.c
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-1x8c4-minmax-fp32-neonv8-mlal-ld1r.c
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-1x8c4-minmax-fp32-neonv8-mlal-ld2r.c
+-  src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-1x8c4s2-minmax-fp32-neonv8-mlal.c
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-1x8c8-minmax-fp32-neonv8-mlal.c
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-1x16-minmax-fp32-neonv8-mlal-lane-prfm.c
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-2x8-minmax-fp32-neonv8-mlal-lane-prfm.c
+@@ -82,7 +84,6 @@ SET(NON_PROD_NEONV8_MICROKERNEL_SRCS
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-2x8c4-minmax-fp32-neonv8-mlal-dup.c
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-2x8c4-minmax-fp32-neonv8-mlal-ld1r.c
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-2x8c4-minmax-fp32-neonv8-mlal-ld2r.c
+-  src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-2x8c4s2-minmax-fp32-neonv8-mlal.c
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-2x8c8-minmax-fp32-neonv8-mlal.c
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-2x16-minmax-fp32-neonv8-mlal-lane-prfm.c
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-2x16-minmax-fp32-neonv8-mlal-lane.c
+diff --git a/src/configs/gemm-config.c b/src/configs/gemm-config.c
+index 8c1f146a..f4658170 100644
+--- a/src/configs/gemm-config.c
++++ b/src/configs/gemm-config.c
+@@ -6,6 +6,7 @@
+ #include <assert.h>
+ #include <stddef.h>
+ #include <stdint.h>
++#include <string.h>  // memset (PiNozCam A2 patch)
+ 
+ #include "include/xnnpack.h"
+ #include "src/xnnpack/common.h"
+@@ -68,6 +69,7 @@ static struct xnn_gemm_config qdu8_f16_qc4w_gemm_config = {0};
+ static struct xnn_gemm_config qs8_qc2w_gemm_config = {0};
+ static struct xnn_gemm_config qs8_qc4w_gemm_config = {0};
+ static struct xnn_gemm_config qs8_qc8w_gemm_config = {0};
++static struct xnn_gemm_config qs8_qc8w_fc_gemm_config = {0};  // PiNozCam A2 patch
+ static struct xnn_gemm_config qu8_gemm_config = {0};
+ 
+ XNN_INIT_ONCE_GUARD(bf16_f32_gemm);
+@@ -104,6 +106,7 @@ XNN_INIT_ONCE_GUARD(qdu8_f16_qc4w_gemm);
+ XNN_INIT_ONCE_GUARD(qs8_qc2w_gemm);
+ XNN_INIT_ONCE_GUARD(qs8_qc4w_gemm);
+ XNN_INIT_ONCE_GUARD(qs8_qc8w_gemm);
++XNN_INIT_ONCE_GUARD(qs8_qc8w_fc_gemm);  // PiNozCam A2 patch
+ XNN_INIT_ONCE_GUARD(qu8_gemm);
+ 
+ // Macros to log the microkernel names if and when they are registered.
+@@ -6688,6 +6691,43 @@ const struct xnn_gemm_config* xnn_init_qs8_qc8w_gemm_config() {
+   return &qs8_qc8w_gemm_config;
+ }
+ 
++// PiNozCam A2 patch: FC-only qs8-qc8w GEMM config. A copy of the normal
++// qs8-qc8w config; only when that config is exactly the Cortex-A72 armv7 one
++// (2x8c2s4 NEONv8 MLAL, mr=2, nr=8, kr=2, sr=4) the GEMM kernels are replaced
++// by 2x8c4s2 / 1x8c4s2 (kr=4, sr=2), which are 6-15% faster on the 1x1 shapes
++// of the PiNozCam model. Same requantization (fp32, NEONv8 params init) and the
++// same packing function, which takes kr/sr from this config, so the FC
++// operator packs, tiles and runs consistently. The IGEMM entries are cleared:
++// this config must never be used for convolution (the convolution operator
++// keeps xnn_init_qs8_qc8w_gemm_config()).
++static void init_qs8_qc8w_fc_gemm_config(void) {
++  const struct xnn_gemm_config* base = xnn_init_qs8_qc8w_gemm_config();
++  assert(base != NULL);
++  qs8_qc8w_fc_gemm_config = *base;
++  #if XNN_ARCH_ARM
++    if (base->mr == 2 && base->nr == 8 && base->log2_kr == 1 && base->log2_sr == 2 &&
++        base->minmax.gemm[XNN_MR_TO_INDEX(2)].function[XNN_UARCH_DEFAULT] ==
++            (xnn_gemm_ukernel_fn) xnn_qs8_qc8w_gemm_minmax_fp32_ukernel_2x8c2s4__neonv8_mlal) {
++      memset(&qs8_qc8w_fc_gemm_config.minmax, 0, sizeof(qs8_qc8w_fc_gemm_config.minmax));
++      qs8_qc8w_fc_gemm_config.minmax.gemm[XNN_MR_TO_INDEX(1)] = XNN_INIT_HMP_GEMM_UKERNEL(xnn_qs8_qc8w_gemm_minmax_fp32_ukernel_1x8c4s2__neonv8_mlal);
++      qs8_qc8w_fc_gemm_config.minmax.gemm[XNN_MR_TO_INDEX(2)] = XNN_INIT_HMP_GEMM_UKERNEL(xnn_qs8_qc8w_gemm_minmax_fp32_ukernel_2x8c4s2__neonv8_mlal);
++      qs8_qc8w_fc_gemm_config.pack_igemm_goki = NULL;
++      qs8_qc8w_fc_gemm_config.pack_igemm_kgo = NULL;
++      qs8_qc8w_fc_gemm_config.pack_deconv_goki = NULL;
++      qs8_qc8w_fc_gemm_config.log2_kr = 2;
++      qs8_qc8w_fc_gemm_config.log2_sr = 1;
++    }
++  #endif  // XNN_ARCH_ARM
++}
++
++const struct xnn_gemm_config* xnn_init_qs8_qc8w_fc_gemm_config() {
++  if (xnn_init_hardware_config() == NULL) {
++    return NULL;
++  }
++  XNN_INIT_ONCE(qs8_qc8w_fc_gemm);
++  return &qs8_qc8w_fc_gemm_config;
++}
++
+ const struct xnn_gemm_config* xnn_init_qu8_gemm_config() {
+   if (xnn_init_hardware_config() == NULL) {
+     return NULL;
+diff --git a/src/operators/fully-connected-nc.c b/src/operators/fully-connected-nc.c
+index 0b8d5826..6fbb3357 100644
+--- a/src/operators/fully-connected-nc.c
++++ b/src/operators/fully-connected-nc.c
+@@ -1580,7 +1580,8 @@ static enum xnn_status setup_variant_and_gemm_config(
+       break;
+     case xnn_operator_type_fully_connected_nc_qs8_qc8w:
+       *variant = &qs8_qc8w_variant;
+-      context->gemm_config = xnn_init_qs8_qc8w_gemm_config();
++      // PiNozCam A2 patch: FC-only config (2x8c4s2 kernels on Cortex-A72).
++      context->gemm_config = xnn_init_qs8_qc8w_fc_gemm_config();
+       context->fingerprint_id = xnn_fingerprint_id_fully_connected_nc_qs8_qs8_qc8w;
+       break;
+     case xnn_operator_type_fully_connected_nc_pqs8_qc8w:
+diff --git a/src/xnnpack/config.h b/src/xnnpack/config.h
+index 7ef21baf..3909d517 100644
+--- a/src/xnnpack/config.h
++++ b/src/xnnpack/config.h
+@@ -414,6 +414,11 @@ xnn_init_qdu8_f32_qc8w_igemm_config();
+ XNN_INTERNAL const struct xnn_gemm_config* xnn_init_qs8_qc2w_gemm_config();
+ XNN_INTERNAL const struct xnn_gemm_config* xnn_init_qs8_qc4w_gemm_config();
+ XNN_INTERNAL const struct xnn_gemm_config* xnn_init_qs8_qc8w_gemm_config();
++// PiNozCam A2 patch: qs8-qc8w GEMM config used only by the fully-connected
++// operator (stride-1 1x1 convolutions in the XNNPACK delegate). Identical to
++// xnn_init_qs8_qc8w_gemm_config() except on Cortex-A72 (armv7), where it uses
++// the 2x8c4s2 / 1x8c4s2 NEONv8 MLAL kernels (kr=4, sr=2).
++XNN_INTERNAL const struct xnn_gemm_config* xnn_init_qs8_qc8w_fc_gemm_config();
+ XNN_INTERNAL const struct xnn_gemm_config* xnn_init_qu8_gemm_config();
+ 
+ XNN_INTERNAL const struct xnn_maxpool_config* xnn_init_f16_maxpool_config();

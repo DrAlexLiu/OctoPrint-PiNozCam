@@ -1,0 +1,22 @@
+{
+  "name": "pinozcam-gateway-dev",
+  "private": true,
+  "description": "Development tooling for the PiNozCam remote gateway (Worker, Durable Object, remote settings UI). Boards never need it: the generated bundles are committed.",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node tools/build_gateway.mjs",
+    "build:check": "node tools/build_gateway.mjs --check",
+    "typecheck": "tsc -p remote_gateway/worker && tsc -p remote_gateway/settings"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261223.1",
+    "@types/node": "26.6.12",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261217.1",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2"
+  }
+}

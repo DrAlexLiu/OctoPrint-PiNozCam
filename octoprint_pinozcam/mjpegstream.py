@@ -9,7 +9,6 @@ import re
 from collections import namedtuple
 from email.message import Message
 
-
 # Headers are lower-cased and stripped; body bytes are returned unchanged.
 Part = namedtuple("Part", "headers body")
 
@@ -79,6 +78,8 @@ class MultipartParser:
         self._state = self._SEEK_BOUNDARY
         self._pending_headers = None
         self._body_remaining = None
+        # _BODY_SCAN: no boundary begins before this place in the buffer.
+        self._scanned = 0
 
     def feed(self, data):
         """Add bytes and return every Part completed by this chunk."""
@@ -155,6 +156,7 @@ class MultipartParser:
         self._pending_headers = headers
         if content_length is None:
             self._state = self._BODY_SCAN
+            self._scanned = 0
         else:
             self._state = self._BODY_KNOWN
             self._body_remaining = content_length
@@ -180,7 +182,9 @@ class MultipartParser:
         boundary; an unframed final body cannot safely be emitted.
         """
         buf = self._buf
-        search_from = 0
+        # Only the new bytes. A search from the start for every piece of a
+        # 330 KB picture took a whole core of a Jetson Orin at 10 pictures/s.
+        search_from = self._scanned
         while True:
             idx = buf.find(self._delim, search_from)
             if idx == -1:
@@ -195,6 +199,7 @@ class MultipartParser:
                 continue
             after = idx + len(self._delim)
             if len(buf) < after + 2:
+                self._scanned = idx
                 return _NEED_MORE    # cannot tell what follows it yet
             followed_ok = (
                 buf[after:after + 2] == b"--"
@@ -219,6 +224,8 @@ class MultipartParser:
             raise MultipartError(
                 f"part exceeds {self._max_part_bytes} bytes with no "
                 "boundary found")
+        # The first part of a boundary may be at the end already.
+        self._scanned = max(search_from, len(buf) - len(self._delim) + 1)
         return _NEED_MORE
 
     # ---- small helpers ---------------------------------------------------

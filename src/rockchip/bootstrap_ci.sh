@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Cross-build the shared AArch64 RKNN daemon from a pinned public SDK.
+# NOZCAM_JPEG_KIT names the libjpeg-turbo link kit, see
+# ../common/build_vendor_common.sh.
 set -euo pipefail
 
 if [ "$#" -ne 2 ]; then
@@ -62,12 +64,16 @@ fi
 
 # Compile exactly once. Explicit PIE/hardening flags avoid depending on the
 # cross-compiler's distro defaults; all compiler warnings are build failures.
-"$CXX" -O2 -std=c++14 -Wall -Wextra -Wpedantic -Werror -fPIE \
-  -I"$REPO_ROOT/src/common" -I"$include_dir" \
-  "$SCRIPT_DIR/nozcam_rockchip_daemon.cpp" \
-  "$REPO_ROOT/src/common/nozcam_postprocess.cpp" \
+# shellcheck source=src/common/build_vendor_common.sh
+. "$REPO_ROOT/src/common/build_vendor_common.sh"
+CXXFLAGS=(-O2 -std=c++17 -Wall -Wextra -Wpedantic -Werror -fPIE
+          -I"$REPO_ROOT/src/common")
+compile_vendor_common "$WORK_ROOT/daemon-objects" "$CXX" "${CXXFLAGS[@]}"
+"$CXX" "${CXXFLAGS[@]}" -I"$include_dir" \
+  "$SCRIPT_DIR/nozcam_rockchip_daemon.cpp" "${VENDOR_OBJS[@]}" \
+  "${VENDOR_LIBS[@]}" \
   -L"$library_dir" -Wl,-z,noexecstack,-z,relro,-z,now -pie \
-  -lrknnrt -o "$daemon"
+  -lrknnrt -pthread -o "$daemon"
 
 if ! file "$daemon" | grep -q 'ELF 64-bit.*ARM aarch64'; then
   echo "cross-build did not produce an AArch64 ELF" >&2
@@ -103,6 +109,8 @@ if "$READELF" -d "$daemon" | grep -Eq '\((RPATH|RUNPATH)\)'; then
   exit 1
 fi
 
+# libpthread (std::thread and std::mutex) is part of glibc; it is a library of
+# its own in the C library this links against, and empty from 2.34 on.
 expected_dependencies=$(printf '%s\n' \
   ld-linux-aarch64.so.1 \
   libc.so.6 \
@@ -111,7 +119,8 @@ expected_dependencies=$(printf '%s\n' \
   librknnrt.so \
   libstdc++.so.6 | sort)
 actual_dependencies=$("$READELF" -d "$daemon" \
-  | sed -n 's/.*Shared library: \[\([^]]*\)\].*/\1/p' | sort)
+  | sed -n 's/.*Shared library: \[\([^]]*\)\].*/\1/p' \
+  | grep -vx 'libpthread\.so\.0' | sort)
 if [ "$actual_dependencies" != "$expected_dependencies" ]; then
   echo "unexpected RKNN daemon dependency set" >&2
   echo "actual:" >&2

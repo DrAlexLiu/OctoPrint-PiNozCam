@@ -6,12 +6,23 @@ on:
       version:
         required: true
         type: string
+      models_release:
+        required: false
+        default: ""
+        type: string
   workflow_dispatch:
     inputs:
       version:
         description: Runtime wheel version
         required: true
-        default: "1.1.1"
+        default: "1.1.2rc1"
+      models_release:
+        description: >-
+          Release of this repository to take the models from (empty: Hugging
+          Face, as every public build)
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -23,7 +34,18 @@ jobs:
 
     steps:
       - name: Check out PiNozCam
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the codegen Python
+        # torch 2.15.0 (the ExecuTorch 1.6.0 codegen) needs Python 3.11+;
+        # ubuntu-22.04 has 3.10. Only the bootstrap's codegen venv uses
+        # this interpreter (CODEGEN_PYTHON); update-environment: false keeps
+        # the system python3 and its apt packages for every other step.
+        id: codegen-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          update-environment: false
 
       - name: Install build tools
         run: |
@@ -31,13 +53,15 @@ jobs:
           sudo apt-get install --yes build-essential cmake git python3-venv
 
       - name: Build the AArch64 CPU fallback
+        env:
+          CODEGEN_PYTHON: ${{ steps.codegen-python.outputs.python-path }}
         run: |
           src/executorch/bootstrap_aarch64_cpu.sh \
             "$RUNNER_TEMP/pinozcam-aarch64-build" \
             "$GITHUB_WORKSPACE/runtime-artifacts"
 
       - name: Upload CPU fallback for the T527 job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: t527-cpu-fallback-${{ github.sha }}
           path: runtime-artifacts/bin/nozcam_daemon.aarch64.static
@@ -59,12 +83,6 @@ jobs:
       # versions, so only the subdirectory differs between the two targets.
       AI_SDK_REPOSITORY: https://github.com/ZIFENG278/ai-sdk.git
       AI_SDK_COMMIT: fc90006d0f6569da2f6726c2d8395877686f5aca
-      # Models come from the Hugging Face model repository, pinned to a
-      # commit. A commit SHA is immutable, unlike a release asset or a tag.
-      HF_REPO: DrAlexLiu/PiNozCam
-      HF_REVISION: cfac74f19ed6ba537d138a047a1f547893123be1
-      CPU_MODEL_SHA256: 1057e47d5341bec038f9f7ccdacd3b01ff6b8eb196a7ae72d3e263d7df013221
-      AWNN_MODEL_SHA256: a797e027656a163da8f72eb2cdf10e28d021d74e136d853d9b39715747433d31
       AWNN_SDK_DIR: ${{ github.workspace }}/vendor/ai-sdk/examples/libawnn_viplite
       VIP_INCLUDE_DIR: ${{ github.workspace }}/vendor/ai-sdk/viplite-tina/lib/aarch64-none-linux-gnu/v1.13/inc
       VIP_LIB_DIR: ${{ github.workspace }}/vendor/ai-sdk/viplite-tina/lib/aarch64-none-linux-gnu/v1.13
@@ -82,13 +100,14 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install --yes \
             --no-install-recommends \
-            ca-certificates curl file g++ gcc git python3 python3-venv unzip
+            ca-certificates cmake curl file g++ gcc git make python3 \
+            python3-venv unzip
 
       - name: Check out PiNozCam
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download the CPU fallback
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: t527-cpu-fallback-${{ github.sha }}
           path: runtime-artifacts/bin
@@ -103,35 +122,15 @@ jobs:
           test "$(git -C vendor/ai-sdk rev-parse HEAD)" = "$AI_SDK_COMMIT"
 
       - name: Fetch pinned model inputs
-        # Two independent checks per file. x-repo-commit proves the fetch
-        # resolved to the intended commit; the digest proves the bytes.
-        # The header is only present on huggingface.co's own 307 -- following
-        # the redirect lands on a CDN response that does not carry it -- so
-        # it is read without --location, and the download is a second call.
+        # models.py takes each file of the target from src/runtime/models.json
+        # and verifies its SHA-256 before writing it under its Wheel name. It
+        # downloads from Hugging Face unless MODELS_RELEASE names a release.
+        env:
+          MODELS_RELEASE: ${{ inputs.models_release }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p runtime-artifacts/models
-          base="https://huggingface.co/$HF_REPO/resolve/$HF_REVISION"
-          fetch_pinned() {
-            remote=$1
-            local_name=$2
-            expected=$3
-            # No --retry-all-errors: this pinned container is Ubuntu 20.04,
-            # whose curl 7.68 predates that option (added in 7.71) and exits
-            # with "option is unknown" rather than ignoring it.
-            commit=$(curl --fail --silent --show-error --head \
-              --retry 5 "$base/$remote" \
-              | tr -d '\r' | awk 'tolower($1) == "x-repo-commit:" {print $2}')
-            if [ "$commit" != "$HF_REVISION" ]; then
-              echo "$remote resolved to commit '$commit', expected $HF_REVISION"
-              exit 1
-            fi
-            curl --fail --silent --show-error --location --retry 5 \
-              --output "runtime-artifacts/models/$local_name" "$base/$remote"
-            echo "$expected  runtime-artifacts/models/$local_name" \
-              | sha256sum --check
-          }
-          fetch_pinned cpu/nozcam-cpu.pte nozcam-cpu.pte "$CPU_MODEL_SHA256"
-          fetch_pinned npu/nozcam-t527.nb nozcam-t527.nb "$AWNN_MODEL_SHA256"
+          python3 src/runtime/models.py fetch --target awnnt527 \
+            --dest runtime-artifacts/models --release "$MODELS_RELEASE"
 
       - name: Validate hosted build inputs
         run: |
@@ -157,6 +156,11 @@ jobs:
           "$RUNNER_TEMP/package-venv/bin/python" -m pip install \
             --disable-pip-version-check \
             'packaging==24.2' 'setuptools==75.3.2' 'wheel==0.45.1'
+          # The daemon decodes the camera's JPEG (docs/native-npu.md). The kit
+          # stays outside runtime-artifacts: only the daemon links it.
+          bash src/pzcrop/build.sh aarch64 \
+            "$RUNNER_TEMP/pzcrop-work" "$RUNNER_TEMP/pzcrop"
+          NOZCAM_JPEG_KIT="$RUNNER_TEMP/pzcrop/link/pzcrop-aarch64" \
           OUT=runtime-artifacts/bin/nozcam_daemon.awnn113.aarch64 \
           OBJ_DIR=runtime-artifacts/.build \
             src/allwinner/build.sh
@@ -216,7 +220,17 @@ jobs:
           # Only the CPU fallback can run here; the NPU daemon needs a T527.
           "$PACKAGE_PYTHON" src/executorch/smoke_test.py \
             --daemon "$module/bin/nozcam_daemon.aarch64.static" \
+            --canvas model \
             --model "$module/models/nozcam-cpu.pte" --timeout 900
+          # This job's CPU fallback is a build of its own, so the installed
+          # daemon and model run over the public pictures against the model's
+          # verified profile, as in the CPU Wheel jobs.
+          "$PACKAGE_PYTHON" src/runtime/frames34.py run --public \
+            --daemon "$module/bin/nozcam_daemon.aarch64.static" \
+            --model "$module/models/nozcam-cpu.pte" \
+            --out "$RUNNER_TEMP/pictures-t527.json" --label t527-cpu
+          "$PACKAGE_PYTHON" src/runtime/frames34.py check --public \
+            "$RUNNER_TEMP/pictures-t527.json"
           if unzip -l dist/*.whl | grep -E 'lib(VIPlite|VIPuser)\.so'; then
             echo "T527 Wheel must not bundle board runtime libraries"
             exit 1
@@ -225,11 +239,11 @@ jobs:
           (cd dist && sha256sum --check SHA256SUMS)
 
       - name: Upload runtime artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pinozcam-runtime-t527-${{ github.sha }}
           path: |
             dist/*.whl
             dist/SHA256SUMS
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1

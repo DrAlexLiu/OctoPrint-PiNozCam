@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DrAlexLiu <liu1111w@uwindsor.ca>
+Date: Thu, 24 Dec 2026 22:31:59 -0500
+Subject: [PATCH 5/5] PiNozCam A5: run few-channel convolutions without
+ horizontal padding as a column view
+
+A qc8 convolution with groups == 1, kernel_width > 1, dilation_width == 1, no left/right padding, at most 4 input channels (kernel_width * Cin <= 32), dense input channels and no SAME/depthwise flag runs as an IGEMM with kernel_width 1 over kernel_width * Cin channels while the input pixel stride stays Cin. In NHWC one kernel row's inputs and OHWI weights are contiguous, so every indirection pointer covers a whole kernel row (7 pointers per output pixel instead of 49 for a 7x7 stem) and the K loop sees 21 values instead of 3 padded to the k block. The packed weights are the same bytes in the same order, the products and int32 sums are the same and the requantization is the same, so the outputs are unchanged. The original kernel width is kept for the output size. Only models that pad the stem input themselves (PiNozCam "wpad" exports) meet these conditions; other models are not affected.
+---
+ src/operators/convolution-nhwc.c | 45 +++++++++++++++++++++++++++++---
+ src/xnnpack/operator.h           |  3 +++
+ 2 files changed, 44 insertions(+), 4 deletions(-)
+
+diff --git a/src/operators/convolution-nhwc.c b/src/operators/convolution-nhwc.c
+index 5dc84e1e..9e102ac6 100644
+--- a/src/operators/convolution-nhwc.c
++++ b/src/operators/convolution-nhwc.c
+@@ -2185,8 +2185,40 @@ enum xnn_status xnn_create_convolution2d_nhwc_qs8_qc8w(
+       .weights_cache = weights_cache,
+       .operator_type = xnn_operator_type_convolution_nhwc_qc8,
+   };
+-  return create_convolution2d_nhwc_helper(&qx8_qc8w_variant, &context,
+-                                          convolution_op_out);
++  // PiNozCam A5 patch: "column view" for convolutions with very few input
++  // channels and no horizontal padding, e.g. a 7x7 RGB stem whose input the
++  // model pads explicitly. In NHWC the kernel_width * Cin input values one
++  // kernel row reads are contiguous in memory, and the OHWI weights of one
++  // kernel row are contiguous too. So the convolution is run as an IGEMM with
++  // a kernel_width of 1 over kernel_width * Cin "channels" whose pixel stride
++  // stays Cin: every indirection pointer covers a whole kernel row (7 pointers
++  // per output pixel instead of 49) and the microkernel's K loop sees 21
++  // values per pointer instead of 3 (3 is padded to the kernel's k block, e.g.
++  // 8 on Cortex-A72 armv7). The windows never cross a row edge because there
++  // is no horizontal padding. Same int8 products and int32 sums (the packed
++  // weights are the same bytes in the same order), same requantization, so the
++  // outputs are unchanged.
++  uint32_t pz_col_kernel_width = 0;
++  if (groups == 1 && kernel_width > 1 && dilation_width == 1 &&
++      input_padding_left == 0 && input_padding_right == 0 &&
++      group_input_channels <= 4 && group_input_channels * kernel_width <= 32 &&
++      input_channel_stride == group_input_channels &&
++      (flags & (XNN_FLAG_TENSORFLOW_SAME_PADDING | XNN_FLAG_DEPTHWISE_CONVOLUTION)) == 0) {
++    pz_col_kernel_width = kernel_width;
++    context.kernel_width = 1;
++    context.group_input_channels = group_input_channels * kernel_width;
++    context.input_channel_stride = context.group_input_channels;
++  }
++  const enum xnn_status pz_status = create_convolution2d_nhwc_helper(
++      &qx8_qc8w_variant, &context, convolution_op_out);
++  if (pz_status == xnn_status_success && pz_col_kernel_width != 0) {
++    (*convolution_op_out)->input_pixel_stride = input_channel_stride;
++    (*convolution_op_out)->convolution_op->pz_col_kernel_width = pz_col_kernel_width;
++    xnn_log_info("PiNozCam A5: %" PRIu32 "x%" PRIu32 " convolution over %zu channels runs as %" PRIu32
++                 "x1 over %zu", kernel_height, kernel_width, group_input_channels, kernel_height,
++                 context.group_input_channels);
++  }
++  return pz_status;
+ }
+ 
+ enum xnn_status xnn_create_convolution2d_nhwc_pqs8_qs8_qc8w(
+@@ -3332,8 +3364,13 @@ static enum xnn_status reshape_convolution2d_nhwc(
+     const size_t effective_kernel_height =
+         (size_t) (convolution_op->convolution_op->kernel_height - 1) *
+             (size_t) convolution_op->convolution_op->dilation_height + 1;
++    // PiNozCam A5 patch: a column-view convolution keeps its original width.
++    const uint32_t pz_kernel_width =
++        convolution_op->convolution_op->pz_col_kernel_width != 0
++            ? convolution_op->convolution_op->pz_col_kernel_width
++            : convolution_op->convolution_op->kernel_width;
+     const size_t effective_kernel_width =
+-        (size_t) (convolution_op->convolution_op->kernel_width - 1) *
++        (size_t) (pz_kernel_width - 1) *
+             (size_t) convolution_op->convolution_op->dilation_width + 1;
+     if (padded_input_height < effective_kernel_height ||
+         padded_input_width < effective_kernel_width) {
+@@ -3354,7 +3391,7 @@ static enum xnn_status reshape_convolution2d_nhwc(
+     convolution_op->convolution_op->output_width =
+         xnn_compute_convolution_output_dimension(
+             padded_input_width,
+-            convolution_op->convolution_op->kernel_width,
++            pz_kernel_width,
+             convolution_op->convolution_op->dilation_width,
+             convolution_op->convolution_op->stride_width);
+   }
+diff --git a/src/xnnpack/operator.h b/src/xnnpack/operator.h
+index 4e3e12ce..f95254d8 100644
+--- a/src/xnnpack/operator.h
++++ b/src/xnnpack/operator.h
+@@ -190,6 +190,9 @@ struct xnn_convolution_operator {
+   size_t zero_size;
+   void* pixelwise_buffer;
+   struct subconvolution_params* subconvolution_buffer;
++  // PiNozCam A5 patch: original kernel width when the convolution runs as a
++  // 'column view' IGEMM (kernel_width == 1 over kernel_width * Cin channels), else 0.
++  uint32_t pz_col_kernel_width;
+ };
+ 
+ union xnn_params {

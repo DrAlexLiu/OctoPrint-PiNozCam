@@ -66,11 +66,23 @@
 {%- endmacro %}
 
 
+{#- show: the observable that says if a secret is readable. The field hides it
+    and gets an eye button. new-password: the browser does not fill in the
+    saved OctoPrint login. -#}
 {% macro text(label, bind, help_id, link=None, test=None, error_for=None,
-              inputmode=None) -%}
+              inputmode=None, show=None) -%}
 {%- set field_id = 'settings-pinozcam-' ~ bind -%}
 {%- set control -%}
-{%- if test %}
+{%- if show %}
+
+<span class="input-append pinozcam-append">
+    <input type="password" id="{{ field_id }}" class="input-block-level"
+           autocomplete="new-password" spellcheck="false"
+           data-bind="value: {{ bind }}, valueUpdate: 'input', attr: {type: {{ show }}() ? 'text' : 'password'}"/>
+    <button type="button" class="btn add-on" title="{{ _('Show or hide') }}" aria-label="{{ _('Show or hide the token') }}"
+            data-bind="click: function () { {{ show }}(!{{ show }}()); }"><i class="fas" data-bind="css: {{ show }}() ? 'fa-eye-slash' : 'fa-eye'" aria-hidden="true"></i></button>
+</span>
+{%- elif test %}
 
 <span class="input-append pinozcam-append">
     <input type="text" id="{{ field_id }}" class="input-block-level"
@@ -92,39 +104,32 @@
 {%- endmacro %}
 
 
-{% macro select(label, bind, help_id, options, link=None, test=None,
-                test_label=None) -%}
+{#- options_bind: a view-model array of {value, text} that fills the menu at
+    run time instead of the fixed options list. -#}
+{% macro select(label, bind, help_id, options, link=None, options_bind=None) -%}
 {%- set field_id = 'settings-pinozcam-' ~ bind -%}
-{%- set menu -%}
+{%- set control -%}
 <select id="{{ field_id }}" class="pinozcam-control"
-        data-bind="value: {{ bind }}">
+        data-bind="{% if options_bind %}options: {{ options_bind }}, optionsText: 'text', optionsValue: 'value', {% endif %}value: {{ bind }}">
 {%- for value, text in options %}
     <option value="{{ value }}">{{ text }}</option>
 {%- endfor %}
 </select>
 {%- endset -%}
-{%- set control -%}
-{%- if test %}
-<span class="input-append pinozcam-append pinozcam-append-fixed">
-    {{- menu }}
-    {{- testbtn(test, test_label) }}
-</span>
-{%- else %}{{ menu }}{% endif %}
-{%- endset -%}
 {%- set helptext = caller() -%}
-{% call shell(label, help_id, control, link=link, field_id=field_id,
-              state=test, result=(test ~ 'Result') if test else None) %}{{ helptext }}{% endcall %}
+{% call shell(label, help_id, control, link=link, field_id=field_id) %}{{ helptext }}{% endcall %}
 {%- endmacro %}
 
 
-{% macro checkbox(label, bind, help_id=None) -%}
+{#- change: called when the user (not the program) changes the box. -#}
+{% macro checkbox(label, bind, help_id=None, change=None) -%}
 {%- set field_id = 'settings-pinozcam-' ~ bind -%}
 <div class="control-group">
     <div class="controls">
         <div class="pinozcam-row">
         <label class="checkbox" for="{{ field_id }}">
             <input type="checkbox" id="{{ field_id }}"
-                   data-bind="checked: {{ bind }}"> {{ label }}
+                   data-bind="checked: {{ bind }}{% if change %}, event: {change: {{ change }}}{% endif %}"> {{ label }}
         </label>
         {%- if help_id %} {{ helpbtn(help_id) }}{% endif %}
         </div>
@@ -138,26 +143,21 @@
 
 
 {% macro sensitivity_help() -%}
-Five steps from strict to loose &mdash; how strict the criteria are before
-PiNozCam calls something a failure. These hardware names are suggested
-starting points, not requirements:
+How easily PiNozCam calls something a failure. The default fits your hardware:
 <ul>
-  <li><strong>1 Strictest</strong> &mdash; GPU or NPU</li>
-  <li><strong>2 Strict</strong> &mdash; Raspberry Pi 5</li>
-  <li><strong>3 Medium</strong> &mdash; Raspberry Pi 4</li>
-  <li><strong>4 Loose</strong> &mdash; Raspberry Pi 3</li>
-  <li><strong>5 Loosest</strong> &mdash; Raspberry Pi 2-class CPU</li>
+  <li><strong>1 Strictest</strong> &mdash; fewest false alerts, most missed failures</li>
+  <li><strong>2 Strict</strong> &mdash; default with an NPU or GPU, and on a PC or Mac</li>
+  <li><strong>3 Medium</strong> &mdash; default on an ARM CPU, such as a Raspberry Pi</li>
+  <li><strong>4 Loose</strong></li>
+  <li><strong>5 Loosest</strong> &mdash; most false alerts, fewest missed failures</li>
 </ul>
-For tuning, keep <strong>Action on Failure</strong> at
-<strong>Alert only</strong>, start at Loosest, and move left toward
-Strictest until missed failures and false alerts reach the balance you want.
-Only then consider allowing Pause or Stop.
+If you get false alerts, go one step towards Strictest. If failures are missed,
+go one step towards Loosest. Keep <strong>Alert only</strong> until the alerts
+are right.
 <br><br>
-The slider changes three values: minimum detection score, failure area, and
-the fraction of recent frames that must be alarming. It does <strong>not</strong>
-change Black Box Length; that has the same 120-second default at every
-level. Editing any linked value changes the label to <strong>Custom</strong>
-rather than claiming a preset it no longer matches.
+The slider sets <strong>Score Threshold</strong>, <strong>Failure Area
+Threshold</strong> and <strong>Failure Ratio Threshold</strong>. If you change
+one of them by hand, the label shows <strong>Custom</strong>.
 {%- endmacro %}
 
 {% macro slider(label, bind, help_id, steps, label_bind,
@@ -201,8 +201,8 @@ rather than claiming a preset it no longer matches.
 {%- endmacro %}
 
 
-{% macro section(title, note=None) -%}
-<h3>{{ title }}</h3>
+{% macro section(title, note=None, anchor=None) -%}
+<h3{% if anchor %} id="{{ anchor }}"{% endif %}>{{ title }}</h3>
 {%- if note %}
 <p>{{ note }}</p>
 {%- endif %}

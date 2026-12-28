@@ -1,15 +1,16 @@
 {% import 'pinozcam_fields.jinja2' as f with context %}
 <div class="pinozcam-wizard">
     <p>
-        {{ _('PiNozCam watches your print through the camera and tells you when it starts to fail. The detection runs on this machine &mdash; no account, no fee, and no frame is uploaded for the AI to look at. Telegram and Discord are optional; once either is on, alerts, Check, connection tests, and this welcome message all send a camera image to that service.') }}
+        {{ _('PiNozCam watches your print through the camera and tells you when the print fails. The AI runs on this board and sends no picture. It needs no account and no fee.') }}
+        {{ _('Telegram, Discord and Remote Control are optional. If you switch them on, they send camera pictures: to Telegram, to Discord, or through your Cloudflare account.') }}
     </p>
 
     <h3>{{ _('1. Point it at a camera') }}</h3>
     <p class="wizard-note" data-bind="visible: wizardCameraOk">
-        {{ _('A camera is already configured. PiNozCam will use it.') }}
+        {{ _('A camera is set up. PiNozCam uses it.') }}
     </p>
     <p class="wizard-note wizard-warn" data-bind="visible: !wizardCameraOk()">
-        {{ _('No camera answered. PiNozCam uses whatever OctoPrint is set up to use, so configure the webcam first &mdash; or set a Custom camera URL in PiNozCam&#x27;s settings for an IP camera.') }}
+        {{ _('No camera answered. Set up the webcam in OctoPrint first. For another camera, enter its address in <strong>Custom camera URL</strong> in the PiNozCam settings.') }}
     </p>
 
     <h3>{{ _('2. Choose a starting sensitivity') }}</h3>
@@ -23,17 +24,16 @@
                      'help-wizard-black-box-length',
                      min=10, max=3600,
                      field_prefix='wizard-pinozcam-') %}
-      This is the recent detection-history window used to decide whether an
-      action should trigger; it does not record or save video. Like a flight
-      recorder, it continually forgets results older than this many seconds.
-      The default is 120 seconds and Sensitivity does not change it.
+      The <strong>Black Box</strong> holds the results of the last checks. This
+      setting says how many seconds it looks back. It does not record video.
+      Default: 120. <strong>Sensitivity</strong> does not change it.
       <br><br>
-      This setting resets the active failure baseline. If you change it while a
-      print is running, PiNozCam restarts the running ratio from fresh data.
+      ⚠️ If you change it during a print, PiNozCam starts again with an empty
+      Black Box.
     {% endcall %}
     <p class="wizard-note">
-        {{ _('Every printer, camera, and mounting position is different, so there is no one setting that fits everyone. Keep Alert only while tuning.') }}
-        <strong>{{ _('Start at Loosest') }}</strong>{{ _(', then move toward Strictest until false alerts and missed failures reach the balance you want. Once you are close, fine-tune the individual values under Settings &rarr; PiNozCam Detection for the last bit of precision.') }}
+        <strong>{{ _('The default level fits your hardware.') }}</strong>
+        {{ _('Keep it for the first prints.') }}
     </p>
 
     <h3>{{ _('3. What should happen when it sees a failure') }}</h3>
@@ -45,13 +45,13 @@
         </select>
     </div>
     <p class="wizard-note">
-        {{ _('Start with Alert only. Let it run for a print or two and see whether what it flags matches what you would have flagged, before letting it touch the printer.') }}
+        {{ _('Start with <strong>Alert only</strong>. When the alerts were right in several prints, you can select <strong>Pause the print</strong> or <strong>Stop the print</strong>.') }}
     </p>
 
     <h3>{{ _('4. Watch your printer and get alerts on your phone') }}</h3>
     <p class="wizard-note">
-        <strong>{{ _('AI detection and remote monitoring run together, not one instead of the other.') }}</strong>
-        {{ _('Configure Telegram or Discord under Settings &rarr; PiNozCam Monitoring &amp; Alerts. Press Check in Telegram or Discord (or send /hi in Telegram) to see the current camera view, and use the connection test to confirm that messages can reach you without waiting for a real failure.') }}
+        <strong>{{ _('AI detection and monitoring on your phone work at the same time.') }}</strong>
+        {{ _('Telegram and Discord are off until you select them. Set them up under <strong>Settings &rarr; PiNozCam &rarr; Monitoring &amp; Alerts</strong>. To get a camera picture, press <strong>Check</strong> in Telegram or Discord, or send /hi in Telegram. <strong>Connection Test</strong> shows if messages reach you.') }}
         {{ f.helpbtn('help-wizard-examples') }}
     </p>
     <div class="help-block pinozcam-help-text pinozcam-wizard-examples" id="help-wizard-examples" hidden>
@@ -61,9 +61,17 @@
         <img src="{{ url_for('plugin.pinozcam.static', filename='img/example_discord_check.jpg') }}"
              alt="{{ _('Discord Check example') }}">
     </div>
+
+    <h3>{{ _('5. Open OctoPrint from anywhere') }}</h3>
     <p class="wizard-note">
-        <strong>{{ _('Carefully adjust detection for your own camera and printer.') }}</strong>
-        {{ _('After this wizard, review Sensitivity and the other controls under Settings &rarr; PiNozCam Detection. Keep Alert only selected while you find the right balance.') }}
+        {{ _('Remote Control is optional and off. It gives this printer a fixed web address. You can then open OctoPrint away from home, in a browser or in an app such as OctoApp. It uses your own free Cloudflare account. You need no domain, no VPN and no change in your router. Set it up under <strong>Settings &rarr; PiNozCam &rarr; Remote Control</strong>.') }}
+        <a href="https://pinozcam.readthedocs.io/en/latest/remote-access/" target="_blank" rel="noopener noreferrer">{{ _('Setup guide') }}</a>
+    </p>
+
+    <h3>{{ _('Next') }}</h3>
+    <p class="wizard-note">
+        <strong>{{ _('Adjust the detection for your own camera and printer.') }}</strong>
+        {{ _('Open <strong>Settings &rarr; PiNozCam &rarr; AI Detection</strong>. If you got false alerts, move <strong>Sensitivity</strong> one step towards Strictest. If failures were missed, move it one step towards Loosest. Keep <strong>Alert only</strong> until the alerts are right.') }}
     </p>
 
     <p class="wizard-note" data-bind="visible: backendError">

@@ -2,6 +2,7 @@ include README.md
 include LICENSE
 recursive-include octoprint_pinozcam/templates *
 recursive-include octoprint_pinozcam/static *
+include octoprint_pinozcam/gateway/*.js
 
 # Keep the daemon source and third-party notices in the source distribution.
 # Compiled runners and models are distributed only in platform runtime Wheels.

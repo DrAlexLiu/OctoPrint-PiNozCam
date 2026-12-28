@@ -2,32 +2,38 @@
 
 [← Back to README](../README.md)
 
-PiNozCam supplies the chip-specific model and runner for the Allwinner A733
-and T527. The board image must supply two system components:
+An NPU is a part of the chip that is made for AI. PiNozCam has an NPU package
+for the Allwinner A733 and T527.
 
-- a kernel with the VeriSilicon VIP driver enabled and bound to the NPU,
-  exposing `/dev/vipcore`; and
-- the matching VIPLite userspace libraries.
+> **Not tested on real hardware.** The AI model of version 1.1.2 ran only in the
+> simulator of the chip maker, not on an A733 or T527 board. An older PiNozCam with
+> a smaller model ran on a Radxa board with the A733 and on a WalnutPi with the T527.
+> If the NPU does not start, PiNozCam uses the CPU and tells you.
 
-Which libraries those are depends on the chip, and the two sets are not
-interchangeable:
+## What the board must have
 
-| chip | VIPLite | libraries the board must provide |
-|---|---|---|
-| A733 | v2.0 | `libNBGlinker.so`, `libVIPhal.so` |
-| T527 | v1.13 | `libVIPlite.so`, `libVIPuser.so` |
+The model and the program come with PiNozCam. PiNozCam does not download the other
+parts. The board must have:
 
-The userspace library and the kernel module must be the same generation.
-Installing the other one does not upgrade the driver; it fails at
-initialisation, and the kernel log names both versions:
+- **A 64-bit system.**
+- **The driver.** You see it as the device `/dev/vipcore`.
+- **The library VIPLite** of the board maker. Each chip needs a different one:
+
+| Chip | VIPLite | Files | Where PiNozCam looks |
+|---|---|---|---|
+| A733 | v2.0 | `libNBGlinker.so`, `libVIPhal.so` | `/usr/local/lib`, `/usr/lib` |
+| T527 | v1.13 | `libVIPlite.so`, `libVIPuser.so` | `/usr/local/lib`, `/usr/lib`, and the folder of the WalnutPi system |
+
+Use the files that come with the system of your board, because the library and the
+driver must match. If they do not, the NPU does not start, and the kernel log
+(`dmesg`) shows two versions:
 
 ```
 npu lib version mismatch, vipuser.so=0x00020003, vipcore.ko=0x00010d00
 ```
 
-Prefer whatever the board's own BSP ships. On a WalnutPi T527 image the
-v1.13 libraries are installed under the vendor's own directory rather than
-on the loader path, and PiNozCam finds them there without configuration.
+**If you added the library or the driver after you installed PiNozCam,** install
+PiNozCam again. It gets its NPU part only when both are there.
 
 ## Check the chip and device
 
@@ -36,30 +42,31 @@ tr '\0' '\n' < /proc/device-tree/compatible | grep '^allwinner,'
 ls -l /dev/vipcore
 ```
 
-The first line should print `allwinner,a733` or `allwinner,t527`; the second
-should show the device node. Both chips expose `/dev/vipcore`, so the SoC
-name is what distinguishes them — and it has to, because each chip's model
-file carries a hardware identifier that the other chip's driver rejects
-while reading it.
+The first line must be `allwinner,a733` or `allwinner,t527`. The second line shows
+the device.
 
-Confirm the libraries are present, using the row for your chip above:
+Then look for the library. For the A733:
 
 ```bash
-for lib in libVIPlite.so libVIPuser.so; do
-    find /usr/lib /usr/local/lib -name "$lib" -print -quit
-done
+ls -l /usr/local/lib/libNBGlinker.so /usr/lib/libNBGlinker.so 2>/dev/null
+```
+
+For the T527:
+
+```bash
+find /usr/lib /usr/local/lib -name libVIPlite.so
 ```
 
 ## Check device access
 
-The OctoPrint service user needs read/write access to `/dev/vipcore`. Find
-that user with:
+The user that runs OctoPrint must have permission to read and write `/dev/vipcore`.
+Find the user:
 
 ```bash
 ps -eo user,args | grep '[o]ctoprint.*serve'
 ```
 
-Then test it, replacing the example user:
+Then test the access. Replace `pi` with your user:
 
 ```bash
 octoprint_user=pi
@@ -68,33 +75,32 @@ sudo -u "$octoprint_user" test -r /dev/vipcore \
     && echo "NPU device access OK"
 ```
 
-## Confirm PiNozCam selected the NPU
+If this prints nothing, look at the group that `ls -l /dev/vipcore` shows:
 
-With **AI backend** left at `auto`, the plugin picks the NPU when the chip,
-the device node and the matching libraries are all present, and otherwise
-falls back to the CPU. The startup log names what it chose:
+- **The group is `root`:** do not add the user to it.
+- **A different group:** add the user to it with `sudo usermod -aG <group> <user>`.
+  Then restart OctoPrint.
+
+## Is the NPU in use?
+
+Open **Settings → PiNozCam → AI Detection** and press **Test** beside
+**Speed Test**. If the CPU did the work, the answer shows this and the reason.
+During a print, the line with the time on the PiNozCam tab shows **NPU · VIPLite**
+when the NPU works.
+
+The log `octoprint.log` has a line such as this one:
 
 ```
 Inference backend ready: nozcam_daemon.awnn113.aarch64 + nozcam-t527.nb
 ```
 
-`awnn113` is the T527 runner and `awnn` the A733 one. If the log names
-`nozcam_daemon.aarch64.static` instead, the NPU was not selected and
-detection is still running on the CPU — check the sections above, then set
-**AI backend** to `awnn` to make the failure explicit rather than silent.
+`awnn113` is the program for the T527. `awnn` without a number is the one for the
+A733. If the line names a program without `awnn`, the CPU does the work.
 
-⚠️ OctoPrint's own log is the place to look, not the systemd journal: the
-plugin logs to `~/.octoprint/logs/octoprint.log`, and `journalctl` for the
-service shows nothing from it.
+If **Compute Backend** is **Auto**, the CPU takes over when the NPU fails. To see
+only the error of the NPU, select **a733 NPU**, also for the T527. Go back to
+**Auto** afterwards.
 
-## Measured throughput
-
-Camera-to-result, at the default settings:
-
-| board | time per check | checks/min |
-|---|---:|---:|
-| Radxa A733 | 110 ms | 545 |
-| WalnutPi T527 | 125 ms | 481 |
-
-See [performance](performance.md) for how these compare with the CPU and
-other accelerators.
+If you have one of these boards, please write to us on
+[GitHub](https://github.com/DrAlexLiu/OctoPrint-PiNozCam/issues). Tell us if the NPU
+works and what the **Speed Test** shows.

@@ -1,0 +1,42 @@
+{
+  "_comment": [
+    "What tools/build_gateway.mjs builds.",
+    "Each output is committed (boards install without Node) and starts with a stamp line:",
+    "  // pinozcam-build: target=<name> sources=sha256:<hex> output=sha256:<hex>",
+    "sources = sha256 over every file under the target's 'sources' directories, plus",
+    "this file, tools/build_gateway.mjs and the esbuild version in package-lock.json:",
+    "for each path (repo-relative, '/'-separated, sorted by UTF-8 bytes) the bytes",
+    "path, NUL, decimal length, NUL, content. output = sha256 of everything after the",
+    "two header lines. The build refuses an entry that imports a file outside 'sources'."
+  ],
+  "targets": [
+    {
+      "name": "worker",
+      "entry": "remote_gateway/worker/src/index.ts",
+      "outfile": "octoprint_pinozcam/gateway/worker.js",
+      "format": "esm",
+      "platform": "neutral",
+      "target": "es2022",
+      "external": [
+        "cloudflare:workers"
+      ],
+      "sources": [
+        "remote_gateway/worker/src",
+        "remote_gateway/shared"
+      ]
+    },
+    {
+      "name": "settings",
+      "entry": "remote_gateway/settings/src/index.ts",
+      "outfile": "octoprint_pinozcam/static/js/pinozcam_remote.js",
+      "format": "iife",
+      "globalName": "PinozcamRemote",
+      "platform": "browser",
+      "target": "es2017",
+      "sources": [
+        "remote_gateway/settings/src",
+        "remote_gateway/shared"
+      ]
+    }
+  ]
+}

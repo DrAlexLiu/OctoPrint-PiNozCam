@@ -18,19 +18,41 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ET_ROOT="$WORK_ROOT/executorch"
 ET_BUILD_DIR="$ET_ROOT/cmake-out-vulkan-x86_64"
 VENV="$WORK_ROOT/codegen-venv"
-PATCH="$SCRIPT_DIR/patches/upsample_nearest2d_2x_fastpath.patch"
+# Applied in this order. The second works around an NVIDIA 615.71.09
+# shader miscompile that makes every int8 1x1 convolution wrong; see
+# the description at the top of the patch.
+PATCHES=(
+  "$SCRIPT_DIR/patches/upsample_nearest2d_2x_fastpath.patch"
+  "$SCRIPT_DIR/patches/q8ta_conv2d_pw_store_nvidia615.patch"
+)
+# Further Vulkan-only patches follow the two above, in the order of
+# patches/vulkan/SERIES (README.md, "Patches"). The list may be empty.
+while IFS= read -r name; do
+  case "$name" in ''|'#'*) continue ;; esac
+  if [ ! -f "$SCRIPT_DIR/patches/vulkan/$name" ]; then
+    echo "Vulkan patch listed in patches/vulkan/SERIES is missing: $name" >&2
+    exit 1
+  fi
+  PATCHES+=("$SCRIPT_DIR/patches/vulkan/$name")
+done < "$SCRIPT_DIR/patches/vulkan/SERIES"
 SHADERC_ROOT="$WORK_ROOT/shaderc"
 SHADERC_BUILD_DIR="$SHADERC_ROOT/cmake-out-release"
 
-ET_TAG=v1.3.1
-ET_COMMIT=e2f18eb23c45bd22ca332b0b8b49a81de304b472
+ET_TAG=v1.6.0
+ET_COMMIT=4776f71b6f0daa5dfc7d758d5836fc1cc0d40154
 SHADERC_TAG=v2025.3
 SHADERC_COMMIT=8c2e602ce440b7739c95ff3d69cecb1adf6becda
-TORCH_VERSION=2.12.1
+TORCH_VERSION=2.15.0
 CMAKE_VERSION=3.31.6
 PYYAML_VERSION=6.0.3
 RUAMEL_YAML_VERSION=0.19.1
 FLATBUFFERS_VERSION=25.12.19
+# The daemon also takes the camera's JPEG (command 5, src/PROTOCOL.md): it is
+# decoded and fitted on the AI CPUs, before the GPU gets the canvas. The
+# libjpeg-turbo and the frame-sharpness score (src/pzcrop) are built here
+# (this needs cmake and nasm in PATH) unless NOZCAM_JPEG_KIT names a link
+# kit.
+NOZCAM_JPEG_KIT=${NOZCAM_JPEG_KIT:-}
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
 CC=${CC:-gcc}
 CXX=${CXX:-g++}
@@ -48,18 +70,31 @@ if [ "$actual_commit" != "$ET_COMMIT" ]; then
   exit 1
 fi
 
-if git -C "$ET_ROOT" apply --reverse --check "$PATCH" >/dev/null 2>&1; then
-  echo "PiNozCam ExecuTorch patch is already applied"
-elif git -C "$ET_ROOT" apply --check "$PATCH"; then
-  git -C "$ET_ROOT" apply "$PATCH"
-else
-  echo "PiNozCam ExecuTorch patch does not apply to $ET_COMMIT" >&2
-  exit 1
-fi
+for patch in "${PATCHES[@]}"; do
+  patch_name=$(basename "$patch")
+  if git -C "$ET_ROOT" apply --reverse --check "$patch" >/dev/null 2>&1; then
+    echo "PiNozCam ExecuTorch patch $patch_name is already applied"
+  elif git -C "$ET_ROOT" apply --check "$patch"; then
+    git -C "$ET_ROOT" apply "$patch"
+  else
+    echo "PiNozCam ExecuTorch patch $patch_name does not apply to" \
+      "$ET_COMMIT" >&2
+    exit 1
+  fi
+done
 git -C "$ET_ROOT" diff --check
 
+# torch 2.15 (the ExecuTorch 1.6 codegen) needs Python 3.11 or newer.
+# CODEGEN_PYTHON names the interpreter for the codegen venv on hosts whose
+# python3 is older (Ubuntu 22.04 has 3.10; CI passes actions/setup-python's).
 if [ ! -x "$VENV/bin/python" ]; then
-  python3 -m venv "$VENV"
+  "${CODEGEN_PYTHON:-python3}" -m venv "$VENV"
+fi
+if ! "$VENV/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'
+then
+  echo "codegen venv Python is $("$VENV/bin/python" -V 2>&1); torch" \
+    "$TORCH_VERSION needs 3.11 or newer (set CODEGEN_PYTHON)" >&2
+  exit 1
 fi
 "$VENV/bin/python" -m pip install --disable-pip-version-check --upgrade pip
 "$VENV/bin/python" -m pip install --disable-pip-version-check \
@@ -110,10 +145,20 @@ fi
   -DEXECUTORCH_BUILD_EXTENSION_DATA_LOADER=ON \
   -DEXECUTORCH_BUILD_EXTENSION_RUNNER_UTIL=ON \
   -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+# extension_data_loader: the daemon links FileDataLoader and MmapDataLoader
+# from libextension_data_loader.a; executor_runner alone builds neither.
 "$CMAKE_BIN" --build "$ET_BUILD_DIR" --parallel "$JOBS" \
-  --target executor_runner
+  --target executor_runner extension_data_loader
+
+if [ -z "$NOZCAM_JPEG_KIT" ]; then
+  # Not in the artifact root: only the daemon links it.
+  JOBS="$JOBS" CC="$CC" bash "$SCRIPT_DIR/../pzcrop/build.sh" x86_64 \
+    "$WORK_ROOT/pzcrop-work" "$WORK_ROOT/pzcrop-artifacts"
+  NOZCAM_JPEG_KIT="$WORK_ROOT/pzcrop-artifacts/link/pzcrop-x86_64"
+fi
 
 ET_ROOT="$ET_ROOT" ET_BUILD_DIR="$ET_BUILD_DIR" CC="$CC" CXX="$CXX" \
+  NOZCAM_JPEG_KIT="$NOZCAM_JPEG_KIT" \
   "$SCRIPT_DIR/build.sh" x86_64-vulkan
 
 daemon="$ET_BUILD_DIR/nozcam_daemon"
@@ -140,8 +185,12 @@ if [ "$stack_flags" != "RW" ]; then
   exit 1
 fi
 
+# The program interpreter does not count: it is in every dynamic process
+# anyway, and libjpeg-turbo names it for its thread-local SIMD state
+# (__tls_get_addr, GLIBC_2.3).
 needed=$(readelf -dW "$daemon" \
-  | sed -n 's/.*Shared library: \[\([^]]*\)\].*/\1/p' | sort -u)
+  | sed -n 's/.*Shared library: \[\([^]]*\)\].*/\1/p' \
+  | grep -vx 'ld-linux-x86-64.so.2' | sort -u)
 expected=$(printf '%s\n' \
   libc.so.6 \
   libgcc_s.so.1 \

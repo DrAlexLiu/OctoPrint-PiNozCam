@@ -6,12 +6,23 @@ on:
       version:
         required: true
         type: string
+      models_release:
+        required: false
+        default: ""
+        type: string
   workflow_dispatch:
     inputs:
       version:
         description: Runtime Wheel version
         required: true
-        default: "1.1.1"
+        default: "1.1.2rc1"
+        type: string
+      models_release:
+        description: >-
+          Release of this repository to take the models from (empty: Hugging
+          Face, as every public build)
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -22,129 +33,100 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-cpu-fallback:
+  build-and-test:
+    # One job: the CPU daemon goes into the GPU Wheel as well, and a second job
+    # would need an artifact for it. Native ARM64 compilation does not require
+    # an NVIDIA GPU. Mesa lavapipe exercises the Vulkan path in software. The
+    # test on a Jetson Orin is a separate step of the release.
     runs-on: ubuntu-22.04-arm
-    timeout-minutes: 90
-    env:
-      # Model inputs come from the Hugging Face model repository,
-      # pinned to a commit. A commit SHA is immutable; a release
-      # asset can be replaced under an unchanged tag.
-      HF_BASE: https://huggingface.co/DrAlexLiu/PiNozCam/resolve/cfac74f19ed6ba537d138a047a1f547893123be1
-      HF_REVISION: cfac74f19ed6ba537d138a047a1f547893123be1
-      CPU_MODEL_SHA256: 1057e47d5341bec038f9f7ccdacd3b01ff6b8eb196a7ae72d3e263d7df013221
+    timeout-minutes: 240
 
     steps:
       - name: Check out PiNozCam
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install native CPU build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes \
-            build-essential cmake curl git python3-venv unzip
-
-      - name: Build and exercise the AArch64 CPU fallback
-        run: |
-          src/executorch/bootstrap_aarch64_cpu.sh \
-            "$RUNNER_TEMP/pinozcam-aarch64-build" \
-            "$GITHUB_WORKSPACE/runtime-artifacts"
-          mkdir -p runtime-artifacts/models
-          url="$HF_BASE/cpu/nozcam-cpu.pte"
-          commit=$(curl --fail --silent --show-error --head \
-            --retry 5 --retry-all-errors "$url" \
-            | tr -d '\r' | awk 'tolower($1) == "x-repo-commit:" {print $2}')
-          if [ "$commit" != "$HF_REVISION" ]; then
-            echo "model resolved to commit '$commit', expected $HF_REVISION"
-            exit 1
-          fi
-          curl --fail --silent --show-error --location \
-            --retry 5 --retry-all-errors \
-            --output runtime-artifacts/models/nozcam-cpu.pte "$url"
-          echo "$CPU_MODEL_SHA256  runtime-artifacts/models/nozcam-cpu.pte" \
-            | sha256sum --check
-          python3 src/executorch/smoke_test.py \
-            --daemon runtime-artifacts/bin/nozcam_daemon.aarch64.static \
-            --model runtime-artifacts/models/nozcam-cpu.pte --timeout 900
-
-      - name: Upload CPU fallback for the Vulkan job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - name: Install the codegen Python
+        # torch 2.15.0 (the ExecuTorch 1.6.0 codegen) needs Python 3.11+;
+        # ubuntu-22.04 has 3.10. Only the bootstrap's codegen venv uses
+        # this interpreter (CODEGEN_PYTHON); update-environment: false keeps
+        # the system python3 and its apt packages for every other step.
+        id: codegen-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          name: pinozcam-gpu-aarch64-cpu-${{ github.sha }}
-          path: runtime-artifacts/bin/nozcam_daemon.aarch64.static
-          if-no-files-found: error
-          retention-days: 1
-
-  build-vulkan-and-test:
-    # Native ARM64 compilation does not require an NVIDIA GPU. Mesa lavapipe
-    # exercises the Vulkan path in software; final Orin qualification remains
-    # a separate on-device release test.
-    needs: build-cpu-fallback
-    runs-on: ubuntu-22.04-arm
-    timeout-minutes: 180
-    env:
-      # Model inputs come from the Hugging Face model repository,
-      # pinned to a commit. A commit SHA is immutable; a release
-      # asset can be replaced under an unchanged tag.
-      HF_BASE: https://huggingface.co/DrAlexLiu/PiNozCam/resolve/cfac74f19ed6ba537d138a047a1f547893123be1
-      HF_REVISION: cfac74f19ed6ba537d138a047a1f547893123be1
-      CPU_MODEL_SHA256: 1057e47d5341bec038f9f7ccdacd3b01ff6b8eb196a7ae72d3e263d7df013221
-      GPU_MODEL_SHA256: 9c5f6d5c2f426e128697e03c87e903d052f9be895b0072a9361691b420b1e181
-
-    steps:
-      - name: Check out PiNozCam
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Download the source-built CPU fallback
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: pinozcam-gpu-aarch64-cpu-${{ github.sha }}
-          path: runtime-artifacts/bin
+          python-version: "3.12"
+          update-environment: false
 
       - name: Install native build and software Vulkan tools
         run: |
           sudo apt-get update
           sudo apt-get install --yes \
-            build-essential \
-            cmake \
-            curl \
-            file \
-            git \
-            mesa-vulkan-drivers \
-            python3-venv \
-            unzip \
-            vulkan-tools
+            build-essential cmake curl file git mesa-vulkan-drivers \
+            python3-pil python3-venv unzip vulkan-tools
 
-      - name: Fetch pinned model inputs
-        # Pinned to a commit in the model repository: a commit SHA
-        # is immutable, where a release asset can be replaced under
-        # an unchanged tag. x-repo-commit is read without --location
-        # because only huggingface.co's own 307 carries it.
+      - name: Build the AArch64 CPU daemon
+        env:
+          # XNNPACK patches + the Winograd operator (runs every class's
+          # CPU model).
+          NOZCAM_WINOGRAD: "1"
+          # The wino8 operator (src/executorch/wino8) that the sdot class
+          # model needs; it refuses to run without SDOT.
+          NOZCAM_WINO8: "1"
+          CODEGEN_PYTHON: ${{ steps.codegen-python.outputs.python-path }}
         run: |
-          mkdir -p runtime-artifacts/models
-          base="https://huggingface.co/DrAlexLiu/PiNozCam/resolve/cfac74f19ed6ba537d138a047a1f547893123be1"
-          fetch_pinned() {
-            remote=$1
-            expected=$2
-            local_name=${remote##*/}
-            commit=$(curl --fail --silent --show-error --head \
-              --retry 5 --retry-all-errors "$base/$remote" \
-              | tr -d '\r' | awk 'tolower($1) == "x-repo-commit:" {print $2}')
-            if [ "$commit" != "cfac74f19ed6ba537d138a047a1f547893123be1" ]; then
-              echo "$remote resolved to commit '$commit', expected cfac74f19ed6ba537d138a047a1f547893123be1"
-              exit 1
-            fi
-            curl --fail --silent --show-error --location \
-              --retry 5 --retry-all-errors \
-              --output "runtime-artifacts/models/$local_name" "$base/$remote"
-            echo "$expected  runtime-artifacts/models/$local_name" \
-              | sha256sum --check
-          }
-          fetch_pinned cpu/nozcam-cpu.pte "1057e47d5341bec038f9f7ccdacd3b01ff6b8eb196a7ae72d3e263d7df013221"
-          fetch_pinned gpu/nozcam-gpu.pte "9c5f6d5c2f426e128697e03c87e903d052f9be895b0072a9361691b420b1e181"
+          src/executorch/bootstrap_aarch64_cpu.sh \
+            "$RUNNER_TEMP/pinozcam-aarch64-build" \
+            "$GITHUB_WORKSPACE/runtime-artifacts"
+
+      - name: Test the native preprocessing and scoring
+        if: hashFiles('tools/native_tests.sh') != ''
+        # The C++ suites and the byte comparison with Pillow, with the link
+        # kit of the daemon above. Fails on a SKIP.
+        run: |
+          tools/native_tests.sh \
+            "$RUNNER_TEMP/pinozcam-aarch64-build/pzcrop-artifacts" aarch64 \
+            "$RUNNER_TEMP/native-test-venv"
+
+      - name: Exercise the AArch64 CPU daemon with every class's model
+        # models.py takes each file of the target from src/runtime/models.json
+        # and verifies its SHA-256 before writing it under its Wheel name. It
+        # downloads from Hugging Face unless MODELS_RELEASE names a release.
+        env:
+          MODELS_RELEASE: ${{ inputs.models_release }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for target in aarch64 aarch64_a72 aarch64_a53 aarch64_lowmem aarch64_sdot; do
+            python3 src/runtime/models.py fetch --target "$target" \
+              --dest "runtime-artifacts/models/$target" \
+              --release "$MODELS_RELEASE"
+          done
+          for target in aarch64 aarch64_a72 aarch64_a53 aarch64_lowmem aarch64_sdot; do
+            python3 src/executorch/smoke_test.py \
+              --daemon runtime-artifacts/bin/nozcam_daemon.aarch64.static \
+              --canvas model \
+              --model "runtime-artifacts/models/$target/nozcam-cpu.pte" \
+              --image assets/images/failure_detection1.jpg \
+              --score-threshold 0.05 \
+              --json-out "$RUNNER_TEMP/$target.json" --timeout 900
+          done
+          # Each Winograd class model's daemon results must be
+          # byte-identical to the plain model of its size: 640x384
+          # (standard, a72) and 640x352 (a53, lowmem).
+          cmp "$RUNNER_TEMP/aarch64.json" "$RUNNER_TEMP/aarch64_a72.json"
+          cmp "$RUNNER_TEMP/aarch64_a53.json" \
+            "$RUNNER_TEMP/aarch64_lowmem.json"
+
+      - name: Fetch the models of the GPU Wheel
+        env:
+          MODELS_RELEASE: ${{ inputs.models_release }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 src/runtime/models.py fetch --target vulkan \
+            --dest runtime-artifacts/models --release "$MODELS_RELEASE"
 
       - name: Build the AArch64 Vulkan runner from source
+        env:
+          CODEGEN_PYTHON: ${{ steps.codegen-python.outputs.python-path }}
         run: |
-          chmod 0755 runtime-artifacts/bin/nozcam_daemon.aarch64.static
           df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
           src/executorch/bootstrap_vulkan_aarch64.sh \
             "$RUNNER_TEMP/pinozcam-vulkan-build" \
@@ -175,19 +157,23 @@ jobs:
           readelf --version-info "$vulkan" \
             | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu
 
-      - name: Build the generic CPU and AArch64 GPU Wheels
+      - name: Build the AArch64 CPU class Wheels and the GPU Wheel
         run: |
           python3 -m venv "$RUNNER_TEMP/runtime-package-venv"
           runtime_python="$RUNNER_TEMP/runtime-package-venv/bin/python"
           "$runtime_python" -m pip install --disable-pip-version-check \
             'auditwheel==6.4.2' 'packaging==24.2' \
-            'setuptools==75.3.2' 'wheel==0.45.1'
-          "$runtime_python" src/runtime/package_cpu_runtime.py \
-            --target aarch64 \
-            --artifact-root runtime-artifacts \
-            --output dist \
-            --version "${{ inputs.version }}" \
-            --revision "$GITHUB_SHA"
+            'setuptools==75.3.2' 'wheel==0.45.1' 'pillow==11.3.0'
+          # One daemon, five CPU Wheels: standard, a72, a53, lowmem and sdot.
+          for target in aarch64 aarch64_a72 aarch64_a53 aarch64_lowmem aarch64_sdot; do
+            "$runtime_python" src/runtime/package_cpu_runtime.py \
+              --target "$target" \
+              --artifact-root runtime-artifacts \
+              --models-dir "runtime-artifacts/models/$target" \
+              --output dist \
+              --version "${{ inputs.version }}" \
+              --revision "$GITHUB_SHA"
+          done
           "$runtime_python" src/runtime/package_accelerator_runtime.py \
             --target vulkan \
             --artifact-root runtime-artifacts \
@@ -196,29 +182,71 @@ jobs:
             --revision "$GITHUB_SHA"
           echo "RUNTIME_PYTHON=$runtime_python" >> "$GITHUB_ENV"
 
-      - name: Verify the installed Wheel and run real PTE inference
+      - name: Verify the installed Wheels and run real PTE inference
         run: |
           shopt -s nullglob
-          cpu_wheels=(dist/pinozcam_runtime-*.whl)
           gpu_wheels=(dist/pinozcam_runtime_gpu-*_aarch64.whl)
-          test "${#cpu_wheels[@]}" -eq 1
           test "${#gpu_wheels[@]}" -eq 1
-          cpu_wheel="${cpu_wheels[0]}"
           gpu_wheel="${gpu_wheels[0]}"
           "$RUNTIME_PYTHON" src/runtime/verify_runtime_wheel.py \
             --target vulkan \
             --wheel "$gpu_wheel" \
             --revision "$GITHUB_SHA"
           "$RUNTIME_PYTHON" src/runtime/check_manylinux.py \
-            --architecture aarch64 --max-glibc-minor 17 "$cpu_wheel"
-          "$RUNTIME_PYTHON" src/runtime/check_manylinux.py \
             --architecture aarch64 --max-glibc-minor 35 "$gpu_wheel"
           "$RUNTIME_PYTHON" -m pip install --disable-pip-version-check --no-deps \
-            --target "$RUNNER_TEMP/wheel-install" "$cpu_wheel" "$gpu_wheel"
-          cpu_module="$RUNNER_TEMP/wheel-install/pinozcam_runner"
+            --target "$RUNNER_TEMP/wheel-install" "$gpu_wheel"
           module="$RUNNER_TEMP/wheel-install/pinozcam_runner_gpu"
-          test -x "$cpu_module/bin/nozcam_daemon.aarch64.static"
-          test -f "$cpu_module/models/nozcam-cpu.pte"
+
+          declare -A stem=(
+            [aarch64]=pinozcam_runtime [aarch64_a72]=pinozcam_runtime_a72
+            [aarch64_a53]=pinozcam_runtime_a53
+            [aarch64_lowmem]=pinozcam_runtime_lowmem
+            [aarch64_sdot]=pinozcam_runtime_sdot)
+          declare -A module_name=(
+            [aarch64]=pinozcam_runner [aarch64_a72]=pinozcam_runner_a72
+            [aarch64_a53]=pinozcam_runner_a53
+            [aarch64_lowmem]=pinozcam_runner_lowmem
+            [aarch64_sdot]=pinozcam_runner_sdot)
+          for target in aarch64 aarch64_a72 aarch64_a53 aarch64_lowmem aarch64_sdot; do
+            cpu_wheels=(dist/"${stem[$target]}"-*.whl)
+            test "${#cpu_wheels[@]}" -eq 1
+            "$RUNTIME_PYTHON" src/runtime/check_manylinux.py \
+              --architecture aarch64 --max-glibc-minor 17 "${cpu_wheels[0]}"
+            "$RUNTIME_PYTHON" -m pip install --disable-pip-version-check \
+              --no-deps --target "$RUNNER_TEMP/wheel-$target" \
+              "${cpu_wheels[0]}"
+            cpu_module="$RUNNER_TEMP/wheel-$target/${module_name[$target]}"
+            test -x "$cpu_module/bin/nozcam_daemon.aarch64.static"
+            # Exactly one CPU model per Wheel.
+            test "$(ls "$cpu_module/models")" = nozcam-cpu.pte
+            cmp "runtime-artifacts/models/$target/nozcam-cpu.pte" \
+              "$cpu_module/models/nozcam-cpu.pte"
+            "$RUNTIME_PYTHON" src/executorch/smoke_test.py \
+              --daemon "$cpu_module/bin/nozcam_daemon.aarch64.static" \
+              --canvas model \
+              --model "$cpu_module/models/nozcam-cpu.pte" \
+              --image assets/images/failure_detection1.jpg \
+              --score-threshold 0.05 \
+              --json-out "$RUNNER_TEMP/wheel-$target.json" \
+              --timeout 600
+            # The installed daemon and model over the public pictures,
+            # started as the plugin starts it (checked below).
+            "$RUNTIME_PYTHON" src/runtime/frames34.py run --public \
+              --daemon "$cpu_module/bin/nozcam_daemon.aarch64.static" \
+              --model "$cpu_module/models/nozcam-cpu.pte" \
+              --out "$RUNNER_TEMP/pictures-$target.json" --label "$target"
+          done
+          cmp "$RUNNER_TEMP/wheel-aarch64.json" \
+            "$RUNNER_TEMP/wheel-aarch64_a72.json"
+          cmp "$RUNNER_TEMP/wheel-aarch64_a53.json" \
+            "$RUNNER_TEMP/wheel-aarch64_lowmem.json"
+          # Every class's alarms and outputs on the public pictures against
+          # its verified profile, and the bit-identical classes of each
+          # network against each other.
+          "$RUNTIME_PYTHON" src/runtime/frames34.py check --public \
+            "$RUNNER_TEMP"/pictures-*.json
+
           test -x "$module/bin/nozcam_daemon.aarch64.static"
           test -x "$module/bin/nozcam_daemon.vulkan.aarch64"
           test -f "$module/models/nozcam-cpu.pte"
@@ -232,11 +260,6 @@ jobs:
           cmp runtime-artifacts/models/nozcam-gpu.pte \
             "$module/models/nozcam-gpu.pte"
 
-          "$RUNTIME_PYTHON" src/executorch/smoke_test.py \
-            --daemon "$cpu_module/bin/nozcam_daemon.aarch64.static" \
-            --model "$cpu_module/models/nozcam-cpu.pte" \
-            --timeout 600
-
           lavapipe_icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 \
             -type f -name 'lvp_icd*.json' -print -quit)
           test -n "$lavapipe_icd"
@@ -246,19 +269,66 @@ jobs:
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-runtime"
           mkdir -p "$XDG_RUNTIME_DIR"
           chmod 0700 "$XDG_RUNTIME_DIR"
+          # For the JPEG check below as well.
+          for name in VK_DRIVER_FILES VK_ICD_FILENAMES LIBGL_ALWAYS_SOFTWARE \
+              XDG_RUNTIME_DIR; do
+            echo "$name=${!name}" >> "$GITHUB_ENV"
+          done
           vulkaninfo --summary
           "$RUNTIME_PYTHON" src/executorch/smoke_test.py \
             --daemon "$module/bin/nozcam_daemon.vulkan.aarch64" \
+            --canvas model \
             --model "$module/models/nozcam-gpu.pte" \
             --timeout 900
           (cd dist && sha256sum --check SHA256SUMS)
 
+      - name: Compare the Vulkan daemon's JPEG input with Pillow
+        if: hashFiles('tools/native_jpeg_check.py') != ''
+        # The daemon also decodes the camera's JPEG itself, on the CPU. It must
+        # give the numbers of the frame Pillow decodes, with and without an
+        # Undetect Zone, while its scoring thread rates frames on CPU 1: a
+        # runner of a private repository has only two. Pillow 12.3.0 bundles
+        # the daemon's libjpeg-turbo.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/jpeg-check-venv"
+          "$RUNNER_TEMP/jpeg-check-venv/bin/python" -m pip install \
+            --disable-pip-version-check 'pillow==12.3.0' requests
+          mkdir "$RUNNER_TEMP/jpeg-check"
+          cp assets/images/failure_detection1.jpg "$RUNNER_TEMP/jpeg-check"
+          module="$RUNNER_TEMP/wheel-install/pinozcam_runner_gpu"
+          "$RUNNER_TEMP/jpeg-check-venv/bin/python" tools/native_jpeg_check.py \
+            --daemon "$module/bin/nozcam_daemon.vulkan.aarch64" \
+            --model "$module/models/nozcam-gpu.pte" \
+            --timeout 600 --threshold 0.05 --zones none,ring --channel 1 \
+            "$RUNNER_TEMP/jpeg-check"
+
+      - name: Compare each installed CPU daemon's JPEG input with Pillow
+        if: hashFiles('tools/native_jpeg_check.py') != ''
+        # Through the plugin's own client: the camera's JPEG must give the
+        # numbers of the Pillow path, with and without an Undetect Zone, while
+        # the daemon's scoring thread rates frames. Pillow 12.3.0 bundles the
+        # daemon's libjpeg-turbo.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/native-test-venv"
+          native_python="$RUNNER_TEMP/native-test-venv/bin/python"
+          "$native_python" -m pip install --disable-pip-version-check \
+            'pillow==12.3.0' requests
+          mkdir "$RUNNER_TEMP/frames"
+          cp assets/images/failure_detection* "$RUNNER_TEMP/frames"
+          for module in "$RUNNER_TEMP"/wheel-aarch64*/pinozcam_runner*; do
+            "$native_python" tools/native_jpeg_check.py \
+              --daemon "$module/bin/nozcam_daemon.aarch64.static" \
+              --model "$module/models/nozcam-cpu.pte" \
+              --threshold 0.05 --zones none,ring --channel 1 --fps 100 \
+              "$RUNNER_TEMP/frames"
+          done
+
       - name: Upload the verified AArch64 GPU runtime
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pinozcam-runner-gpu-aarch64-${{ github.sha }}
           path: |
             dist/*.whl
             dist/SHA256SUMS
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1

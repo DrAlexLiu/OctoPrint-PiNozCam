@@ -2,211 +2,171 @@
 
 [← Back to README](../README.md)
 
-Last reconciled: 2026-08-09.
+This page shows the speed and the memory use of PiNozCam on different boards, and
+what you can change.
 
-There are two timing scopes in these records. They must not be compared
-without naming the scope:
+All values come from real boards. If the text names no version, it is version
+1.1.2 with its AI models.
 
-- **plugin check**: camera fetch, image preparation, AI processing, and
-  result handling — the closest number to what you experience;
-- **AI only**: the resident detection process by itself, excluding most of
-  the camera and image-preparation work — the best number for comparing
-  hardware.
+## Time for one check
 
-## Plugin-check measurements
+One check starts with a camera picture and ends with the result. It does not
+include the time that the camera needs to send the picture. The boards used their
+default CPU setting. The Threadripper PC used only 6 of its 24 cores.
 
-These are the closest measurements to what an OctoPrint user experiences.
-
-| Device | Uses | Time/check | Ceiling/min | Notes |
-|---|---|---:|---:|---|
-| Raspberry Pi 5, 64-bit | CPU | 271 ms | 221 | 100% CPU pool |
-| Raspberry Pi 5, 32-bit | CPU | 411 ms | 146 | 32-bit userspace |
-| Raspberry Pi 4 / CM4 | CPU | 2.6 s | 23 | 100% CPU pool |
-| Raspberry Pi 3B+ | CPU | 7.7 s | 8 | unexplained slowdown versus the AI-only run is retained as measured |
-| RK3566 | NPU | 279 ms | 215 | one NPU core |
-| RK3576 | NPU | 165 ms | 364 | two NPU cores |
-| RK3588 | NPU | 96 ms | 625 | recorded before performance-core-aware CPU selection; see note below |
-| Allwinner A733 | NPU | 110 ms | 545 | |
-| Allwinner T527 | NPU | 125 ms | 481 | eight A55 cores, 950 MB RAM |
-
-The RK3588's 96 ms result predates performance-core-aware CPU selection:
-the older rule happened to pick the four slower cores for the CPU side of
-the work. After the change, the AI-only path measured 45.5 ms on two fast
-cores versus 91.1 ms on two slow ones. A fresh full camera-to-result
-measurement is still required before replacing 96 ms in the table.
-
-## AI-only measurements
-
-These isolate the detection process more closely and are useful for comparing
-silicon, but they are not the final rate at which the plugin can inspect
-camera frames.
-
-| Device | Uses | Median | Ceiling/min |
+| Board | What does the work | Time for one check | Checks per minute, at most |
 |---|---|---:|---:|
-| Raspberry Pi Zero 2 W / Pi CM0 | CPU | 4,931 ms | 12.2 |
-| Raspberry Pi 3B+ | CPU | 4,154 ms | 14.4 |
-| Raspberry Pi 4 / CM4 | CPU | 2,582 ms | 23.2 |
-| Raspberry Pi 5, 32-bit | CPU | 372 ms | 161 |
-| Raspberry Pi 5, 64-bit | CPU | 271 ms | 221 |
-| Ryzen 9 5950X | CPU | 73.4 ms | 817 |
-| RK3566 | NPU, one core | 295.0 ms | 203 |
-| RK3576 | NPU, two cores | 89.0 ms | 674 |
-| RK3588 | NPU, three cores | 52.5 ms | 1,143 |
-| Allwinner A733 | NPU | 63.2 ms | 949 |
-| Allwinner T527 | NPU | 122.1 ms | 491 |
-| Jetson Orin Nano Super | GPU | 179 ms | 335 |
+| Raspberry Pi 5, 64-bit | CPU, 2 cores | 0.31 s | 190 |
+| CM4 (as Raspberry Pi 4), 32-bit | CPU, 2 cores | 1.4 s | 42 |
+| Raspberry Pi Zero 2 W | CPU, 3 cores | 2.4 s | 25 |
+| Orange Pi Zero 2 | CPU, 3 cores | 1.8 s | 34 |
+| Orange Pi 3B (RK3566), NPU at 600 MHz | NPU | 0.7 to 0.8 s | 75 to 90 |
+| Radxa Zero 3 (RK3566), NPU at 900 MHz | NPU | 0.57 s | 105 |
+| LubanCat-4 (RK3588) | NPU | 0.13 s | 460 |
+| D-Robotics RDK X5 | NPU (BPU) | 0.25 s | 240 |
+| Jetson Orin Nano Super | GPU | 0.09 s | 650 |
+| PC, AMD Threadripper 7960X, 6 cores | CPU | 0.09 s | 700 |
+| PC, NVIDIA RTX 5090 | GPU | 0.009 s | as fast as the camera |
+| Mac mini M4 | Neural Engine | 0.015 s | as fast as the camera |
+| Mac mini M4 | CPU | 0.08 s | 730 |
 
-### Desktop Vulkan GPU comparison
+**Not measured with these models:** Raspberry Pi 3, Raspberry Pi 4 with a 64-bit
+system, Raspberry Pi 5 with a 32-bit system, AMD and Intel graphics cards, RK3576,
+Allwinner A733 and T527.
 
-The same Vulkan INT8 PTE and x86-64 runner were measured on one NVIDIA and one
-AMD GPU. These are model-only approximate steady-state timings, excluding
-camera capture, JPEG decoding, Pillow preparation and plugin result handling.
-They were calculated as `(100-run total - one-run total) / 99`, so they show
-the useful performance order rather than a GPU-timestamp microbenchmark.
+A few checks each minute are enough to find a print failure. Your number can be
+lower for these reasons:
 
-| GPU | Vulkan driver | Approximate steady state | Approximate ceiling/min |
-|---|---|---:|---:|
-| NVIDIA RTX 4090 | NVIDIA 595.84, Vulkan 1.4.329 | 9.4 ms/frame | 6,383 |
-| AMD Radeon AI PRO R9700 | Mesa RADV 25.2.8, Vulkan 1.4.318 | 17.5 ms/frame | 3,429 |
+- The camera sends fewer pictures.
+- **Min. Check Interval (s)** is more than 0.
+- The [power supply is weak](#if-it-is-much-slower-than-the-table).
 
-Both GPUs produced the same box count and alarm decision on all 34 reference
-images. Their maximum raw box-coordinate difference was zero and their maximum
-raw score difference was one float32 ULP (`1.1920929e-7`). The RTX 4090 was
-about 1.9 times faster in this particular test; that is a measurement of these
-two GPUs and drivers, not a general NVIDIA-versus-AMD rule.
+### Test your own board
 
-The x86_64 measurement used the production detection process and the exact
-same model file shipped to ARM. Against the recorded ARM64 run, all 34
-reference images kept the same detection count and alarm decision; scores
-differed by at most small rounding, so results are portable across CPU
-architectures even though bit-for-bit identical numbers are not guaranteed.
+Open **Settings → PiNozCam → AI Detection** and press **Test** beside
+**Speed Test**. PiNozCam runs one check and shows the time and the chip that did
+the work. During a print, the PiNozCam tab also shows the time for one check.
 
-`Raspberry Pi 2-class CPU` in the sensitivity help is a starting-point label,
-not a Raspberry Pi 2 Model B benchmark. No real Pi 2 Model B measurement is
-recorded. The measured small-board tier is the **Raspberry Pi Zero 2 W / Pi CM0**, which is
-a different, newer machine.
+The test uses the **Compute Backend** on the page, also before you save it:
 
-The actual sustained check rate may be lower than every ceiling above because
-camera frame rate, sampling policy and Minimum Check Interval can all become
-the limiting stage.
+- **Auto**: the NPU or GPU of your board. If it does not work, the CPU does the
+  check, and you see the reason.
+- **CPU**: the CPU, also on a board with an NPU or GPU.
+- An NPU or GPU: only this one. If it does not work, you see the reason.
 
-## Why the Jetson Orin is not faster than it could be
+While the AI watches a print, you can test only the values in use.
 
-The Jetson build runs on **Vulkan**, the portable GPU interface — not on
-NVIDIA's own TensorRT. That is a deliberate trade, and it costs real speed:
-TensorRT was measured at **6.4 ms** per image on the same Orin Nano Super
-against Vulkan's **179 ms**.
+### If it is much slower than the table
 
-Jetson is not executing AMD or Intel code. The generic runner submits Vulkan
-work through the active machine's own driver: NVIDIA on Jetson, AMD on the
-qualified Radeon system, and Intel on a compatible Intel system. Only NVIDIA
-and AMD have completed the hardware qualification matrix so far. The
-portability cost comes from using one cross-vendor ExecuTorch/Vulkan graph
-rather than NVIDIA-specific TensorRT/CUDA graph fusion, tuned kernels and
-memory planning.
+Look at the power supply first. The AI needs much more current than other
+programs. With a weak supply, a Raspberry Pi makes its processor slower and
+shows no error.
 
-The reason is that TensorRT does not produce a portable file. It compiles an
-engine by timing every layer on the exact machine it is building for, and
-the result is locked to that GPU architecture, that CPU architecture and
-that TensorRT version — a file built on one machine is rejected outright by
-a different one, and building takes minutes. Shipping that would mean either
-a compile step on every user's board or a separate download per GPU, driver
-and version combination. Vulkan gives one build that runs on qualified GPUs
-as-is.
+1. Wait until no print runs.
+2. Select **75% of performance cores** in **CPU Cores Used**. You do not have to
+   save it.
+3. Press **Test** beside **Speed Test**.
+4. If the answer says that the board was **under-voltage**, use a better power
+   supply and a better cable.
 
-**179 ms is 335 checks per minute, which is far beyond what print monitoring
-needs** — a monitor sampling every few seconds uses single digits. The speed
-left on the table is real, but it buys nothing here, and portability is what
-keeps the plugin installable without a per-machine build.
+Only Raspberry Pi boards can report this. On other boards, PiNozCam shows no
+message about the supply.
 
-## Which boards were actually tested
+## Which AI model your board gets
 
-Every number on this page came from one of these physical machines, not
-from a simulator or an estimate:
+PiNozCam has one AI model in three picture sizes. The installer selects the
+package for your board. You cannot select a different model in the settings.
 
-| Chip | Board measured | Uses |
+| Board | Picture size | Package |
 |---|---|---|
-| Broadcom (Raspberry Pi) | Raspberry Pi 5, Pi 4 / CM4, Pi 3B+, Pi Zero 2 W / Pi CM0 | CPU |
-| AMD x86_64 | Ryzen 9 5950X desktop | CPU |
-| Rockchip RK3566 | Orange Pi 3B, BIQU CB2 | NPU |
-| Rockchip RK3576 | Radxa ROCK 4D | NPU |
-| Rockchip RK3588 | LubanCat-4 | NPU |
-| Allwinner A733 | Radxa A733 | NPU |
-| Allwinner T527 | WalnutPi | NPU |
-| Jetson Orin | Orin Nano Super | GPU |
+| Raspberry Pi Zero 2 W, CM0, 3 A+ (all cores Cortex-A53, less than 768 MB) | 640x352 | `pinozcam-runtime-lowmem` |
+| Raspberry Pi 3, CM3, Orange Pi Zero 2 (all cores Cortex-A53) | 640x352 | `pinozcam-runtime-a53` |
+| Raspberry Pi 4, 400, CM4 (Cortex-A72, also together with Cortex-A53) | 640x384 | `pinozcam-runtime-a72` |
+| Raspberry Pi 5 and other boards with Cortex-A55, A76 or A78, 64-bit system | 640x384 | `pinozcam-runtime-sdot` |
+| Every other ARM board, and a Raspberry Pi 5 with a 32-bit system | 640x384 | `pinozcam-runtime` |
+| PC without a supported graphics card, and Mac | 1280x736 | `pinozcam-runtime` |
+| Jetson Orin, and PC with a supported graphics card | 1280x736 | `pinozcam-runtime-gpu` |
+| RK3566, RK3576, RK3588 | 1280x736 | `pinozcam-runtime-rknn3566`, `-rknn3576`, `-rknn3588` |
+| RDK X5 | 1280x736 | `pinozcam-runtime-rdkx5` |
+| Allwinner A733, T527 | 1280x736 | `pinozcam-runtime-a733`, `-t527` |
 
-The **BIQU CB2** is the one board here designed for 3D printers, so it is
-worth calling out: on Armbian it auto-selects its NPU with no manual
-configuration, exactly like the Orange Pi 3B.
+- The larger picture shows small failures better, but only faster chips use it.
+- The packages for a GPU, an NPU or a Mac also contain a model for the CPU.
+  [Start-up self-check](#start-up-self-check) says when PiNozCam uses it.
+- All other packages contain only one model.
 
-**Other boards with the same chip should work but are untested.** The
-runtime is selected by the chip, not by the board, so another RK3566 board
-is expected to behave like the two above — expected, not verified. Vendor
-system images differ in which NPU driver they ship, and that is the part
-most likely to vary. If a board is not listed here and its NPU is
-unavailable, PiNozCam falls back to the CPU rather than failing.
+**If you move the SD card to another type of board,** the tab can show
+**AI cannot start** and ask you to install PiNozCam again. Do this. The board
+then gets its own package.
 
-## No add-on AI accelerator needed
+To see the CPU package and the reason for it, turn on **Debug Logging** and save.
+Press **Test** beside **Speed Test**. Then find the line `CPU model:` in
+`octoprint.log`.
 
-PiNozCam does **not** need a plug-in AI accelerator such as the Raspberry Pi
-AI Kit / AI HAT+ (Hailo-8L). A plain Raspberry Pi 5 already reaches 221
-checks per minute on its own CPU, which is far more than print monitoring
-needs.
+## Start-up self-check
 
-If you already own one, PiNozCam will not use it — it is not among the
-supported backends, and detection simply runs on the CPU instead. The
-accelerated options listed above are all built into the board's own chip
-(Rockchip and Allwinner NPUs, the Jetson Orin GPU), not accessory cards.
+Each time the AI starts, it tests itself with the newest camera picture. If there
+is none, it uses a built-in test picture. The start is good only if the result is
+valid.
 
-## 32-bit vs 64-bit userspace
+- If an NPU or GPU fails this test and **Compute Backend** is **Auto**, the CPU
+  takes over. This also happens if the NPU or GPU fails later on three pictures in
+  a row. The tab and the **Speed Test** show what failed and why.
+- If you selected an NPU or GPU yourself and it fails, the CPU does not take over.
+- If the CPU fails too, or does not take over, the tab shows **AI cannot start** and
+  the reasons. PiNozCam then finds no failures. It tries again after 1 second, after
+  5 seconds, and then every 30 seconds. If Telegram or Discord is on, you get one
+  message about it in each print, and one more when the AI starts.
 
-If the board supports both, choose a **64-bit AArch64 userspace**. This is the
-recommended ARM installation and is usually faster. On the same Pi 5, the
-measured rate was **221 AI images/min at 64-bit** versus **161 images/min at
-32-bit**. The 32-bit ARMHF path remains fully supported, but its 372 ms/image
-was about 37% slower than the 64-bit path's 271 ms/image in that comparison.
-The exact gain varies by board and operating system, so this is a platform
-recommendation rather than a promised speed multiplier.
+The small label on the tab shows the state:
 
-The installer uses Python's actual pointer size rather than only `uname -m`.
-This matters on the common Raspberry Pi configuration with a 64-bit kernel
-and 32-bit userspace: it correctly installs the 32-bit runtime.
+| Label | Meaning |
+|---|---|
+| **AI not started** | No print runs. |
+| **AI starting** | The program and the model load, or **Detection Start Delay (s)** is not over. |
+| **AI warming up** | The first 20 pictures and 30 seconds, at the start of a print and after a long pause. |
+| **AI watching** | The AI works. |
+| **AI cannot start** | Read the reason below the label. |
+| **AI disabled** | **Enable AI Failure Analysis** is off. |
 
 ## Memory footprint
 
-The detector itself peaked at about **146 MB** in the measured CPU setup. A
-complete 512 MB Pi Zero 2 W / Pi CM0 system peaked at 353 MB of 362 MB usable.
-Candidate frames add resolution-dependent memory: capacity 16 is about 44 MB
-of pixels at 720p and 100 MB at 1080p. Keep the default capacity on
-low-memory boards.
+This is the highest memory use of the AI program:
 
-A 1 GB board is enough for a normal headless OctoPrint + PiNozCam
-installation. A desktop session, many memory-heavy plugins, or a very large
-1080p candidate buffer may justify more RAM.
+| Board | Memory |
+|---|---:|
+| Raspberry Pi Zero 2 W | 120 MB |
+| CM4, Orange Pi Zero 2 | 190 MB |
+| Raspberry Pi 5 | 100 MB |
+| Orange Pi 3B, LubanCat-4 | 105 to 150 MB |
+| Jetson Orin, GPU | 400 MB |
+
+On the Zero 2 W, at least 124 MB stayed free while OctoPrint ran without a print.
+
+PiNozCam also keeps some camera pictures to select the sharpest one. A JPEG
+picture needs 0.1 to 0.3 MB. If the AI program cannot read the JPEG, PiNozCam
+unpacks it. Then one picture needs 3.7 MB at 720p and 8.3 MB at 1080p. Boards with
+less than 768 MB keep at most 2 unpacked pictures.
 
 ### Raspberry Pi Zero 2 W / Pi CM0: enable zram
 
-A 512 MB Zero 2 W or Pi CM0 has very little memory headroom once OctoPrint
-and the CPU detector are both resident. Enable **zram** so memory pressure is
-handled by compressed RAM before the system falls back to the much slower SD
-card swap file. Keep `/var/swap` enabled as a last-resort safeguard; give zram
-the higher priority instead of disabling the fallback.
+These boards have only 512 MB. When the memory is full, the system moves data to
+the SD card, and this is very slow. **zram** packs the data in memory instead.
+PiNozCam cannot switch it on. First look if your board already uses it:
 
-PiNozCam does not install or enable zram automatically. This extra system
-setup is recommended for the 512 MB Zero 2 W / Pi CM0 tier; boards with more
-memory do not normally need it. The plugin runs as the unprivileged OctoPrint
-user and has neither the authority nor the intention to install operating-
-system packages, change swap devices, or edit boot firmware settings. A device
-administrator must perform the following setup once.
+```bash
+cat /proc/swaps
+```
 
-On Raspberry Pi OS Bookworm, install the small `zram-tools` package:
+If a line starts with `/dev/zram0`, zram is on and you can stop here. If not, on
+Raspberry Pi OS Bookworm:
 
 ```bash
 sudo apt-get install zram-tools
 sudoedit /etc/default/zramswap
 ```
 
-Use these values in `/etc/default/zramswap`:
+Write these values into the file:
 
 ```ini
 ALGO=lz4
@@ -214,178 +174,106 @@ PERCENT=50
 PRIORITY=100
 ```
 
-Then enable it immediately and on future boots:
+Then switch zram on, also for each later start of the board:
 
 ```bash
 sudo systemctl enable --now zramswap.service
 cat /proc/swaps
 ```
 
-`/dev/zram0` should have priority `100`; the normal `/var/swap` file should
-remain at its lower priority (typically `-2`). zram is compressed swap, not
-additional physical memory: its purpose here is to avoid SD-card I/O for as
-long as possible. It cannot compensate for a large firmware memory reservation
-or an oversized frame buffer.
+`/dev/zram0` must have the priority `100`. Do not switch off the other swap file.
+The system uses it only when zram is full.
 
-The following settings are **required** when the OctoPi installation uses
-the legacy Raspberry Pi camera firmware:
-
-```ini
-start_x=1
-gpu_mem=128
-```
-
-Do not disable or reduce them merely to make PiNozCam faster: doing so can
-break a camera that depends on the legacy stack. They are mandatory camera
-platform settings when that stack is active, rather than optional PiNozCam
-tuning. On the measured 512 MB Zero 2 W, those values left only 371 MB to
-Linux. Even with zram enabled, the real plugin reached
-**14,540 ms/check** at two of four CPU cores and eventually touched the SD
-swap fallback. The clean one-shot Speed Test had looked faster, so it was not
-a valid substitute for measuring the sampler, decoded frames, OctoPrint and
-the resident detector together.
-
-Only after confirming that the system uses the current OctoPrint camera stack
-or a remote/custom camera source and does not depend on the legacy firmware,
-the measured low-memory setup may instead use:
-
-```ini
-start_x=0
-gpu_mem=32
-```
-
-That returned about 97 MB to Linux (468 MB usable instead of 371 MB). Treat
-the `128`/`1` pair as a legacy-camera requirement with a significant memory
-and performance cost whenever that camera stack is active. Enable zram in
-either case.
+**The memory of the old camera system.** An OctoPi with the old camera program
+needs `start_x=1` and `gpu_mem=128` in its start settings. Only if you are sure
+that your camera does not use the old system, set `start_x=0` and `gpu_mem=32`. On
+a Zero 2 W, this gave Linux 97 MB more.
 
 ## CPU cores and print quality
 
-**CPU Cores Used** selects a percentage of the detected performance-core
-pool. The relevant delay is not how late AI finishes: detection is allowed to
-take seconds. It is how late other latency-sensitive work becomes while AI is
-busy. The following measurements ran the production C++ detector continuously
-while a separate thread requested a wake every 10 ms. The table reports that
-thread's lateness.
+**CPU Cores Used** sets how many of the fast processor cores the AI can use: 25%,
+50% or 75%.
 
-The timing columns describe that wake-up delay:
+- One fast core stays free for the system and to find the sharpest picture.
+- On a processor with fast and slow cores, the AI uses only the fast ones.
+- On four cores, the values mean 1, 2 and 3 cores. On two cores, each value means
+  one core. If the board has only one core, the AI shares it with the system.
+- On a Mac this setting has no effect.
+- With an NPU or GPU, the setting changes only the small part of the work that
+  the CPU still does.
 
-- **Median** is the typical delay: half of the wake-ups were earlier and half
-  were later.
-- **p99** is the useful steady worst-case measure: 99% of wake-ups were no
-  later than this value. Use this column when comparing CPU settings.
-- **Worst** is the single largest delay in the whole run. It may include an
-  unrelated one-off kernel, network, logging or storage event, so it should
-  not be treated as a repeated pause or as proof that the print head stopped.
+**Defaults:** 75% on boards where all cores are Cortex-A53, for example the
+Raspberry Pi 3 and Zero 2 W. 50% on all other boards. PiNozCam always uses the
+value that you save.
 
-For example, `Worst 20 ms` means one test-thread wake-up happened 20 ms later
-than requested. It does not mean AI paused the printer for 20 ms: printer
-firmware normally continues executing motion already queued in its own
-buffer. Repeated large p99 values, serial communication errors, or visible
-motion stalls matter more than one Worst sample. Every loaded row below used
-`nice=10`, so the detector already yielded CPU scheduling priority to ordinary
-OctoPrint work.
+The AI runs with a low priority, so OctoPrint comes first. But a busy processor
+can answer a little later. The table shows the delay of a program that must run
+every 10 ms, while the AI works all the time (version 1.1.0). "99%" means that 99 of
+100 delays were not longer than this value.
 
-| Board and CPU setting | Median | p99 | Worst | AI checks/min |
-|---|---:|---:|---:|---:|
-| Raspberry Pi 4 / CM4, AI idle | 0.111 ms | 0.145 ms | 6.007 ms | — |
-| Raspberry Pi 4 / CM4, 25% (1 core), nice 10 | 0.095 ms | 0.202 ms | 2.709 ms | 8.3 |
-| Raspberry Pi 4 / CM4, 100% (4 cores), nice 10 | 0.124 ms | 2.868 ms | 12.260 ms | 27.9 |
-| Pi Zero 2 W / Pi CM0 tier, AI idle | 0.131 ms | 0.190 ms | 9.016 ms | — |
-| Pi Zero 2 W / Pi CM0 tier, 25% (1 core), nice 10 | 0.179 ms | 0.503 ms | 19.438 ms | 3.5 |
-| Pi Zero 2 W / Pi CM0 tier, 100% (4 cores), nice 10 | 0.233 ms | 5.404 ms | 23.546 ms | 11.4 |
-| Raspberry Pi 3B+, AArch64, AI idle | 0.117 ms | 0.159 ms | 1.194 ms | — |
-| Raspberry Pi 3B+, AArch64, 25% (1 core), nice 10 | 0.153 ms | 0.224 ms | 3.434 ms | 5.2 |
-| Raspberry Pi 3B+, AArch64, 50% (2 cores), nice 10 | 0.171 ms | 0.336 ms | 4.158 ms | 10.1 |
-| Raspberry Pi 3B+, AArch64, 75% (3 cores), nice 10 | 0.178 ms | 0.486 ms | 6.622 ms | 14.1 |
-| Raspberry Pi 3B+, AArch64, 100% (4 cores), nice 10 | 0.220 ms | 1.322 ms | 4.790 ms | 17.8 |
-| Ryzen 9 5950X, x86_64, AI idle | 0.072 ms | 0.444 ms | 0.892 ms | — |
-| Ryzen 9 5950X, x86_64, 25% (8 logical cores), nice 10 | 0.076 ms | 0.090 ms | 1.030 ms | 418.9 |
-| Ryzen 9 5950X, x86_64, 50% (16 logical cores), nice 10 | 0.074 ms | 0.221 ms | 1.043 ms | 687.6 |
-| Ryzen 9 5950X, x86_64, 75% (24 logical cores), nice 10 | 0.068 ms | 0.329 ms | 1.821 ms | 762.6 |
-| Ryzen 9 5950X, x86_64, 100% (32 logical cores), nice 10 | 0.073 ms | 1.860 ms | 3.403 ms | 785.9 |
+| Board | Cores for the AI | 99% | Worst |
+|---|---|---:|---:|
+| CM4 | none | 0.15 ms | 6.0 ms |
+| CM4 | 1 (25%) | 0.20 ms | 2.7 ms |
+| CM4 | all 4 (you cannot select this) | 2.87 ms | 12.3 ms |
+| Raspberry Pi 3B+ | none | 0.16 ms | 1.2 ms |
+| Raspberry Pi 3B+ | 1 (25%) | 0.22 ms | 3.4 ms |
+| Raspberry Pi 3B+ | 2 (50%) | 0.34 ms | 4.2 ms |
+| Raspberry Pi 3B+ | 3 (75%) | 0.49 ms | 6.6 ms |
+| Raspberry Pi 3B+ | all 4 (you cannot select this) | 1.32 ms | 4.8 ms |
+| Raspberry Pi Zero 2 W | none | 0.19 ms | 9.0 ms |
+| Raspberry Pi Zero 2 W | 1 (25%) | 0.50 ms | 19.4 ms |
+| Raspberry Pi Zero 2 W | all 4 (you cannot select this) | 5.40 ms | 23.5 ms |
 
-The physical small-board run used a Pi Zero 2 W; Pi CM0 uses the same
-performance tier and recommendation. Both boards remained unthrottled. Each
-row contains at least 6,000 wake samples. The p99 column is the useful steady
-comparison; a single worst value can also come from unrelated operating-system
-work, as the idle rows show.
+These delays do not mean that the print head stops. The printer has the next moves
+in its own memory.
 
-The Pi 3B+ and x86_64 rows were measured on 2026-08-09 with the 1.1.0rc1
-production CPU daemon and PTE. The Pi was a four-core Cortex-A53 running a
-64-bit AArch64 Debian 13 userspace at 1.4 GHz. The x86 host was a Ryzen 9
-5950X with 16 physical cores and 32 logical CPUs. Each idle row contains
-exactly 6,000 wake samples; the loaded rows contain 6,001–6,887 because a
-request already in progress was allowed to finish after the 60-second target.
-The detector used its normal 640×384 input and `nice=10`; camera fetch and the
-rest of the OctoPrint plugin were intentionally outside this AI-only test.
+If OctoPrint is slow, or if you see blobs on the print, do one of these:
 
-The sustained rates correspond to mean daemon request times of 11,480, 5,919,
-4,241 and 3,372 ms/check on the Pi 3B+ at 25%, 50%, 75% and 100%, respectively.
-On x86_64 they were 143.24, 87.27, 78.68 and 76.35 ms/check. These are
-AI-process round trips derived from the sustained rate, not plugin-check times
-and not the wake-delay measurements in the three columns beside them.
+- Select a lower value in **CPU Cores Used**.
+- Set **Min. Check Interval (s)** to 2 or more.
 
-At 25%, periodic work stayed close to its idle timing. At 100%, inference was
-roughly three times faster, but the p99 wake delay rose to 2.9 ms on the CM4
-and 5.4 ms on the Zero 2 W. The fresh Pi 3B+ run rose from 0.224 ms at 25%
-to 1.322 ms at 100%; x86_64 rose from 0.090 ms to 1.860 ms while throughput
-increased from 419 to 786 checks/min. These values are scheduling delay, not an
-equal-length pause at the print head: printer firmware normally keeps queued
-motion buffered. They show why reserving CPU headroom is still useful on a
-slower board.
+## 32-bit vs 64-bit userspace
 
-The current detector also runs as an independent C++ process. Model execution
-and post-processing no longer hold the OctoPrint Python interpreter's GIL, so
-the old in-process blocking path is absent; ordinary CPU and memory-bandwidth
-competition is what remains. For a Pi 4 / CM4, Pi Zero 2 W or Pi CM0, 25% is
-the conservative starting point. Increase it when faster checks matter, or
-return to 25% if the rest of OctoPrint feels less responsive.
+If your board can run both, use a **64-bit** system. With version 1.1.0, a
+Raspberry Pi 5 needed 37% more time for a check on a 32-bit system. The faster
+model for the Raspberry Pi 5 in version 1.1.2 is for 64-bit only.
 
-**Minimum Check Interval** of `0` means as fast as the camera and backend
-allow. Raise it to reserve more resources for OctoPrint and gcode streaming.
+Some Raspberry Pi systems have a 64-bit kernel and 32-bit programs. The installer
+finds this and installs the 32-bit package.
 
-The measurements used the same resident-daemon protocol as the plugin and
-required no NumPy.
+## GPU and add-on cards
+
+PiNozCam uses GPUs through **Vulkan**. The system must have the Vulkan driver of
+the GPU maker and glibc 2.35 or newer (JetPack 6, Ubuntu 22.04 or Debian 12). On an
+older system, the board gets the CPU package.
+
+- **Jetson Orin** and **NVIDIA RTX 5090**: tested with version 1.1.2.
+- **AMD Radeon AI PRO R9700** and **NVIDIA RTX 4090**: tested with version
+  1.1.0.
+- **Intel**: not tested on real hardware.
+
+PiNozCam does not use CUDA or TensorRT. It does not use add-on AI cards, for
+example the Raspberry Pi AI Kit or AI HAT+ (Hailo). The CPU does the work without
+them.
 
 ## Failure-ratio resolution on a slow board
 
-The decision code does not convert the required frame count to an integer. It
-computes the exact floating-point fraction:
+PiNozCam acts when this is true:
 
 ```text
-ratio = alarming_frames / frames_currently_in_window
-trigger = armed AND ratio >= configured_failure_ratio
+alarming pictures / all pictures in the Black Box  >=  Failure Ratio Threshold
 ```
 
-For a window containing `N` frames and a configured ratio `R`, the equivalent
-minimum alarming-frame count is therefore:
+A slow board has few pictures in the Black Box, so the ratio changes in big
+steps.
 
-```text
-minimum_alarming_frames = ceil(R * N)
-```
+| Time for one check | Pictures in 120 s | One alarming picture is | Alarming pictures needed at 1% | at 5% | at 8% |
+|---:|---:|---:|---:|---:|---:|
+| 0.31 s | 387 | 0.3% | 4 | 20 | 31 |
+| 0.8 s | 150 | 0.7% | 2 | 8 | 12 |
+| 1.4 s | 85 | 1.2% | 1 | 5 | 7 |
+| 2.4 s | 50 | 2.0% | 1 | 3 | 4 |
 
-At 12.2 checks/min, a 90-second window contains about 18 or 19 frames. With
-`R = 0.01`:
-
-```text
-ceil(0.01 * 18) = ceil(0.18) = 1
-ceil(0.01 * 19) = ceil(0.19) = 1
-```
-
-This does **not** make the threshold zero: zero alarming frames still produce
-`0 / N = 0`, which is below 0.01. It does make 1% effectively a **one alarming
-frame** criterion on that slow board. The smallest non-zero ratio the window
-can represent is 1/18 = 5.56% (or 1/19 = 5.26%); every configured value from
-1% through roughly 5% has the same one-frame outcome.
-
-To require at least two alarming frames in an 18-19-frame window, configure
-6% or more. To require at least three, configure 12% or more. These are
-discrete-sampling consequences, not floating-point rounding bugs.
-
-One more guard applies at the beginning of detection: PiNozCam does not act
-until both 20 frames and 30 seconds have been observed. At 12.2 checks/min,
-20 frames take about 98 seconds, so a newly started detector cannot trigger
-inside its first 90 seconds even if the Evaluation Window is set to 90 s.
-After warm-up, however, one alarming frame is sufficient while the ratio is
-configured at 1% and the window holds only 18-19 frames.
+PiNozCam never acts at a ratio of zero. To prevent an action on one picture, use a
+higher **Failure Ratio Threshold** or a longer **Black Box Length (s)**.

@@ -6,7 +6,7 @@ on:
       release_tag:
         description: GitHub pre-release tag containing the runtime Wheels
         required: true
-        default: 1.1.1
+        default: 1.1.2rc1
         type: string
       runtime_target:
         description: Upload the CPU Wheels or both GPU Wheels
@@ -26,13 +26,13 @@ permissions: {}
 jobs:
   prepare:
     name: Verify GitHub Release assets
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: read
     steps:
       - name: Check out the release tag
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_tag }}
           persist-credentials: false
@@ -99,9 +99,8 @@ jobs:
                   raise SystemExit("duplicate checksum entry: " + filename)
               expected[filename] = digest
 
-          # The Wheel count is a property of the release, not a constant:
-          # it went from nine to ten when macOS arm64 was added, and a
-          # hardcoded number turns every future target into a failed publish.
+          # The Wheel count is a property of the release, not a constant: a
+          # number here would turn each new target into a failed publish.
           if len(expected) < 9:
               raise SystemExit(
                   "CHECKSUMS.txt describes only {} Wheels".format(
@@ -209,7 +208,7 @@ jobs:
           PY
 
       - name: Stage verified Wheels for publishing
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verified-runtime-wheels
           path: publish-dist/*.whl
@@ -220,7 +219,7 @@ jobs:
   publish:
     name: Upload to PyPI
     needs: prepare
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment:
       name: ${{ inputs.runtime_target == 'cpu' && 'pypi' || 'pypi-gpu' }}
       url: https://pypi.org/
@@ -230,7 +229,7 @@ jobs:
       id-token: write
     steps:
       - name: Download verified Wheels
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: verified-runtime-wheels
           path: dist

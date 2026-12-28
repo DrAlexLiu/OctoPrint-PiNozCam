@@ -3,23 +3,34 @@
 Every route here is behind a dedicated permission resolved AT REQUEST
 TIME. A decorator cannot do it: Permissions.PLUGIN_PINOZCAM_CONTROL is a
 lazy placeholder while the module is imported, so a decorator evaluated
-then raised AttributeError on every call.
+then raises AttributeError on every call.
 """
 
+import hashlib
 import json
 import multiprocessing
 import time
 
 import flask
-from flask import Response
-import octoprint.plugin
 import octoprint.access
+import octoprint.plugin
+from flask import Response
 from octoprint.access.permissions import Permissions
 
+from pinozcam import cpu_affinity, settings_schema
+from pinozcam.host import HostError, Picture, PictureInfo
+from pinozcam.image import AnalysisFrame
+from pinozcam.mask import MASK_GRID
+from pinozcam.nozcam_backend import (
+    BACKEND_LABELS,
+    CPU_LABEL,
+    AiCannotStart,
+    BackendRetired,
+    NozcamBackend,
+    available_backends,
+)
+
 from . import camera
-from . import cpu_affinity
-from .mask import MASK_GRID
-from .nozcam_backend import NozcamBackend
 
 
 def _sample_undervoltage(logger):
@@ -45,7 +56,10 @@ class ApiMixin:
         ``totalCores`` remains the machine total for API compatibility.
         ``poolCores`` is the denominator the percentage setting actually
         uses: all allowed CPUs on a homogeneous board, performance CPUs on
-        a heterogeneous one.  The topology attribute is created during
+        a heterogeneous one (one per physical core).  ``ai``, ``score``
+        and ``mode`` are the CPU plan in use (comma lists and
+        separate / shared-single-core / unavailable), None before the
+        detector computed one.  The topology attribute is created during
         detector setup, so startup/status paths must retain a safe fallback.
         """
         topology = getattr(self, "cpu_topology", None)
@@ -55,11 +69,35 @@ class ApiMixin:
         else:
             pool_cores = len(topology.performance_pool)
             heterogeneous = topology.is_heterogeneous
+        plan = getattr(self, "cpu_plan", None)
+        backend = getattr(self, "backend", None)
+        problem = getattr(backend, "affinity_problem", None)
+        sampler_problem = getattr(self, "sampler_problem", None)
+        if not isinstance(problem, str):
+            problem = sampler_problem
+        # The plan's scoring CPU and mode, but only while they are true.
+        scores_as_planned = (sampler_problem is None and getattr(
+            backend, "scoring_off_plan", False) is not True)
+
+        def cpu_text(cpus):
+            """Ascending comma list, or None without a plan."""
+            if plan is None:
+                return None
+            return ",".join(str(cpu) for cpu in sorted(cpus))
         return {
             "selected": getattr(self, "num_threads", 0),
             "pool": pool_cores,
             "total": multiprocessing.cpu_count(),
             "heterogeneous": heterogeneous,
+            "ai": cpu_text(plan.ai if plan else ()),
+            "score": cpu_text(plan.score if plan and scores_as_planned
+                              else ()),
+            "mode": (None if plan is None else plan.mode
+                     if scores_as_planned else "unavailable"),
+            # The running daemon is not on the plan's AI cores, or frames
+            # are not scored on its scoring core
+            # (NozcamBackend.affinity_problem, DetectMixin.sampler_problem).
+            "problem": problem,
         }
 
     def _stream_info(self):
@@ -72,17 +110,25 @@ class ApiMixin:
 
         * a customSnapshotURL is set, so the detector watches a DIFFERENT
           camera than OctoPrint streams;
-        * The stream must come from get_snapshot_webcam(), never from
-          "the first webcam with a stream" -- with several cameras those
-          are different devices, and a live view of a camera the AI cannot
+        * the snapshot webcam has no stream URL. The stream of another
+          webcam is never used: a live view of a camera that the AI cannot
           see is worse than none;
-        * the snapshot webcam has no stream URL;
-        * rotate90 is set. Frames are rotated server-side; doing the same
-          to a stream in CSS needs rotated-box layout or the image
-          overflows the tab.
+        * the last snapshot did not come from this webcam;
+        * rotate90 is set on an MJPEG stream. Frames are rotated
+          server-side; doing the same to a stream in CSS needs rotated-box
+          layout or the image overflows the tab.
 
         The flip flags ride along: the raw stream is untransformed, so only
         it needs them applied in CSS.
+
+        A webrtc:// or webrtcs:// stream is offered with kind "webrtc"
+        (unless Live view WebRTC is off): the tab plays it itself
+        (static/js/pinozcam_live.js), lays out rotate90 itself, and draws
+        the Undetect Zone over it from /live_mask -- maskId says which
+        mask that is, "" for none, "pending:..." while the grid has not
+        yet realigned to a flip/rotate change (the tab shows snapshots
+        meanwhile). The page still decides per browser whether it can
+        reach the camera; it falls back to snapshots.
         """
         if self.custom_snapshot_url:
             return None
@@ -94,13 +140,22 @@ class ApiMixin:
         config = getattr(provided, "config", None)
         compat = getattr(config, "compat", None)
         stream = getattr(compat, "stream", None) if compat else None
-        if not stream or getattr(config, "rotate90", False):
+        if not stream:
             return None
         # Match against snapshot_source_name so the live stream always comes
         # from the same webcam used for detection.
         if self.snapshot_source_name != getattr(config, "name", None):
             return None
         stream = str(stream)
+        if camera._is_webrtc_stream_url(stream):
+            ice = getattr(compat, "streamWebrtcIceServers", None) or []
+            flips = {name: bool(getattr(config, name, False))
+                     for name in ("flipH", "flipV", "rotate90")}
+            return dict(flips, url=stream, kind="webrtc",
+                        iceServers=[str(u) for u in ice if u],
+                        maskId=self._live_mask_id(flips))
+        if getattr(config, "rotate90", False):
+            return None
         # <img> speaks MJPEG and nothing else. OctoPrint's stream URL can
         # also be HLS or WebRTC (its own UI switches players on these
         # same markers); offering those would render a broken image.
@@ -109,20 +164,71 @@ class ApiMixin:
         # can never disagree about what counts as either.
         if camera._is_hls_or_webrtc_stream_url(stream):
             return None
-        return {
-            "url": stream,
-            "flipH": bool(getattr(config, "flipH", False)),
-            "flipV": bool(getattr(config, "flipV", False)),
-        }
+        flips = {name: bool(getattr(config, name, False))
+                 for name in ("flipH", "flipV")}
+        # direct: through the gateway this camera may have a direct video
+        # too (OctoPi's default stream URL is camera-streamer's MJPEG).
+        # Either carries the Undetect Zone as a WebRTC stream does.
+        return dict(flips, url=stream, direct=True,
+                    maskId=self._live_mask_id(dict(flips, rotate90=False)))
 
-    def _fresh_analysis(self):
+    def _live_mask_id(self, flips):
+        """The id of the Undetect Zone a live video must carry, "" for none.
+
+        "pending:..." after a flip or rotation was just changed in
+        OctoPrint's webcam settings: the video turns at once, but the grid
+        realigns only on a fetched frame (_note_source_frame). An id the tab
+        never loads keeps the snapshots, which are realigned per frame, on
+        screen until then. Between prints nothing else would fetch that frame.
+        """
+        mask_id = self._live_mask()[0]
+        if mask_id and self._live_mask_misaligned(flips):
+            if not (self.sampler_active and self.enable_AI):
+                self._request_live_snapshot_refresh()
+            mask_id = "pending:" + mask_id
+        return mask_id
+
+    def _live_mask_misaligned(self, flips):
+        """True when the stored Undetect Zone was drawn for other
+        flip/rotate flags than `flips` (the stream's, from OctoPrint).
+
+        No stored signature, or one that cannot be read, is not a
+        mismatch: the next frame reconciles it either way.
+        """
+        try:
+            stored = self._stored_mask_signature()
+        except HostError:
+            return False
+        if not stored:
+            return False
+        return any(bool(stored.get(name)) != value
+                   for name, value in flips.items())
+
+    def _live_mask(self):
+        """(mask id, cells) of the Undetect Zone the snapshots show.
+
+        cells is the MASK_GRID x MASK_GRID grid as a row-major "0"/"1"
+        string, after the same decoding apply_mask_to_image uses (an old
+        64x64 mask comes back upscaled). ("", "") when nothing is drawn or
+        the mask is suspended (mask_warning): then the snapshots show no
+        mask either. The id is a digest of the stored string, cheap enough
+        for every /check; the grid is only built for /live_mask.
+        """
+        data = self.mask_image_data or ""
+        if self.mask_warning or "1" not in data:
+            return "", ""
+        return (hashlib.sha1(data.encode("utf-8")).hexdigest()[:16],
+                data)
+
+    def _fresh_analysis(self, with_generation=False):
         """The latest analysis while it is still the current picture.
 
-        The hold window is what /check always used: the detector runs
-        every detection_interval seconds, so a fixed 5 s would blank the
-        result for the rest of a 10 s cycle.
+        A result is held for detection_interval seconds, and at least 5 s:
+        a fixed 5 s would blank it for the rest of a 10 s cycle.
+        `with_generation` as in FrameStore.analysis().
         """
-        return self.frames.analysis(max(5, self.detection_interval))
+        return self.frames.analysis(max(5, self.detection_interval),
+                                    with_generation=with_generation)
 
     def _current_frame_jpeg(self, want=None):
         """(etag, jpeg_bytes) for the current frame, or (None, None).
@@ -132,8 +238,11 @@ class ApiMixin:
         that fid, so serving a different frame would let one picture wear
         another's boxes -- a real race, the analysis moves every ~440 ms on
         a Pi 5. (None, None) makes the route 404 and the browser keeps its
-        last consistent picture. Camera fids are not matched; they carry no
-        boxes and roll once a second by design.
+        last consistent picture. A camera fid of this lifetime gets the
+        current picture: it carries no boxes and rolls once a second by
+        design. No fid at all gets the current picture too. Anything else
+        -- a camera fid of an earlier lifetime, an empty or malformed fid --
+        is a 404, never some other frame.
 
         Encoding is single-flight on cache misses and uses a single lock order
         to avoid duplicate work and lock inversions.
@@ -142,22 +251,37 @@ class ApiMixin:
         a copy -- so encoding from a local reference is safe against the
         detector replacing latest_analysis mid-encode.
         """
-        analysis = self._fresh_analysis()
+        if (want is not None and not want.startswith("a")
+                and not self.frames.is_camera_fid(want)):
+            return None, None
+        # The cache generation is read with the frame, in one locked
+        # section: an invalidation while this request waits for the encode
+        # lock must keep its JPEG out of the cache.
+        analysis, generation = self._fresh_analysis(with_generation=True)
         if analysis is None:
             if want is not None and want.startswith("a"):
                 return None, None
             return self._cached_masked_snapshot()
-        etag = f"a{analysis['frame_id']}"
+        etag = self.frames.analysis_etag(analysis['frame_id'])
         frame = analysis['frame']
         if want is not None and want.startswith("a") and want != etag:
-            # Serve only still-current IDs to keep boxes aligned to the same
-            # frame; stale IDs remain 404 and are not remapped.
-            frame = self.frames.frame_for(want)
+            # Serve only the requested ID's own pixels to keep boxes aligned
+            # to the same frame; a stale ID is never remapped to a newer one.
+            frame, generation = self.frames.frame_for(
+                want, with_generation=True)
             if frame is None:
-                return None, None
+                # Superseded and no longer held (always the case with the
+                # low-memory history of 0): its own JPEG if it was encoded
+                # once -- what the browser reverts to after a miss -- or 404.
+                cached = self.frames.cached_jpeg(want)
+                if cached is None:
+                    return None, None
+                return want, cached
             etag = want
-        return etag, self.frames.jpeg(etag, frame,
-                                      self.encode_image_to_jpeg_bytes)
+        jpeg = self.frames.jpeg(etag, frame, self.analysis_jpeg,
+                                generation=generation)
+        # Unreadable now although it was judged: a 404, never another frame.
+        return (None, None) if jpeg is None else (etag, jpeg)
 
     def check_response(self):
         """
@@ -172,21 +296,21 @@ class ApiMixin:
         analysis = self._fresh_analysis()
         if analysis is not None:
             frame_kind = "analysis"
-            frame_id = f"a{analysis['frame_id']}"
+            frame_id = self.frames.analysis_etag(analysis['frame_id'])
             frame_boxes = analysis['boxes']
             frame_severity = round(analysis['severity'], 3)
             # The criterion's own per-frame judgement -- what the live
             # view's alert flash keys on. NOT the box colour: severity
             # saturates at 1.0 on most scenes, so a colour-based flash
-            # never ended.
+            # would never end.
             frame_alarming = bool(analysis.get('alarming'))
         else:
             # The camera fallback re-encodes at most once a second, so
             # its id only needs to move at the same cadence. int() of the
-            # monotonic clock does exactly that, and /frame.jpg's own
-            # ETag is what guarantees correctness.
+            # monotonic clock does exactly that; /frame.jpg's own ETag is
+            # the JPEG's version and is what guarantees correctness.
             frame_kind = "camera"
-            frame_id = f"c{int(time.monotonic())}"
+            frame_id = self.frames.camera_fid(time.monotonic())
             frame_boxes = []
             frame_severity = None
             frame_alarming = False
@@ -208,16 +332,27 @@ class ApiMixin:
                 for item in sorted(self.evidence, key=lambda i: -i[2]['time'])
             ]
         thread = self.ai_thread
-        ai_on = bool(
+        # A detection worker is alive...
+        worker_on = bool(
             self.enable_AI and self.ai_running
             and thread is not None and thread.is_alive()
         )
+        # ...and AI is ON only while it has a selected backend whose last
+        # call produced a verdict: a worker that is still selecting, or
+        # retrying a backend that fails, watches nothing.
+        ai_on = worker_on and self.ai_verdicts_flowing()
+        now = time.monotonic()
         affinity = self._affinity_core_summary()
         backend = self.backend
         backend_kind = (getattr(backend, "kind", None)
                         if backend is not None else None)
         if backend_kind is None:
             backend_kind = getattr(self, "backend_kind", None)
+        # The three backend records of the configuration in use (or saved):
+        # after a backend change the old backend's failure is not shown.
+        backend_error, ai_unavailable, backend_fallback = (
+            self.backend_status())
+        backend_fallback = self._fallback_info(backend_fallback)
         response_data = {
             # What the live view should be showing. frameId is a cheap
             # change detector: the browser refetches /frame.jpg only when
@@ -237,9 +372,14 @@ class ApiMixin:
             "failureCount": failure_count,
             "aiStatus": "ON" if ai_on else "OFF",
             "telegramStatus": "ON" if self.telegram_server_running else "OFF",
-            "aiState": self._ai_state(ai_on),
+            "aiState": self._ai_state(ai_on, worker_on),
             "telegramState": self._telegram_state(),
             "discordStatus": self._discord_status(),
+            # Who is using the fixed remote address right now (names only).
+            "remote": self.remote_fixed_state(),
+            # The switches a chip click can change, so an open settings
+            # dialog follows a change made elsewhere (auto-off included).
+            "switches": self.switch_state(),
             "cpuTemperature": int(self.get_cpu_temperature()),
             "detectionInterval": self.detection_interval,
             "failureRatio": None if self.last_ratio is None
@@ -248,27 +388,50 @@ class ApiMixin:
             "windowFrames": len(self.ai_results),
             "countTime": self.count_time,
             "evidence": evidence,
-            "armed": self._armed(time.monotonic()),
+            # The warm-up is complete. A resumed print keeps its warm-up,
+            # but while its run has no working backend nothing is armed.
+            "armed": bool(self._armed(now) and (ai_on or not worker_on)),
             "cores": affinity["selected"],
             "totalCores": affinity["total"],
             "affinityPoolCores": affinity["pool"],
             "heterogeneousCpu": affinity["heterogeneous"],
+            # The CPU plan in use: the AI cores, the sharpness-scoring core
+            # and the mode (separate / shared-single-core / unavailable).
+            "aiCpus": affinity.get("ai"),
+            "scoreCpus": affinity.get("score"),
+            "affinityMode": affinity.get("mode"),
+            "affinityProblem": affinity.get("problem"),
+            # Why Python decodes the camera's pictures and rates their
+            # sharpness in place of the AI program, which is slower: a
+            # picture it cannot read, an older runtime, or a failure. null
+            # in normal operation.
+            "pythonPictures": self.redact(self.python_pictures()) or None,
             "inferenceMs": None if self.last_elapsed_time is None
             else int(self.last_elapsed_time * 1000),
             "backendKind": backend_kind,
-            "backendError": self.backend_error,
+            # The accelerator auto mode gave up on, and why; null when the
+            # backend in use is the one that was selected.
+            "backendFallback": backend_fallback,
+            # The board has an NPU that is not used: its library is being
+            # downloaded or not to be had, or the user must change
+            # something; null otherwise.
+            "acceleratorNote": self.redact(self.accelerator_note()) or None,
+            "backendError": self.redact(backend_error) or None,
+            # No backend passed its start ("AI cannot start"): which ones
+            # were tried and why each failed; null otherwise. Kept after
+            # the run ends, like backendError. Redacted when recorded.
+            "aiUnavailable": ai_unavailable,
             # Same reasoning as backendError: a mask that no longer
             # matches the frame is only actionable if the person looking
             # at the tab is told about it.
             "maskWarning": self.mask_warning,
             # The camera outage the chat channels are told about, for
-            # people with neither channel configured -- the AI state
-            # chip alone kept saying "watching" over a dead camera.
-            # Gated on ai_on: between prints nothing watches the
+            # people with neither channel configured: the AI state chip
+            # alone says "watching" also over a dead camera.
+            # Gated on a live worker: between prints nothing watches the
             # camera, so a stale flag from a print that ENDED offline
             # must not read as a live outage.
-            "cameraState": ("offline" if (ai_on and self.camera_alerted)
-                            else "ok"),
+            "cameraState": self.camera_state() if worker_on else "ok",
         }
         return Response(json.dumps(response_data), mimetype="application/json")
 
@@ -282,11 +445,9 @@ class ApiMixin:
     def frame_jpg(self):
         """The picture /check describes, as plain JPEG bytes.
 
-        Not behind _require_control(), along with /check:
-        it took over the `image` field /check always shipped to any
-        logged-in user, so tightening it would blank the live view for
-        exactly the people who could see it yesterday. The blueprint's
-        default protection still applies.
+        Not behind _require_control(), and neither is /check: every
+        logged-in user may see the live view. The blueprint's default
+        protection still applies.
 
         Caching: the ETag names the frame. An analysis ?fid= that is no
         longer current gets a 404, never a silently different frame --
@@ -304,6 +465,25 @@ class ApiMixin:
             response = Response(jpeg, mimetype="image/jpeg")
         response.set_etag(etag)
         response.headers["Cache-Control"] = "no-cache"
+        return response
+
+    @octoprint.plugin.BlueprintPlugin.route("/live_mask", methods=["GET"])
+    def live_mask(self):
+        """The Undetect Zone for the WebRTC live view to draw over the video.
+
+        Same audience as /frame.jpg (no _require_control()): the snapshot
+        that route serves already shows this mask painted in. Fetched by
+        the tab only when /check's stream.maskId changes.
+        """
+        mask_id, data = self._live_mask()
+        cells = ""
+        if mask_id:
+            cells = "".join("1" if cell else "0"
+                            for row in self._mask_matrix(data) for cell in row)
+        response = Response(
+            json.dumps({"id": mask_id, "grid": MASK_GRID, "cells": cells}),
+            mimetype="application/json")
+        response.headers["Cache-Control"] = "no-store"
         return response
 
     @octoprint.plugin.BlueprintPlugin.route("/evidence/<int:eid>",
@@ -331,18 +511,34 @@ class ApiMixin:
                         "severity": entry['severity']}),
             mimetype="application/json")
 
-    def _ai_state(self, ai_on):
-        """Which of the five AI situations this is.
+    def _ai_state(self, ai_on, worker_on=None):
+        """Which of the six AI situations this is.
 
         disabled  -- Enable AI Failure Analysis is unticked
-        watching  -- running and past the warm-up
-        warming   -- running, still building the baseline
-        starting  -- asked to run, worker not up yet; the AI Start Delay lives
-                     here and it can be minutes
+        unavailable -- no backend passed its start ("AI cannot start"), or
+                     the running worker's backend has failed since its
+                     last verdict; the detection run, if any, only retries
+        watching  -- verdicts flowing and past the warm-up
+        warming   -- verdicts flowing, still building the baseline
+        starting  -- asked to run, no verdict yet in this run: the worker is
+                     not up, is selecting its backend, or waits out the AI
+                     Start Delay, which can be minutes
         idle      -- enabled, but nothing is printing
+
+        ``ai_on``: the worker is alive AND its backend produces verdicts
+        (DetectMixin.ai_verdicts_flowing). ``worker_on``: the worker is
+        alive at all; defaults to ``ai_on``.
         """
+        if worker_on is None:
+            worker_on = ai_on
         if not self.enable_AI:
             return "disabled"
+        if self.backend_status()[1]:
+            return "unavailable"
+        if worker_on and not ai_on:
+            # Never "watching" without a working backend, whatever the
+            # warm-up a resumed print kept.
+            return "unavailable" if self.run_backend_failed() else "starting"
         if ai_on:
             try:
                 return "watching" if self._armed(time.monotonic()) else (
@@ -354,14 +550,15 @@ class ApiMixin:
         return "idle"
 
     def _telegram_state(self):
-        """unconfigured / starting / on / muted / failed.
+        """unconfigured / off / starting / on / muted / failed.
 
-        "failed" means Telegram credentials exist but are not connected.
+        "off" means set up but switched off; "failed" means Telegram
+        credentials exist but are not connected.
         """
-        if not self.enable_telegram:
-            return "unconfigured"
         if not (self.telegram_bot_token and self.telegram_chat_id):
             return "unconfigured"
+        if not self.enable_telegram:
+            return "off"
         if self.telegram_error:
             return "failed"
         bot = self.telegram_bot
@@ -378,6 +575,52 @@ class ApiMixin:
         if self.alerts_muted:
             return "muted"
         return "on"
+
+    @octoprint.plugin.BlueprintPlugin.route("/enable", methods=["POST"])
+    def enable_feature(self):
+        """A click on a status chip: {"feature": "telegram" | "discord" |
+        "remote", "on": true | false}. Administrators only, like the
+        settings it changes."""
+        denied = self._remote_admin_only()
+        if denied is not None:
+            return denied
+        body = flask.request.get_json(silent=True) or {}
+        feature, on = body.get("feature"), body.get("on")
+        if feature not in ("telegram", "discord", "remote") or not isinstance(on, bool):
+            return Response(json.dumps({"ok": False, "message": "bad request"}),
+                            status=400, mimetype="application/json")
+        if on and feature == "remote" and not self._remote_registered():
+            # Only a printer registered on a locked gateway has an address.
+            return flask.jsonify(ok=False, message="Lock the gateway and save this printer first.")
+        if on and feature == "telegram" and not (
+                self.telegram_bot_token and self.telegram_chat_id):
+            return flask.jsonify(ok=False, message="Add the Telegram bot token and chat ID first.")
+        if on and feature == "discord" and not (
+                self.discord_bot_token and self.discord_channel_id):
+            return flask.jsonify(
+                ok=False, message="Add the Discord bot token and channel ID first.")
+        if feature == "remote":
+            problem = self.set_remote_enabled(on, "status chip")
+            if problem:
+                # Stored, but not in effect: never report a switch-off that
+                # the board did not get.
+                return flask.jsonify(ok=False, feature=feature, on=on, message=(
+                    "Remote access is switched %s in the settings, but the board did not get it "
+                    "(%s). It may still be %s." % ("off" if not on else "on", problem,
+                                                    "reachable" if not on else "off")))
+        else:
+            try:
+                saved = self.set_channel_enabled(feature, on)
+            except HostError:
+                self._logger.exception("Could not save or undo the %s switch.", feature)
+                return flask.jsonify(ok=False, feature=feature, on=on, message=(
+                    "The switch could not be saved, nor fully undone; %s is not switched %s. "
+                    "Check octoprint.log." % (feature.capitalize(), "on" if on else "off")))
+            if not saved:
+                return flask.jsonify(ok=False, feature=feature, on=on, message=(
+                    "The switch could not be saved; %s stays as it was."
+                    % feature.capitalize()))
+        return flask.jsonify(ok=True, feature=feature, on=on)
 
     def _draft(self, *names):
         """Values the browser sent for fields the user has edited
@@ -456,8 +699,8 @@ class ApiMixin:
                 return Response(json.dumps({"ok": False,
                                             "message": problem}),
                                 mimetype="application/json")
-        # The URL from the snapshot too; only an unsaved one leaves the
-        # camera geometry unrecorded, as before.
+        # The URL from the snapshot too. The camera geometry is recorded
+        # for the saved URL, not for an unsaved one.
         image = self.notification_image(
             "PiNozCam test", url_override=use["customSnapshotURL"],
             record_geometry="customSnapshotURL" not in draft)
@@ -507,9 +750,8 @@ class ApiMixin:
             use_channel = use["discordChannelID"]
             if not (use_token and use_channel):
                 if use_token or use_channel:
-                    results["discord"] = (
-                        "failed: {}".format(self.describe_discord_problem(use_token,
-                                                        use_channel)))
+                    results["discord"] = "failed: {}".format(
+                        self.describe_discord_problem(use_token, use_channel))
                 else:
                     results["discord"] = "not configured"
             else:
@@ -633,14 +875,13 @@ class ApiMixin:
         # field you have just edited and having it check the previous value is
         # worse than having no button.
         draft = self._draft("customSnapshotURL")
-        # A draft URL is fetched from this request context:
+        # The same rule as for the notification test. A draft URL makes this
         # endpoint fetch anything the caller names, from the printer's own
         # network or its filesystem, and CONTROL reaches down to the USER
         # group. Testing the SAVED url stays open; naming a new one is admin
-        # work. The reply here is only ok/failed and a size, so it is a
-        # weaker oracle than the notification test -- but it is still a
-        # request made on the server's behalf to an address a non-admin
-        # chose.
+        # work. The reply says only whether a picture came, so it tells less
+        # than the notification test, but it is still a request on the
+        # server's behalf to an address that a non-admin chose.
         denied = self._require_admin_for_draft(draft)
         if denied is not None:
             return denied
@@ -655,7 +896,7 @@ class ApiMixin:
         if image is None:
             return Response(json.dumps({
                 "ok": False,
-                "message": ("No frame. Check the URL, that the camera is "
+                "message": ("No picture. Check the URL, that the camera is "
                             "reachable from this machine, and that it serves "
                             "a still image -- RTSP is not supported.")}),
                             mimetype="application/json")
@@ -671,7 +912,7 @@ class ApiMixin:
             where = "the URL"
         return Response(json.dumps({
             "ok": True,
-            "message": f"An image was read from {where} and can be used."}),
+            "message": f"PiNozCam got a picture from {where} and can use it."}),
             mimetype="application/json")
 
     @octoprint.plugin.BlueprintPlugin.route(
@@ -683,25 +924,35 @@ class ApiMixin:
         specs -- the same binary is 271 ms on a 64-bit Pi 5 and 7.7 s on a
         Pi 3B+ -- so it is measured here, on the user's own hardware.
 
-        The displayed metric is model time, with throughput derived from it.
-        `fetch_ms` and `total_ms` are returned separately so camera speed does
-        not affect model latency.
+        The displayed metric is the time of one check as detection makes it
+        -- the camera's JPEG decoded and fitted by the daemon (in Python only
+        where detection would decode it there too) and the model run -- with
+        throughput derived from it. `fetch_ms` and `total_ms` are returned
+        separately so camera speed does not affect it.
         """
         denied = self._require_control()
         if denied is not None:
             return denied
-        draft = self._draft("cpuSpeedControl")
+        draft = self._draft("cpuSpeedControl", "aiBackend")
+        wanted = draft.get("aiBackend") or self.ai_backend
+        if wanted not in settings_schema.BY_KEY["aiBackend"].choices:
+            return Response(json.dumps({
+                "ok": False,
+                "message": "PiNozCam does not know this Compute Backend."}),
+                status=400, mimetype="application/json")
         cpu_speed_control = self.cpu_speed_control
         if "cpuSpeedControl" in draft:
+            # The same normalizer as a save: a tier, or an old page's 1
+            # as 75%; anything else is refused before any test runs.
             try:
-                cpu_speed_control = float(draft["cpuSpeedControl"])
-            except (TypeError, ValueError):
-                cpu_speed_control = -1.0
-            if not 0.01 <= cpu_speed_control <= 1.0:
+                cpu_speed_control = settings_schema.normalize_cpu_share(
+                    draft["cpuSpeedControl"],
+                    settings_schema.BY_KEY["cpuSpeedControl"].default,
+                    legacy=False)
+            except ValueError:
                 return Response(json.dumps({
                     "ok": False,
-                    "message": "CPU Cores Used must be between 1% and "
-                               "100%."}),
+                    "message": "CPU Cores Used must be 25%, 50% or 75%."}),
                     status=400, mimetype="application/json")
         if not self._test_inference_lock.acquire(blocking=False):
             return Response(json.dumps({
@@ -710,63 +961,155 @@ class ApiMixin:
                            "to finish."}),
                 status=409, mimetype="application/json")
         try:
-            return self._test_inference_locked(cpu_speed_control)
+            return self._test_inference_locked(cpu_speed_control, wanted)
         finally:
             self._test_inference_lock.release()
 
-    def _test_inference_locked(self, cpu_speed_control=None):
-        """The body of /test_inference; caller holds the one-test lock."""
+    def _test_inference_locked(self, cpu_speed_control=None, wanted=None):
+        """The body of /test_inference; caller holds the one-test lock.
+        `wanted` is the Compute Backend to test, else the saved one."""
+        wanted = wanted or self.ai_backend
         if cpu_speed_control is None:
             cpu_speed_control = self.cpu_speed_control
+        if self.backend is None:
+            # Detection plans again itself while it runs.
+            self._refresh_cpu_plan()
         topology = getattr(self, "cpu_topology", None)
         if topology is None:
             topology = cpu_affinity.detect_cpu_topology(
                 cpu_affinity.read_cpu_topology())
-        selection = cpu_affinity.select_ai_cpus(
-            cpu_speed_control, topology)
-        cpus = selection.cpus
-        backend, temporary = self.backend, False
-        if backend is None:
+        # The detector's plan function on the detector's topology: the
+        # measurement runs on exactly the AI cores detection would use at
+        # this share, and never on the sharpness-scoring core.
+        plan = cpu_affinity.plan_cpu_sets(
+            topology, settings_schema.normalize_cpu_share(
+                cpu_speed_control,
+                settings_schema.BY_KEY["cpuSpeedControl"].default,
+                legacy=True))
+        cpus = frozenset(plan.ai)
+        shared = self.backend
+        if shared is not None:
+            if wanted not in (shared.requested, shared.kind):
+                return self._other_backend_response(shared)
+            if cpus != self.ai_cpus:
+                # infer() on another CPU set would restart the daemon the
+                # print is being watched with, on the draft's cores.
+                return self._speed_test_busy_response(topology)
+            # The detector owns its backend; the Speed Test only borrows
+            # it. Detection may stop meanwhile: its teardown waits for this
+            # measurement, and a backend it has retired starts no daemon
+            # (BackendRetired), so the test then runs on a backend of its
+            # own instead of leaving an unowned daemon behind.
             try:
-                backend = NozcamBackend(self.plugin_dir, self._logger,
-                                        backend=self.ai_backend)
+                with shared.borrow():
+                    return self._measure_inference(shared, cpus, topology, wanted)
+            except BackendRetired:
+                self._logger.info(
+                    "Speed test: detection stopped its inference backend; "
+                    "measuring on a temporary one.")
+        return self._test_temporary_backend(cpus, topology, wanted)
+
+    def _other_backend_response(self, running):
+        """409: detection is running on another backend than the test asks for."""
+        return Response(json.dumps({
+            "ok": False,
+            "busy": True,
+            "message": f"Detection is running on the {self._backend_label(running.kind)}. "
+                       "Test another Compute Backend when it has stopped."}),
+            status=409, mimetype="application/json")
+
+    @staticmethod
+    def _backend_label(kind):
+        return BACKEND_LABELS.get(kind, CPU_LABEL)
+
+    def _speed_test_busy_response(self, topology):
+        """409: detection is running on other cores than the test asks for."""
+        cores = len(self.ai_cpus or ())
+        pool = len(topology.performance_pool) or 1
+        return Response(json.dumps({
+            "ok": False,
+            "busy": True,
+            "message": (f"Detection is running on {cores} of {pool} cores. "
+                        "A test at another CPU Cores Used value would "
+                        "restart its AI, so it was not run. Test when "
+                        "detection has stopped, or save the setting "
+                        "first.")}),
+            status=409, mimetype="application/json")
+
+    def _test_temporary_backend(self, cpus, topology, wanted):
+        """Speed Test on a backend it creates, owns and always stops."""
+        try:
+            backend = NozcamBackend(
+                self.plugin_dir, self._logger, backend=wanted,
+                verbose=self._debug_logging_on)
+        except AiCannotStart as exc:
+            return self._cannot_start_response(exc, wanted)
+        except Exception as exc:
+            return Response(json.dumps({
+                "ok": False,
+                "message": f"Inference backend unavailable: {self.redact(str(exc))}"}),
+                mimetype="application/json")
+        try:
+            try:
+                # In auto mode a missing accelerator file switches to the
+                # CPU fallback here, as detection does; only a forced
+                # backend or a missing CPU payload is an error.
                 backend.preflight()
-                temporary = True
+            except AiCannotStart as exc:
+                return self._cannot_start_response(exc, wanted)
             except Exception as exc:
                 return Response(json.dumps({
                     "ok": False,
                     "message": f"Inference backend unavailable: {self.redact(str(exc))}"}),
                     mimetype="application/json")
-        if temporary:
             try:
-                backend.ensure_started(self.scores_threshold,
-                                       self.img_sensitivity, cpus)
-                warm, _warm_source = self._inference_test_frame()
-                # One throwaway frame: ExecuTorch grows its arena on the
-                # first execute, which is measurable on its own.  A camera
-                # is not required to benchmark the runner, so an in-memory
-                # placeholder keeps the warm-up contract intact offline.
-                backend.infer(warm, self.scores_threshold,
-                              self.img_sensitivity, cpus)
+                warm, warm_source = self._speed_test_frame()
+                # The start's warm-up self-check runs on the camera frame
+                # when there is one, else on the backend's own test image
+                # (not the no-camera artwork).
+                backend.ensure_started(
+                    self.scores_threshold, self.img_sensitivity, cpus,
+                    warm_image=(warm.decoded if warm_source == "camera"
+                                else None))
+                # One throwaway check: ExecuTorch grows its arena on the
+                # first execute and the JPEG decoder its buffers on the
+                # first picture, which is measurable on its own. A camera
+                # is not required to benchmark the runner, so the
+                # placeholder JPEG keeps the warm-up contract intact
+                # offline.
+                self._speed_test_check(backend, warm, cpus)
+            except AiCannotStart as exc:
+                return self._cannot_start_response(exc, wanted)
             except Exception as exc:
-                try:
-                    backend.stop()
-                except Exception:
-                    pass
                 return Response(json.dumps({
                     "ok": False,
                     "message": f"Backend would not start: {self.redact(str(exc))}"}),
                     mimetype="application/json")
+            return self._measure_inference(backend, cpus, topology, wanted)
+        finally:
+            # Never leave a daemon behind. It is a child process holding
+            # 146 MB, and one per Test press would accumulate.
+            try:
+                backend.stop()
+            except Exception:
+                self._logger.exception(
+                    "Could not stop the temporary test daemon.")
+
+    def _measure_inference(self, backend, cpus, topology, wanted):
+        """Time one frame on ``backend`` and build the Speed Test answer.
+
+        BackendRetired propagates: the caller borrowed the detector's
+        backend and measures on a temporary one instead.
+        """
         started = time.monotonic()
         try:
-            image, frame_source = self._inference_test_frame()
+            frame, frame_source = self._speed_test_frame()
             fetch_ms = (time.monotonic() - started) * 1000.0
-            # Same arguments the detection loop passes, so this is that
-            # loop's measurement and not a different one -- the thresholds and
-            # the CPU set both affect it, and a mismatch would additionally
-            # make ensure_started restart the daemon mid-timing.
-            result = backend.infer(image, self.scores_threshold,
-                                   self.img_sensitivity, cpus)
+            # Timed here, around the whole call: the daemon's elapsed time
+            # leaves out a decode in Python, and infer()'s the fit.
+            checked = time.monotonic()
+            self._speed_test_check(backend, frame, cpus)
+            check_ms = (time.monotonic() - checked) * 1000.0
             # Sampled here, not after the teardown below: the alarm tracks
             # the voltage right now and clears within milliseconds of the
             # load stopping, so a reading taken once the daemon has been
@@ -774,24 +1117,20 @@ class ApiMixin:
             # the measurement it is attached to.
             undervoltage = _sample_undervoltage(self._logger)
             round_trip_ms = (time.monotonic() - started) * 1000.0
+        except BackendRetired:
+            raise
+        except AiCannotStart as exc:
+            # The detector's own backend is in its retry backoff.
+            return self._cannot_start_response(exc, wanted)
         except Exception as exc:
             return Response(json.dumps({
                 "ok": False,
                 "message": f"{type(exc).__name__}: {self.redact(str(exc))}"}),
                             mimetype="application/json")
-        finally:
-            if temporary:
-                # Never leave a daemon behind. It is a child process holding
-                # 146 MB, and one per Test press would accumulate.
-                try:
-                    backend.stop()
-                except Exception:
-                    self._logger.exception(
-                        "Could not stop the temporary test daemon.")
         total_ms = round_trip_ms
         self._logger.info(
-            "Speed test: %.0f ms model, %.0f ms fetch, %.0f ms round trip",
-            float(result[-1]) * 1000.0, fetch_ms, total_ms)
+            "Speed test: %.0f ms per check (decode and model), %.0f ms "
+            "fetch, %.0f ms round trip", check_ms, fetch_ms, total_ms)
         # num_threads is what _thread_calculation() actually pinned to, not
         # what the setting asked for -- the two differ, because the lower
         # settings deliberately leave a core for the gcode streamer.
@@ -799,11 +1138,23 @@ class ApiMixin:
         pool_cores = len(topology.performance_pool) or 1
         pool_label = ("performance core" if topology.is_heterogeneous
                       else "core")
-        # infer() returns elapsed_time as its last element.
-        model_ms = float(result[-1]) * 1000.0
-        # per_min is derived from the MODEL time, and the field names say
-        # which is which so a reader does not have to guess.
-        per_min = 60000.0 / model_ms if model_ms > 0 else 0.0
+        kind = getattr(backend, "kind", None)
+        if kind in BACKEND_LABELS:
+            # The cores only feed an accelerator: they do not explain its time.
+            where = f"on the {BACKEND_LABELS[kind]}"
+        elif cpus:
+            where = (f"on the {CPU_LABEL}, {cores} of {pool_cores} {pool_label}"
+                     f"{'' if pool_cores == 1 else 's'}")
+        else:
+            # Unavailable plan: nothing was pinned.
+            where = f"on the {CPU_LABEL}, not pinned (%s)" % (
+                "this system does not pin threads"
+                if topology.method == cpu_affinity.NOT_PINNABLE
+                else "no confirmed performance core is allowed")
+        # per_min is derived from the CHECK time (decode, fit and model, as
+        # in detection), and the field names say which is which so a reader
+        # does not have to guess.
+        per_min = 60000.0 / check_ms if check_ms > 0 else 0.0
         # A sagging supply halves this number, and the user sees only a
         # slow result to blame the detector for. Reporting it beside the
         # figure it explains is the point; a standing banner would separate
@@ -815,35 +1166,105 @@ class ApiMixin:
                       if undervoltage else "")
         frame_note = ("; using the built-in no-camera test image"
                       if frame_source == "placeholder" else "")
+        # The canvas of the daemon that ran this frame, for a bug report; the
+        # message leaves it out: the board decides it, not the user.
+        canvas = getattr(backend, "canvas", None)
+        canvas_text = ("%dx%d" % tuple(canvas)) if canvas else None
+        # A fallback is the one result a fast-enough number must not hide:
+        # 1690 ms on the CPU looks like a slow NPU.
+        fallback = self._fallback_info(getattr(backend, "fallback", None))
+        fallback_note = ""
+        if fallback:
+            fallback_note = (f". Ran on the CPU, not on the {fallback['label']} "
+                             f"({self._short(fallback['reason'])})")
         return Response(json.dumps({
             "ok": True,
-            "model_ms": round(model_ms, 1),
+            "backend": kind,
+            "requested_backend": wanted,
+            "fallback": fallback,
+            "check_ms": round(check_ms, 1),
+            "canvas": canvas_text,
             "fetch_ms": round(fetch_ms, 1),
             "total_ms": round(total_ms, 1),
             "frame_source": frame_source,
-            "per_min_basis": "model_ms",
+            "per_min_basis": "check_ms",
             "undervoltage": undervoltage,
-            "message": (f"{model_ms:.0f} ms per inference = at most "
-                        f"{per_min:.0f} checks/min, on {cores} of "
-                        f"{pool_cores} {pool_label}"
-                        f"{'' if pool_cores == 1 else 's'}"
-                        f"{frame_note}{power_note}")}),
+            "message": (f"{check_ms:.0f} ms per check {where} "
+                        f"= at most {per_min:.0f} checks/min"
+                        f"{frame_note}{power_note}"
+                        f"{fallback_note}")}),
                         mimetype="application/json")
 
-    def _inference_test_frame(self):
-        """Return a frame for Speed Test and identify where it came from.
+    def _cannot_start_response(self, exc, wanted):
+        """The Speed Test's answer when no backend passed its start."""
+        return Response(json.dumps({
+            "ok": False,
+            "requested_backend": wanted,
+            "ai_unavailable": exc.record(self.redact),
+            "message": self.redact(str(exc))}),
+            mimetype="application/json")
 
-        Speed Test measures the local runner, not camera availability.  The
+    def _fallback_info(self, fallback):
+        """A backend's fallback record for the browser, reason redacted."""
+        if not fallback:
+            return None
+        kind = fallback.get("from")
+        return {"from": kind,
+                "label": fallback.get("label")
+                or BACKEND_LABELS.get(kind, kind),
+                "to": "cpu",
+                "reason": self.redact(str(fallback.get("reason") or ""))}
+
+    @staticmethod
+    def _short(text, limit=120):
+        """``text`` cut to ``limit`` characters for a one-line note."""
+        text = " ".join(str(text).split())
+        return text if len(text) <= limit else text[:limit - 3] + "..."
+
+    def _speed_test_frame(self):
+        """(AnalysisFrame, where it came from) for the Speed Test.
+
+        The camera's picture as detection's camera source delivers it (its
+        JPEG, the turn still to apply) under the Undetect Zone of now, as
+        detection judges it.
+
+        Speed Test measures the local runner, not camera availability. The
         snapshot test owns camera diagnosis, so an offline or not-yet-set-up
-        camera must not prevent users from checking whether inference works.
-        The existing in-memory no-camera artwork is deterministic, costs no
-        packaged image asset, and exercises the exact same Pillow/Image path
-        as a real frame.
+        camera must not prevent users from checking whether inference works:
+        then the in-memory no-camera artwork, made a JPEG, goes the same way.
         """
-        image = self.get_snapshot()
-        if image is not None:
-            return image, "camera"
-        return self.create_no_camera_image(), "placeholder"
+        picture, source = self.camera_picture(), "camera"
+        if picture is None:
+            picture = Picture(
+                self.encode_image_to_jpeg_bytes(
+                    self.create_no_camera_image()),
+                PictureInfo("placeholder"), time.monotonic())
+            source = "placeholder"
+        return (AnalysisFrame(picture, self.mask_snapshot(),
+                              self._decode_candidate), source)
+
+    def _speed_test_check(self, backend, frame, cpus):
+        """One check of `frame` on `backend`, as detection makes it.
+
+        The camera's JPEG goes to the daemon (command 5); Pillow decodes it
+        only where detection would too: a daemon without JPEG input, a
+        picture it leaves to Pillow, a camera that delivers decoded
+        pictures. Same thresholds and CPU set as the detection loop: they
+        affect the time, and a mismatch would make ensure_started restart
+        the daemon mid-timing.
+        """
+        return backend.measure_jpeg(
+            frame.picture, None if frame.mask is None else frame.mask.packed,
+            frame.decoded, self.scores_threshold, self.img_sensitivity, cpus)
+
+    @octoprint.plugin.BlueprintPlugin.route("/backends", methods=["GET"])
+    def backends(self):
+        """The Compute Backend values this machine can run, for the settings
+        menu. Readable by whoever may read settings, like the menu itself."""
+        if not Permissions.SETTINGS_READ.can():
+            return flask.abort(403)
+        return flask.jsonify(
+            available=available_backends(plugin_dir=self.plugin_dir))
 
     @octoprint.plugin.BlueprintPlugin.route("/snapshot_raw", methods=["GET"])
     def snapshot_raw(self):
@@ -900,8 +1321,9 @@ class ApiMixin:
 
         Returns a 403 Response to return, or None to continue.
 
-        Saved configuration tests use USER group access, while draft tests use
-        ADMIN due to the request-scope URL/token combination.
+        A test of the saved values is open to the USER group. A draft makes
+        the server use an address or a token that the caller names, so it
+        needs ADMIN.
         """
         if not draft:
             return None

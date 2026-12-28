@@ -12,6 +12,19 @@
 # The ExecuTorch build directory is found from ET_BUILD_DIR if set, else
 # $ET_ROOT/cmake-out-<arch>, else $HOME/executorch/cmake-out-<arch>.
 #
+# Required environment:
+#   NOZCAM_JPEG_KIT=DIR the static link kit src/pzcrop/build.sh writes for the
+#                       same target (artifacts/link/pzcrop-<target>): the
+#                       daemon decodes and scores the camera's pictures with
+#                       its libjpeg-turbo and pzcrop.o (src/PROTOCOL.md).
+#
+# Optional environment:
+#   NOZCAM_WINOGRAD=1   also compile the int8 Winograd custom operator from
+#                       ./winograd (ARM CPU targets only; default 0).
+#   NOZCAM_DAEMON_OUT   output executable (default <build dir>/nozcam_daemon).
+#   NOZCAM_OBJ_DIR      object directory (default <build dir>/nozcam_daemon_objs).
+# The ExecuTorch build directory itself is only read.
+#
 #  This script does NOT configure or build ExecuTorch. Do that once, per
 # the instructions in ../README.md, and leave a populated cmake-out-<arch>.
 # In particular do not go looking for a build_armhf.sh to run: those
@@ -39,10 +52,110 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 SRC_DAEMON=$HERE/nozcam_daemon.cpp
 SRC_POST=$HERE/../common/nozcam_postprocess.cpp
+SRC_AFF=$HERE/../common/nozcam_affinity.cpp
 INC_DIR=$HERE/../common
-for source in "$SRC_DAEMON" "$SRC_POST" "$INC_DIR/nozcam_postprocess.h"; do
+for source in "$SRC_DAEMON" "$SRC_POST" "$SRC_AFF" \
+              "$INC_DIR/nozcam_postprocess.h" "$INC_DIR/nozcam_affinity.h" \
+              "$INC_DIR/nozcam_native_wire.h" "$INC_DIR/nozcam_protocol_io.h" \
+              "$INC_DIR/nozcam_result_json.h"; do
   [ -f "$source" ] || { echo "source not found: $source" >&2; exit 1; }
 done
+
+# Optional requantized int8 Winograd F(2,3)/F(4,3)
+# operator pinozcam::wino8_conv3x3_nhwc.out from ./wino8 (see wino8/README.md).
+#   NOZCAM_WINO8=1   compile it (AArch64 targets only; default 0).
+# Like the operator below it registers from a static initialiser, so the
+# daemon source needs no change and every other .pte runs unchanged. Only
+# wino8.cpp is compiled with +dotprod; the operator checks HWCAP_ASIMDDP
+# before calling it and fails the call (NotSupported) on a CPU without SDOT.
+# -ffp-contract=off is part of its arithmetic contract (no fused
+# multiply-add), so the device output equals the export-time simulation.
+NOZCAM_WINO8=${NOZCAM_WINO8:-0}
+WINO8_DIR=$HERE/wino8
+WINO8_SOURCES=()
+WINO8_FLAGS=()
+case "$NOZCAM_WINO8" in
+  0) ;;
+  1)
+    case "$ARCH" in
+      aarch64) ;;
+      native)
+        [ "$(uname -m)" = aarch64 ] || {
+          echo "NOZCAM_WINO8=1 needs an AArch64 target; this native host is $(uname -m)" >&2
+          exit 1
+        } ;;
+      *) echo "NOZCAM_WINO8=1 is not supported for $ARCH (AArch64 only)" >&2; exit 1 ;;
+    esac
+    WINO8_FLAGS=(-O2 -std=c++17 -fno-exceptions -ffp-contract=off
+                 -DWINO8_USE_PTHREADPOOL=1 -I"$WINO8_DIR"
+                 -Wall -Wno-unused-function)
+    WINO8_SOURCES=("$WINO8_DIR/op_wino8.cpp" "$WINO8_DIR/wino8.cpp")
+    for source in "${WINO8_SOURCES[@]}" "$WINO8_DIR/wino8.h"; do
+      [ -f "$source" ] || { echo "source not found: $source" >&2; exit 1; }
+    done ;;
+  *) echo "NOZCAM_WINO8 must be 0 or 1, got '$NOZCAM_WINO8'" >&2; exit 1 ;;
+esac
+
+# Optional int8 Winograd F(4,3) operator (pinozcam::wino_conv3x3_int8*.out).
+# It registers itself with the ExecuTorch kernel registry from a static
+# initialiser, so a .pte that uses it only loads in a daemon built with it;
+# a daemon built with it still runs every other .pte unchanged. The kernel
+# is NEON code derived from ncnn and was validated bit-exact against XNNPACK
+# on ARM only, so other targets refuse the switch.
+NOZCAM_WINOGRAD=${NOZCAM_WINOGRAD:-0}
+WINO_DIR=$HERE/winograd
+WINO_SOURCES=()
+WINO_FLAGS=()
+case "$NOZCAM_WINOGRAD" in
+  0) ;;
+  1)
+    case "$ARCH" in
+      armhf) WINO_FLAGS=(-mfpu=neon-vfpv4) ;;
+      aarch64) ;;
+      native)
+        [ "$(uname -m)" = aarch64 ] || {
+          echo "NOZCAM_WINOGRAD=1 needs an ARM target; this native host is $(uname -m)" >&2
+          exit 1
+        } ;;
+      *) echo "NOZCAM_WINOGRAD=1 is not supported for $ARCH" >&2; exit 1 ;;
+    esac
+    # The options the operator was validated with: -O2 after the runner's
+    # own flags, no exceptions, and -fwrapv because the int32 wrap in ncnn's
+    # GEMM scalar tail (and its exact recovery) is intended arithmetic.
+    WINO_FLAGS+=(-O2 -std=c++17 -fno-exceptions -fwrapv
+                 -DWINO_USE_PTHREADPOOL=1 -I"$WINO_DIR"
+                 -Wall -Wno-unused-function -Wno-unknown-pragmas)
+    WINO_SOURCES=("$WINO_DIR/wino_int8.cpp" "$WINO_DIR/op_wino_conv3x3_int8.cpp")
+    for source in "${WINO_SOURCES[@]}" "$WINO_DIR/wino_int8.h" \
+        "$WINO_DIR/ncnn_shim.h" \
+        "$WINO_DIR/third_party/ncnn/convolution_3x3_winograd_int8.h"; do
+      [ -f "$source" ] || { echo "source not found: $source" >&2; exit 1; }
+    done ;;
+  *) echo "NOZCAM_WINOGRAD must be 0 or 1, got '$NOZCAM_WINOGRAD'" >&2; exit 1 ;;
+esac
+
+# The camera's JPEG: the preprocessing of ../common/nozcam_vision.cpp, linked
+# with the libjpeg-turbo and pzcrop.o of the kit, so the daemon decodes and
+# scores as Pillow does. -ffp-contract=off: the resize weights are
+# computed in doubles and must round like Pillow's (no fused multiply-add);
+# these are the options the byte comparison with Pillow was made with.
+: "${NOZCAM_JPEG_KIT:?set it to the link kit of src/pzcrop/build.sh}"
+# The link below runs from inside the build directory.
+NOZCAM_JPEG_KIT=$(cd "$NOZCAM_JPEG_KIT" && pwd)
+JPEG_SOURCES=("$INC_DIR/nozcam_vision.cpp"
+              "$INC_DIR/nozcam_vision_protocol.cpp"
+              "$INC_DIR/nozcam_sampler.cpp")
+JPEG_LIBS=("$NOZCAM_JPEG_KIT/lib/pzcrop.o"
+           "$NOZCAM_JPEG_KIT/lib/libjpeg.a")
+for source in "${JPEG_SOURCES[@]}" "${JPEG_LIBS[@]}" \
+    "$INC_DIR/nozcam_vision.h" "$INC_DIR/nozcam_vision_protocol.h" \
+    "$INC_DIR/nozcam_sampler.h" \
+    "$NOZCAM_JPEG_KIT/include/jpeglib.h" "$NOZCAM_JPEG_KIT/include/pzcrop.h"
+do
+  [ -f "$source" ] || { echo "source not found: $source" >&2; exit 1; }
+done
+KIT_INCLUDE=(-isystem "$NOZCAM_JPEG_KIT/include")
+JPEG_FLAGS=(-O2 -fexceptions -ffp-contract=off "${KIT_INCLUDE[@]}")
 
 FLAGS=$(find "$BD" -path "*executor_runner.dir/flags.make" | head -1)
 LINK=$(find "$BD" -name link.txt -path "*executor_runner*" | head -1)
@@ -181,21 +294,78 @@ fi
 # false format-truncation warning for the four-value snprintf.
 WARN_FLAGS="-Wall -Wextra -Werror -Wno-format-truncation"
 
-OUT=$BD/nozcam_daemon
-OBJ=$BD/nozcam_daemon_objs; mkdir -p "$OBJ"
-echo "=== compile (${ARCH}) ==="
-for src in "$SRC_DAEMON" "$SRC_POST"; do
+OUT=${NOZCAM_DAEMON_OUT:-$BD/nozcam_daemon}
+OBJ=${NOZCAM_OBJ_DIR:-$BD/nozcam_daemon_objs}
+# The link below runs from inside the build directory.
+case "$OUT" in /*) ;; *) OUT=$PWD/$OUT ;; esac
+case "$OBJ" in /*) ;; *) OBJ=$PWD/$OBJ ;; esac
+mkdir -p "$OBJ" "$(dirname "$OUT")"
+# Only the objects compiled by this run are linked, by name. Linking
+# "$OBJ"/*.o once meant that an object left behind by an earlier build --
+# for example a Winograd object in a plain build -- was linked silently.
+# Every name this script can produce is removed first, nothing else.
+rm -f "$OBJ/nozcam_daemon.o" "$OBJ/nozcam_postprocess.o" \
+      "$OBJ/nozcam_affinity.o" "$OBJ/wino_int8.o" "$OBJ/op_wino_conv3x3_int8.o" \
+      "$OBJ/nozcam_vision.o" "$OBJ/nozcam_vision_protocol.o" \
+      "$OBJ/nozcam_sampler.o"
+OBJS=()
+echo "=== compile (${ARCH}, winograd=${NOZCAM_WINOGRAD}, jpeg kit=${NOZCAM_JPEG_KIT}) ==="
+# compile_own <source> [extra flags]: PiNozCam source, warnings are errors.
+compile_own() {
+  local src=$1 o
+  shift
   o="$OBJ/$(basename "${src%.cpp}").o"
   echo "  $(basename "$src")"
   if [ "$BUILD_GENERATOR" = ninja ]; then
     # shellcheck disable=SC2086
-    "$CXX" "${COMPILE_ARGS[@]}" $WARN_FLAGS -I"$INC_DIR" -std=c++17 \
+    "$CXX" "${COMPILE_ARGS[@]}" $WARN_FLAGS -I"$INC_DIR" -std=c++17 "$@" \
       -c "$src" -o "$o"
   else
     # shellcheck disable=SC2086
-    $CXX $DEFS $INCS $CFLAGS $WARN_FLAGS -I"$INC_DIR" -std=c++17 \
+    $CXX $DEFS $INCS $CFLAGS $WARN_FLAGS -I"$INC_DIR" -std=c++17 "$@" \
       -c "$src" -o "$o"
   fi
+  OBJS+=("$o")
+}
+# The daemon source includes pzcrop.h through nozcam_vision.h, hence the
+# kit's headers; it keeps the runner's own optimisation flags.
+compile_own "$SRC_DAEMON" "${KIT_INCLUDE[@]}"
+compile_own "$SRC_POST"
+compile_own "$SRC_AFF"
+for src in "${JPEG_SOURCES[@]}"; do
+  compile_own "$src" "${JPEG_FLAGS[@]}"
+done
+# Third-party-derived kernel code: compiled with the runner's flags plus the
+# validated operator flags, but without -Werror.
+for src in "${WINO_SOURCES[@]}"; do
+  o="$OBJ/$(basename "${src%.cpp}").o"
+  echo "  winograd/$(basename "$src")"
+  if [ "$BUILD_GENERATOR" = ninja ]; then
+    "$CXX" "${COMPILE_ARGS[@]}" "${WINO_FLAGS[@]}" -c "$src" -o "$o"
+  else
+    # shellcheck disable=SC2086
+    $CXX $DEFS $INCS $CFLAGS "${WINO_FLAGS[@]}" -c "$src" -o "$o"
+  fi
+  OBJS+=("$o")
+done
+# The wino8 operator: the runner's flags plus the operator's validated
+# flags; +dotprod for the kernel file only. Its stale objects go first, for
+# the same reason as those above.
+rm -f "$OBJ/wino8.o" "$OBJ/op_wino8.o"
+for src in "${WINO8_SOURCES[@]}"; do
+  o="$OBJ/$(basename "${src%.cpp}").o"
+  extra=()
+  if [ "$(basename "$src")" = wino8.cpp ]; then
+    extra=(-march=armv8.2-a+dotprod)
+  fi
+  echo "  wino8/$(basename "$src") ${extra[*]}"
+  if [ "$BUILD_GENERATOR" = ninja ]; then
+    "$CXX" "${COMPILE_ARGS[@]}" "${WINO8_FLAGS[@]}" "${extra[@]}" -c "$src" -o "$o"
+  else
+    # shellcheck disable=SC2086
+    $CXX $DEFS $INCS $CFLAGS "${WINO8_FLAGS[@]}" "${extra[@]}" -c "$src" -o "$o"
+  fi
+  OBJS+=("$o")
 done
 
 echo "=== link (reusing executor_runner's library list) ==="
@@ -243,31 +413,25 @@ fi
 # libexecutorch.a".
 cd "$BD"
 #  executor_runner's link.txt has no extension_data_loader -- it uses a
-# different loader. We use FileDataLoader, so it must be added explicitly or
-# the link fails with "undefined reference to vtable for
-# executorch::extension::FileDataLoader".
+# different loader. The daemon uses FileDataLoader and MmapDataLoader
+# (NOZCAM_MODEL_LOAD), so the archive must be added explicitly or the link
+# fails with "undefined reference to vtable for ...DataLoader". The bootstrap
+# scripts build the extension_data_loader target for this. executor_runner's
+# own copy of file_data_loader.cpp.o is not enough: it has no MmapDataLoader.
 DL=$(find "$BD" -name libextension_data_loader.a | head -1)
-DL_ARGS=()
-if [ -n "$DL" ]; then
-  DL_ARGS=("-Wl,--whole-archive" "$DL" "-Wl,--no-whole-archive")
-else
-  # ExecuTorch's Vulkan executor_runner compiles FileDataLoader directly
-  # into its executable instead of producing libextension_data_loader.a.
-  # Reuse that exact object from the same build tree; link.txt's generic
-  # object filter above deliberately removed it together with runner main.
-  DL_OBJ=$(find "$BD" -path "*executor_runner.dir/extension/data_loader/file_data_loader.cpp.o" | head -1)
-  [ -n "$DL_OBJ" ] || {
-    echo "FileDataLoader library/object not found under $BD"
-    exit 1
-  }
-  DL_ARGS=("$DL_OBJ")
-fi
+[ -n "$DL" ] || {
+  echo "libextension_data_loader.a not found under $BD;" \
+       "build the extension_data_loader target (the bootstrap scripts do)"
+  exit 1
+}
+DL_ARGS=("-Wl,--whole-archive" "$DL" "-Wl,--no-whole-archive")
 if [ "$BUILD_GENERATOR" = ninja ]; then
-  "$CXX" "${LINK_FLAGS[@]}" -o "$OUT" "$OBJ"/*.o \
-    "${DL_ARGS[@]}" "${LIB_ARGS[@]}"
+  "$CXX" "${LINK_FLAGS[@]}" -o "$OUT" "${OBJS[@]}" \
+    "${JPEG_LIBS[@]}" "${DL_ARGS[@]}" "${LIB_ARGS[@]}"
 else
   # shellcheck disable=SC2086
-  $CXX $LDFLAGS -o "$OUT" "$OBJ"/*.o "${DL_ARGS[@]}" $LIBS
+  $CXX $LDFLAGS -o "$OUT" "${OBJS[@]}" \
+    "${JPEG_LIBS[@]}" "${DL_ARGS[@]}" $LIBS
 fi
 echo "=== result ==="
 ls -la "$OUT"
@@ -301,3 +465,29 @@ case "$STACK_FLAGS" in
   RW)  echo "  ok: stack is RW, not executable" ;;
   *)   echo "  FAIL: unexpected GNU_STACK flags '$STACK_FLAGS'"; exit 1 ;;
 esac
+
+# The wino8 operator: the same two-way check as for the Winograd operator
+# below.
+if grep -aq 'wino8_conv3x3_nhwc.out' "$OUT"; then
+  HAS_WINO8=1
+else
+  HAS_WINO8=0
+fi
+if [ "$HAS_WINO8" != "$NOZCAM_WINO8" ]; then
+  echo "  FAIL: wino8 operator present=$HAS_WINO8, requested=$NOZCAM_WINO8"
+  exit 1
+fi
+echo "  ok: wino8 operator present=$HAS_WINO8"
+# The operator registers from a static initialiser; a link that dropped it
+# would load plain models and fail only on the Winograd model, on a user's
+# board. The registered name is a string in the binary, so check it both ways.
+if grep -aq 'wino_conv3x3_int8_nhwc.out' "$OUT"; then
+  HAS_WINOGRAD=1
+else
+  HAS_WINOGRAD=0
+fi
+if [ "$HAS_WINOGRAD" != "$NOZCAM_WINOGRAD" ]; then
+  echo "  FAIL: Winograd operator present=$HAS_WINOGRAD, requested=$NOZCAM_WINOGRAD"
+  exit 1
+fi
+echo "  ok: Winograd operator present=$HAS_WINOGRAD"

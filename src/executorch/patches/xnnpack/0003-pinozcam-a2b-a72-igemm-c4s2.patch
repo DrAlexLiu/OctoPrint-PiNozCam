@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DrAlexLiu <liu1111w@uwindsor.ca>
+Date: Thu, 24 Dec 2026 22:31:59 -0500
+Subject: [PATCH 3/5] PiNozCam A2b: c4s2 GEMM and IGEMM kernels on Cortex-A72
+ armv7
+
+On Cortex-A72 in 32-bit mode, make the base qs8-qc8w GEMM config use the 1x8c4s2 / 2x8c4s2 NEONv8 MLAL kernels (kr=4, sr=2) for GEMM and IGEMM instead of c2s4. A2 measured c4s2 6-15% faster on the 1x1 layers; this extends the switch to the convolutions (IGEMM). The two IGEMM kernels move into the production source list. Same fp32 requantization; packing takes kr/sr from the config, so the outputs are unchanged. Other CPUs are not affected.
+---
+ cmake/gen/neonv8_microkernels.cmake |  4 ++--
+ src/configs/gemm-config.c           | 17 +++++++++++------
+ 2 files changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/cmake/gen/neonv8_microkernels.cmake b/cmake/gen/neonv8_microkernels.cmake
+index d9f3d409..8c54121a 100644
+--- a/cmake/gen/neonv8_microkernels.cmake
++++ b/cmake/gen/neonv8_microkernels.cmake
+@@ -10,6 +10,8 @@
+ 
+ 
+ SET(PROD_NEONV8_MICROKERNEL_SRCS
++  src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-2x8c4s2-minmax-fp32-neonv8-mlal.c
++  src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-1x8c4s2-minmax-fp32-neonv8-mlal.c
+   # PiNozCam A2 patch: FC-only qs8-qc8w GEMM kernels for Cortex-A72 (moved from the non-prod list).
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-1x8c4s2-minmax-fp32-neonv8-mlal.c
+   src/qs8-qc8w-gemm/gen/qs8-qc8w-gemm-2x8c4s2-minmax-fp32-neonv8-mlal.c
+@@ -108,7 +110,6 @@ SET(NON_PROD_NEONV8_MICROKERNEL_SRCS
+   src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-1x8c4-minmax-fp32-neonv8-mlal-dup.c
+   src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-1x8c4-minmax-fp32-neonv8-mlal-ld1r.c
+   src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-1x8c4-minmax-fp32-neonv8-mlal-ld2r.c
+-  src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-1x8c4s2-minmax-fp32-neonv8-mlal.c
+   src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-1x8c8-minmax-fp32-neonv8-mlal.c
+   src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-1x16-minmax-fp32-neonv8-mlal-lane-prfm.c
+   src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-2x8-minmax-fp32-neonv8-mlal-lane-prfm.c
+@@ -120,7 +121,6 @@ SET(NON_PROD_NEONV8_MICROKERNEL_SRCS
+   src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-2x8c4-minmax-fp32-neonv8-mlal-dup.c
+   src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-2x8c4-minmax-fp32-neonv8-mlal-ld1r.c
+   src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-2x8c4-minmax-fp32-neonv8-mlal-ld2r.c
+-  src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-2x8c4s2-minmax-fp32-neonv8-mlal.c
+   src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-2x8c8-minmax-fp32-neonv8-mlal.c
+   src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-2x16-minmax-fp32-neonv8-mlal-lane-prfm.c
+   src/qs8-qc8w-igemm/gen/qs8-qc8w-igemm-2x16-minmax-fp32-neonv8-mlal-lane.c
+diff --git a/src/configs/gemm-config.c b/src/configs/gemm-config.c
+index f4658170..fb1870d7 100644
+--- a/src/configs/gemm-config.c
++++ b/src/configs/gemm-config.c
+@@ -5249,18 +5249,23 @@ static void init_qs8_qc8w_gemm_config(void) {
+               qs8_qc8w_gemm_config.nr = 8;
+               break;
+             case xnn_uarch_cortex_a72:
+-              qs8_qc8w_gemm_config.minmax.gemm[XNN_MR_TO_INDEX(1)] = XNN_INIT_HMP_GEMM_UKERNEL(xnn_qs8_qc8w_gemm_minmax_fp32_ukernel_1x8c2s4__neonv8_mlal);
+-              qs8_qc8w_gemm_config.minmax.gemm[XNN_MR_TO_INDEX(2)] = XNN_INIT_HMP_GEMM_UKERNEL(xnn_qs8_qc8w_gemm_minmax_fp32_ukernel_2x8c2s4__neonv8_mlal);
+-              qs8_qc8w_gemm_config.minmax.igemm[XNN_MR_TO_INDEX(1)] = XNN_INIT_HMP_IGEMM_UKERNEL(xnn_qs8_qc8w_igemm_minmax_fp32_ukernel_1x8c2s4__neonv8_mlal);
+-              qs8_qc8w_gemm_config.minmax.igemm[XNN_MR_TO_INDEX(2)] = XNN_INIT_HMP_IGEMM_UKERNEL(xnn_qs8_qc8w_igemm_minmax_fp32_ukernel_2x8c2s4__neonv8_mlal);
++              // PiNozCam A2b patch: on Cortex-A72 armv7 use the c4s2 (kr=4, sr=2)
++              // NEONv8 MLAL kernels for GEMM and IGEMM. They were 6-15% faster
++              // than c2s4 on the 1x1 shapes of the PiNozCam model (A2 patch);
++              // this extends the switch to convolution (IGEMM). Same fp32
++              // requantization, packing takes kr/sr from this config.
++              qs8_qc8w_gemm_config.minmax.gemm[XNN_MR_TO_INDEX(1)] = XNN_INIT_HMP_GEMM_UKERNEL(xnn_qs8_qc8w_gemm_minmax_fp32_ukernel_1x8c4s2__neonv8_mlal);
++              qs8_qc8w_gemm_config.minmax.gemm[XNN_MR_TO_INDEX(2)] = XNN_INIT_HMP_GEMM_UKERNEL(xnn_qs8_qc8w_gemm_minmax_fp32_ukernel_2x8c4s2__neonv8_mlal);
++              qs8_qc8w_gemm_config.minmax.igemm[XNN_MR_TO_INDEX(1)] = XNN_INIT_HMP_IGEMM_UKERNEL(xnn_qs8_qc8w_igemm_minmax_fp32_ukernel_1x8c4s2__neonv8_mlal);
++              qs8_qc8w_gemm_config.minmax.igemm[XNN_MR_TO_INDEX(2)] = XNN_INIT_HMP_IGEMM_UKERNEL(xnn_qs8_qc8w_igemm_minmax_fp32_ukernel_2x8c4s2__neonv8_mlal);
+               qs8_qc8w_gemm_config.init.qs8_qc8w = xnn_init_qs8_qc8w_conv_minmax_fp32_neonv8_params;
+               qs8_qc8w_gemm_config.pack_igemm_goki = (xnn_pack_conv_goki_w_fn) xnn_pack_qs8_conv_goki_w;
+               qs8_qc8w_gemm_config.pack_igemm_kgo = (xnn_pack_conv_kgo_w_fn) xnn_pack_qs8_conv_kgo_w;
+               qs8_qc8w_gemm_config.pack_deconv_goki = (xnn_pack_deconv_goki_w_fn) xnn_pack_qs8_deconv_goki_w;
+               qs8_qc8w_gemm_config.mr = 2;
+               qs8_qc8w_gemm_config.nr = 8;
+-              qs8_qc8w_gemm_config.log2_kr = 1;
+-              qs8_qc8w_gemm_config.log2_sr = 2;
++              qs8_qc8w_gemm_config.log2_kr = 2;
++              qs8_qc8w_gemm_config.log2_sr = 1;
+               break;
+             case xnn_uarch_exynos_m1:
+             case xnn_uarch_exynos_m2:

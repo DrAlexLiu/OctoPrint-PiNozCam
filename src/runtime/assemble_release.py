@@ -5,9 +5,9 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import zipfile
-
 
 TARGETS = {
     "armhf": ("pinozcam_runtime", "pinozcam-runtime",
@@ -18,6 +18,23 @@ TARGETS = {
                "pinozcam_runner", "manylinux2014_x86_64"),
     "macos_arm64": ("pinozcam_runtime", "pinozcam-runtime",
                     "pinozcam_runner", "macosx_14_0_arm64"),
+    # One CPU runtime per ARM board class (pinozcam/cpu_class.py); the
+    # standard class is "armhf" / "aarch64" above.
+    "armhf_a72": ("pinozcam_runtime_a72", "pinozcam-runtime-a72",
+                  "pinozcam_runner_a72", "manylinux2014_armv7l"),
+    "armhf_a53": ("pinozcam_runtime_a53", "pinozcam-runtime-a53",
+                  "pinozcam_runner_a53", "manylinux2014_armv7l"),
+    "armhf_lowmem": ("pinozcam_runtime_lowmem", "pinozcam-runtime-lowmem",
+                     "pinozcam_runner_lowmem", "manylinux2014_armv7l"),
+    "aarch64_a72": ("pinozcam_runtime_a72", "pinozcam-runtime-a72",
+                    "pinozcam_runner_a72", "manylinux2014_aarch64"),
+    "aarch64_a53": ("pinozcam_runtime_a53", "pinozcam-runtime-a53",
+                    "pinozcam_runner_a53", "manylinux2014_aarch64"),
+    "aarch64_lowmem": ("pinozcam_runtime_lowmem", "pinozcam-runtime-lowmem",
+                       "pinozcam_runner_lowmem", "manylinux2014_aarch64"),
+    # The sdot class (cpu_class.SDOT_PARTS), aarch64 only.
+    "aarch64_sdot": ("pinozcam_runtime_sdot", "pinozcam-runtime-sdot",
+                     "pinozcam_runner_sdot", "manylinux2014_aarch64"),
     "vulkan": ("pinozcam_runtime_gpu", "pinozcam-runtime-gpu",
                "pinozcam_runner_gpu", "manylinux_2_35_aarch64"),
     "vulkan_x86_64": (
@@ -39,6 +56,15 @@ TARGETS = {
     "bpu_x5": ("pinozcam_runtime_rdkx5", "pinozcam-runtime-rdkx5",
                "pinozcam_runtime_rdkx5", "linux_aarch64"),
 }
+
+
+def _plugin_runtime_version():
+    """Return the runtime version that this tree's setup.py asks for."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        os.pardir, os.pardir, "setup.py")
+    with open(path, encoding="utf-8") as handle:
+        return re.search(r'^runtime_version = "([^"]+)"$', handle.read(),
+                         re.MULTILINE).group(1)
 
 
 def _sha256(path):
@@ -124,6 +150,10 @@ def main():
     parser.add_argument("--revision", required=True)
     args = parser.parse_args()
 
+    wanted = _plugin_runtime_version()
+    if args.version != wanted:
+        raise RuntimeError(f"the Wheels are version {args.version}, setup.py "
+                           f"asks for {wanted}")
     expected = _expected(args.version)
     discovered = _discover(os.path.abspath(args.artifact_root))
     missing = sorted(set(expected.values()) - set(discovered))

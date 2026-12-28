@@ -7,16 +7,16 @@
 
     <ul class="nav nav-pills">
         <li class="active">
-            <a href="#pinozcam_pane_detection" data-toggle="tab">{{ _('Detection') }}</a>
-        </li>
-        <li>
-            <a href="#pinozcam_pane_performance" data-toggle="tab">{{ _('Performance') }}</a>
+            <a href="#pinozcam_pane_detection" data-toggle="tab">{{ _('AI Detection') }}</a>
         </li>
         <li>
             <a href="#pinozcam_pane_notify" data-toggle="tab">{{ _('Monitoring & Alerts') }}</a>
         </li>
         <li>
-            <a href="#pinozcam_pane_camera" data-toggle="tab">{{ _('Camera') }}</a>
+            <a href="#pinozcam_pane_remote" data-toggle="tab">{{ _('Remote Control') }}</a>
+        </li>
+        <li>
+            <a href="#pinozcam_pane_debug" data-toggle="tab">{{ _('Debug') }}</a>
         </li>
     </ul>
 
@@ -24,10 +24,9 @@
     <div class="tab-content">
     <div class="tab-pane active" id="pinozcam_pane_detection">
     {% call f.checkbox(_('Enable AI Failure Analysis'), 'newEnableAI', 'help-enable-ai') %}
-      Turning this off only pauses the AI's failure analysis. The camera
-      feed and remote monitoring keep working either way -- you can still
-      watch the print from your phone -- this switch just stops the AI
-      from judging what it sees.
+      During a print the AI checks the camera pictures and looks for failures.
+      If you clear this box, there are no checks and no failure alerts. The
+      camera, Telegram, Discord and Remote Control still work.
     {% endcall %}
 
     <fieldset data-bind="enable: newEnableAI,
@@ -40,48 +39,115 @@
     {% endcall %}
 
     {% call f.number(_('Failure Area Threshold'), 'newImgSensitivity', 'help-failure-area-threshold', min=0.0001, max=1, step=0.001) %}
-      Image sensitivity = (All bounding box areas &#x27;higher than Detection Score Threshold&#x27;)/(Whole image area). Set the sensitivity according to how far the camera is from the nozzle and how big you expect print failures to be. A lower sensitivity will detect smaller bounding boxes as failures, while a higher sensitivity will only detect bigger, more obvious bounding boxes. Adjust this setting based on your specific printer setup, camera position, and how many false alerts or missed failures you&#x27;re okay with to get the best failure detection.
+      How much of the picture the boxes must cover before the picture counts as
+      alarming. 0.05 means 5%. <strong>Sensitivity</strong> sets it: 0.05 at
+      Strict, 0.04 at Medium. If PiNozCam misses small failures, or if the
+      camera is far away, lower it. If small wrong boxes cause alerts, raise it.
       <br><br>
-      <strong>Overview camera</strong> (looking down at the whole bed): the defaults above already fit this.
-      <strong>Side-mounted camera:</strong> 0.01&ndash;0.03 tends to work better.
-      <strong>Nozzle camera:</strong> 0.02&ndash;0.04 tends to work better.
-      <br><br>
-      Changing this value resets the active failure baseline; the detector
-      starts fresh on the next status update and existing recent frames are not
-      carried over.
+      ⚠️ A change empties the Black Box.
     {% endcall %}
 
-    {% call f.number(_('Detection Score Threshold'), 'newScoresThreshold', 'help-detection-score-threshold', min=0, max=1, step=0.001) %}
-      Set the minimum score needed for detected bounding boxes (scores shown on the top right of each box must be higher) to count towards the failure total and trigger alerts or actions. If the score is higher than this number, it will be counted as a failure. If it&#x27;s lower, it will be ignored. Adjust this setting to control how many real failures are caught and how many false alarms happen.
+    {% call f.number(_('Score Threshold'), 'newScoresThreshold', 'help-detection-score-threshold', min=0, max=1, step=0.001) %}
+      How sure the AI must be, from 0 to 1. A box counts only if its score is
+      higher than this value. <strong>Sensitivity</strong> sets it: 0.90 at
+      Strict, 0.87 at Medium. If you get false alerts, raise it. If failures are
+      missed, lower it.
       <br><br>
-      Changing this value resets the active failure baseline; the detector
-      starts fresh on the next status update and existing recent frames are not
-      carried over.
+      ⚠️ A change empties the Black Box.
     {% endcall %}
 
     {% call f.number(_('Failure Ratio Threshold'), 'newFailureRatio', 'help-failure-ratio-act', min=0.01, max=1, step=0.01) %}
-      What fraction of the frames in the Black Box must be judged alarming — their detected failure area above the Failure Area Threshold — before PiNozCam triggers the Action on Failure selected below (Alert only, Pause, or Stop). ⚠️ Each frame is judged on its own; nothing subtracts the scene, so anything permanently in view that the model mistakes for a failure needs an Undetect Zone drawn over it. This replaces the old Max Failure Count, which counted frames and so meant something different on every board: a 120 s Black Box holds about 24 frames on a Pi Zero 2 W / Pi CM0 and 440 on a Pi 5, giving a single false positive roughly 18 times more chances to trigger on the faster machine. A fraction is the same measurement everywhere. Raise it to require a longer-lasting problem before anything happens; lower it to react sooner.
+      How many of the pictures in the Black Box must be alarming before PiNozCam
+      does the <strong>Action on Failure</strong>. 0.08 means 8%.
+      <strong>Sensitivity</strong> sets it: 0.08 at Strict, 0.05 at Medium. With
+      a lower value PiNozCam acts sooner.
+      <br><br>
+      ⚠️ If a fixed thing gets a box in each picture, draw an Undetect Zone
+      over it.
     {% endcall %}
 
     {% call f.number(_('Black Box Length (s)'), 'newCountTime', 'help-black-box-length', min=10, max=3600) %}
-      This is the recent detection-history window used to decide whether the selected action should trigger. It does not record or save video. Like a flight recorder that continually overwrites old data, PiNozCam forgets results older than this many seconds and calculates the Failure Ratio from what remains. The default is 120 seconds for every Sensitivity level; moving the Sensitivity slider does not change it.
+      The <strong>Black Box</strong> holds the results of the last checks. This
+      setting says how many seconds it looks back. It does not record video.
+      Default: 120. <strong>Sensitivity</strong> does not change it.
       <br><br>
-      This setting resets the active failure baseline. If you change it while a
-      print is running, the running failure ratio restarts from an empty
-      window.
+      ⚠️ If you change it during a print, PiNozCam starts again with an empty
+      Black Box.
     {% endcall %}
 
     <div class="pinozcam-action-gap">
-    {% call f.select(_('Action on Failure'), 'newAction', 'help-action-on-failure', options=[('0', _('Alert only')), ('1', _('Pause')), ('2', _('Stop'))]) %}
-      <ul><li><strong>Alert only</strong> &mdash; Send a failure alert without touching the printer</li><li><strong>Pause</strong> &mdash; Pause the print when a failure is detected</li><li><strong>Stop</strong> &mdash; Stop the print when a failure is detected</li></ul>
+    {% call f.select(_('Action on Failure'), 'newAction', 'help-action-on-failure', options=[('0', _('Alert only (Telegram/Discord)')), ('1', _('Pause')), ('2', _('Stop'))]) %}
+      What PiNozCam does when it finds a failure:
+      <ul><li><strong>Alert only</strong> &mdash; it sends an alert and does not touch the printer.</li><li><strong>Pause</strong> &mdash; it sends an alert and pauses the print.</li><li><strong>Stop</strong> &mdash; it sends an alert and cancels the print.</li></ul>
+      Alerts go through Telegram or Discord. If both are off, you see a failure
+      only on the PiNozCam tab.
     {% endcall %}
+    <p class="text-warning pinozcam-remote-note" data-bind="visible: alertOnlyNoChannel" style="display:none;">
+      {{ _('No alert channel is set up. You see a failure only on the PiNozCam tab. To get alerts, set up Telegram or Discord.') }}
+    </p>
     </div>
 
     {% call f.number(_('Detection Start Delay (s)'), 'newAiStartDelay', 'help-detection-start-delay', min=0, max=60000) %}
-      Delay in seconds before PiNozCam starts detecting failures after Octoprint begins a print. It&#x27;s recommended to set this delay to allow for the completion of bed leveling and other initial print processes. Once the set delay has passed, PiNozCam&#x27;s AI will begin monitoring for potential print failures.
+      How many seconds PiNozCam waits after the start of a print before the first
+      check. Default: 0. If bed leveling or heating causes false alerts, set a
+      delay. A pause does not start the delay again.
     {% endcall %}
 
-    {{ f.section(_('Advanced'), note=_('Display and queue tuning for the detector pipeline.')) }}
+    {{ f.section(_('Performance')) }}
+    {% call f.select(_('Compute Backend'), 'newAiBackend',
+                 'help-compute-backend', options=[], options_bind='backendOptions') %}
+      Which chip runs the AI. The menu shows only what this board can use.
+      <ul><li><strong>Auto</strong> &mdash; the NPU, the GPU or the Apple Neural Engine of the board. If there is none, or if it fails, the CPU does the work. The PiNozCam tab shows what failed. This is right for almost everyone.</li><li><strong>CPU</strong> &mdash; the CPU, also on a board with an NPU or GPU.</li><li><strong>Rockchip NPU</strong>, <strong>a733 NPU</strong> (also for the T527), <strong>D-Robotics BPU</strong>, <strong>GPU</strong> or <strong>Apple Neural Engine</strong> &mdash; only this chip. If it fails, the CPU does not take over, and there are no checks.</li></ul>
+      A change starts with the next print or after a pause.
+    {% endcall %}
+
+    {% call f.select(_('CPU Cores Used'), 'newCpuSpeedControl',
+                 'help-cpu-cores-used',
+                 options=[('0.25', _('25%% of performance cores')), ('0.5', _('50%% of performance cores')),
+                          ('0.75', _('75%% of performance cores'))]) %}
+      How many performance cores the AI can use. It never uses efficiency cores.
+      At least one core stays free for the system, except on a single-core
+      board. Default: 75% if all cores are Cortex-A53, otherwise 50%. If
+      OctoPrint is slow, select less.
+      <br><br>
+      With an NPU or GPU, it limits only the CPU work. On a Mac it has no effect.
+    {% endcall %}
+
+    {% call f.number(_('Min. Check Interval (s)'), 'newDetectionInterval', 'help-minimum-check-interval', min=0, max=3600) %}
+      The shortest time between two checks, in seconds. Default: 0, as fast as
+      the board can. If OctoPrint is slow or the print has blobs, set 2 or more.
+      <br><br>
+      ⚠️ At the start of a print PiNozCam needs 20 checks before it can act.
+      With 60 seconds this takes 20 minutes.
+    {% endcall %}
+
+    {% call f.action(_('Speed Test'), 'help-speed-test', 'testInference', 'testInferenceLabel',
+                     _('Test'), state='testInference', result='testInferenceResult') %}
+      PiNozCam runs one check and shows the time and the chip. It uses the
+      <strong>Compute Backend</strong> and the <strong>CPU Cores Used</strong> on
+      this page, also before you save. The time does not include the camera.
+      Without a camera picture it uses a test picture and says so.
+      <br><br>
+      During a print you can test only the values in use.
+    {% endcall %}
+
+
+    </fieldset>
+    {# Not gated: the camera also feeds monitoring and Remote Access, which keep working with AI off. #}
+    {{ f.section(_('Camera'), anchor='pinozcam-section-camera') }}
+
+    {% call f.text(_('Custom camera URL'), 'newCustomSnapshotURL',
+                   'help-custom-snapshot-url', test='testSnapshot') %}
+      The address of another camera. Leave it empty to use the camera of
+      OctoPrint. PiNozCam accepts:
+      <ul><li>an MJPEG stream: <code>http://192.168.0.xxx/webcam/?action=stream</code></li><li>a snapshot URL: <code>http://192.168.0.xxx/webcam/?action=snapshot</code></li><li>a file on the board: <code>file:///home/pi/snapshot.jpg</code></li></ul>
+      RTSP, HLS and WebRTC do not work here. <strong>Test</strong> shows where the
+      picture came from, or why there is none.
+    {% endcall %}
+
+    <fieldset data-bind="enable: newEnableAI,
+                         css: {'pinozcam-gated': !newEnableAI()}">
+    {{ f.section(_('Advanced'), note=_('Most people do not need these settings.')) }}
 
 
     <div class="control-group">
@@ -93,23 +159,29 @@
 
     <div data-bind="visible: showAdvanced" style="display:none;">
 
-    {% call f.number(_('Display Score Threshold'), 'newPrintLayoutThreshold', 'help-display-score-threshold', min=0, max=1, step=0.001) %}
-      Only display the bounding boxes with scores (score shown on the top right of each box) higher the threshold. Setting this number lower will show more boxes, even for things the AI isn&#x27;t very sure are failures. Setting it higher will only show boxes for failures the AI is really sure about. Change this number to control how many boxes you see based on how sensitive you want the display to be.
-    {% endcall %}
-
-    {% call f.number(_('Frame Sampling Interval (ms)'), 'newFrameSampleInterval', 'help-frame-sampling-interval', min=10, max=1000, step=10) %}
-      Only matters for a camera that pushes an MJPEG stream (OctoPrint's classic webcam, and most IP cameras' stream endpoint) -- a plain HTTP snapshot URL or a static test file already produce a fresh candidate about ten times a second on their own and ignore this setting entirely. A background thread (not the AI) is the only thing that ever touches the camera: the AI takes the best-scoring candidate from a short queue, waits when the queue is momentarily empty, and never fetches one itself -- so there is no off value here (to pause detection, use Enable AI). For an MJPEG camera, frames keep arriving in the background regardless of this value; while the queue is still shallow, every arriving frame is decoded and kept immediately, whatever this is set to. Once the queue already holds a few candidates -- well before it is full -- this interval decides how often an arriving frame is worth decoding and scoring for sharpness against what is already held: one that arrives before the interval has elapsed is discarded unopened, and one that arrives after it is decoded and, if the queue is still deep enough to be worth ranking, scored -- so a sharper frame can still replace a blurrier one already sitting there. What this interval controls is how often that comparison happens, not how many candidates the AI gets to choose from: capacity is set by Candidate Frame Capacity, staleness by Maximum Candidate Age, and a sharp frame can still be chosen after a short blur period depending on those two limits. A shorter interval re-ranks more often, at the cost of decoding more of what the camera pushes; a longer one decodes less often but reacts more slowly to a scene turning sharp again after a blurry patch. The value worth having is one comfortably below the time your board takes per check (the tab reports that) -- ranking faster than the AI can look at the result mostly costs CPU without changing what gets chosen.
+    {% call f.number(_('Sampling Interval (ms)'), 'newFrameSampleInterval', 'help-frame-sampling-interval', min=10, max=1000, step=10) %}
+      PiNozCam uses this value only if the tab shows &ldquo;pictures decoded in
+      Python&rdquo;. It is the time between two pictures that PiNozCam decodes
+      from an MJPEG stream, in milliseconds. Default: 200. A lower value finds a
+      sharp picture sooner, but it needs more CPU. Keep it below the time for one
+      check.
       <br><br>
-      This setting resets the active failure baseline. If you change it while a print
-      is running, PiNozCam restarts the running ratio from fresh data.
+      ⚠️ A change empties the Black Box.
     {% endcall %}
 
-    {% call f.number(_('Maximum Candidate Age (s)'), 'newFrameBufferMaxAge', 'help-frame-buffer-max-age', min=4, max=16) %}
-      The maximum lifetime of one candidate frame before it is discarded as stale. This is a staleness bound, not a guarantee that the buffer covers this many seconds. A longer age can preserve a sharp image through a blur episode, but it can also let the AI analyse an older scene; 16 seconds means a selected frame may be almost 16 seconds old. Takes effect the next time detection starts.
+    {% call f.number(_('Max. Picture Age (s)'), 'newFrameBufferMaxAge', 'help-frame-buffer-max-age', min=4, max=16) %}
+      How old a picture can be when the AI checks it, in seconds. Default: 4. If
+      many pictures are not sharp, a higher value keeps a sharp one longer. But
+      the AI can then check an older picture. A change starts with the next print
+      or after a pause.
     {% endcall %}
 
-    {% call f.number(_('Candidate Frame Capacity (frames)'), 'newFrameBufferCapacity', 'help-frame-buffer-capacity', min=4, max=16) %}
-      How many decoded, full-resolution candidate images the buffer may keep. A larger value gives the AI more frames to choose from but consumes camera-resolution-dependent memory: at capacity 16, RGB pixels alone are about 44 MB at 720p and 100 MB at 1080p, which may exhaust a low-memory board. Takes effect the next time detection starts.
+    {% call f.number(_('Picture Buffer Size'), 'newFrameBufferCapacity', 'help-frame-buffer-capacity', min=2, max=16) %}
+      From how many pictures PiNozCam selects the sharpest. Default: 5. One
+      picture needs 0.1 to 0.3 MB of memory. If the tab shows &ldquo;pictures
+      decoded in Python&rdquo;, it needs 3.7 MB at 720p and 8.3 MB at 1080p.
+      Boards with less than 768 MB then keep at most 2. A change starts with the
+      next print or after a pause.
     {% endcall %}
 
     </div>
@@ -117,96 +189,29 @@
     </div>
 
 
-
-    <div class="tab-pane" id="pinozcam_pane_performance">
-
-    <fieldset data-bind="enable: newEnableAI,
-                         css: {'pinozcam-gated': !newEnableAI()}">
-    <p>{{ _('How much of the machine the detector may use. Both settings exist to keep it out of the way of the thread streaming gcode to the printer. The CPU core limit does not restrict NPU or GPU model execution; it applies only to the small amount of CPU-side work performed by their runners.') }}</p>
-
-    {% call f.select(_('Compute Backend'), 'newAiBackend',
-                 'help-compute-backend',
-                 options=[('auto', _('Auto-detect')), ('cpu', _('CPU')),
-                          ('rknn', _('Rockchip NPU')), ('awnn', _('a733 NPU')),
-                          ('vulkan', _('GPU')),
-                          ('coreml', _('Apple Neural Engine'))]) %}
-      <ul><li><strong>Auto-detect</strong> &mdash; use an NPU if this board has one (a Rockchip RK3566, RK3576 or RK3588, or an a733/Allwinner board), then a Vulkan GPU on Jetson Orin or an x86-64 AMD, NVIDIA or Intel machine, otherwise the CPU. If the selected GPU cannot start or complete warm-up, PiNozCam uses the CPU fallback bundled in the same runtime package for that detector session. Right for almost everyone; the other choices force one specific backend for testing or to rule one out.</li><li><strong>CPU</strong> &mdash; run with ExecuTorch/XNNPACK even when an accelerator is present. Available on Linux armhf, aarch64 and x86_64.</li><li><strong>Rockchip NPU</strong> &mdash; require the Rockchip NPU. Refuses to start if this board is not an RK3566, RK3576 or RK3588 with the RKNN runtime installed, rather than silently falling back to the CPU.</li><li><strong>a733 NPU</strong> &mdash; require the a733&#x27;s NPU. Refuses to start if it is not detected.</li><li><strong>GPU</strong> &mdash; require the ExecuTorch Vulkan backend. Release Wheels are hardware-qualified on Jetson Orin and x86-64 NVIDIA/AMD GPUs; Intel and another 64-bit ARM or x86-64 Vulkan device may be used when model load and warm-up succeed.</li><li><strong>Apple Neural Engine</strong> &mdash; require CoreML on an Apple silicon Mac. Refuses to start elsewhere. Under Auto-detect this is already what a Mac uses, falling back to the CPU model in the same package if CoreML cannot load it. Note that Apple&#x27;s GPU is not a useful target here: measured on the same machine and graph, the Neural Engine runs this model 6x faster than the CPU while the GPU is marginally slower than the CPU.</li></ul>
-      <br><br>
-      &#x27;&#x27;&#x27;Takes effect the next time detection starts&#x27;&#x27;&#x27;
-      &mdash; the same as Detection Start Delay, above &mdash; not on an
-      already-running print. Save this, then start or restart the print.
-    {% endcall %}
-
-    {% call f.select(_('CPU Cores Used'), 'newCpuSpeedControl',
-                 'help-cpu-cores-used',
-                 options=[('0.25', _('25%% of performance cores')), ('0.5', _('50%% of performance cores')),
-                          ('0.75', _('75%% of performance cores')), ('1', _('100%% of performance cores'))],
-                 test='testInference', test_label=_('Speed Test')) %}
-      <p>This controls CPU affinity &mdash; where the AI process may run &mdash; not how many worker threads a runtime creates.</p>
-      <ul><li><strong>Heterogeneous CPUs</strong> &mdash; PiNozCam detects the faster performance-core pool from Linux CPU topology and applies the selected percentage only to that pool. Efficiency cores are left to OctoPrint and the system; even 100% means all performance cores, not every big and LITTLE core.</li><li><strong>Homogeneous CPUs</strong> &mdash; every CPU allowed by Linux belongs to the pool, so Raspberry Pi, CM4, RK3566 and qualified Orin systems keep the existing percentage behaviour.</li><li><strong>NPU and GPU backends</strong> &mdash; the core setting does not limit accelerator execution. It only places the runner&#x27;s CPU-side input submission, driver, output collection and post-processing work on the selected performance cores.</li><li><strong>Lower settings</strong> &mdash; trade throughput for more CPU headroom. With the real detector running continuously, a latency-sensitive 10 ms thread measured 0.20 ms p99 wake delay at 25% versus 2.87 ms at 100% on a CM4; on a Pi Zero 2 W / Pi CM0 tier the result was 0.50 ms versus 5.40 ms. The full table and interpretation are in the performance guide.</li></ul>
-      <br><br>
-      <strong>Speed Test</strong> runs one check on this board and reports the
-      time the &#x27;&#x27;&#x27;model&#x27;&#x27;&#x27; took &mdash; not the
-      camera fetch, which is the camera&#x27;s and the network&#x27;s speed
-      rather than this board&#x27;s and varies from 18 ms on a local file to
-      hundreds over wifi. Nothing predicts the model time from the hardware
-      name: the same binary is 271 ms on a 64-bit Pi 5 and 7.7 s on a Pi 3B+.
-      If no camera frame is available, Speed Test uses the built-in no-camera
-      image and says so in the result.
-      <br><br>
-      &#x27;&#x27;&#x27;Speed Test uses the CPU Cores Used value currently shown, even
-      before you save.&#x27;&#x27;&#x27; The test does not change the saved setting.
-    {% endcall %}
-
-    {% call f.number(_('Minimum Check Interval (s)'), 'newDetectionInterval', 'help-minimum-check-interval', min=0, max=3600) %}
-      Minimum seconds between two AI checks. &#x27;&#x27;&#x27;0 means as fast as the hardware allows&#x27;&#x27;&#x27;, which is the default: the Failure Ratio Threshold is measured as a fraction, so more frames simply means a better estimate rather than a different threshold. Raise it only if you need to cap CPU use &mdash; sustained 100% CPU during a print has been reported to show up as blobs on the printed surface. The detector is already run at low scheduling priority so it yields to the thread streaming gcode to the printer.
-    {% endcall %}
-
-
-    </fieldset>
-    </div>
 
     <div class="tab-pane" id="pinozcam_pane_notify">
 
-    <fieldset data-bind="enable: newEnableAI,
-                         css: {'pinozcam-gated': !newEnableAI()}">
-    <p><strong>{{ _('Monitor on demand:') }}</strong>
-       {{ _('press Check in Telegram or Discord, send /hi in Telegram, or send !check in Discord to request the current camera view and printer status.') }}
-       <br>
-       <strong>{{ _('Failure alerts:') }}</strong>
-       {{ _('when detection triggers, PiNozCam sends the analysed frame and the selected printer action. Leave a channel disabled if you do not want either feature to use that service; anything sent goes through a third party.') }}</p>
-
-
-    {% call f.number(_('Maximum Alerts per Print'), 'newMaxNotification', 'help-notification-limit', min=0, max=60000) %}
-      How many alerts PiNozCam may send in one print. It stops after that
-      until the print finishes or is stopped. 0 means no limit.
-      <br><br>
-      Only a message that actually reached you spends one: an alert with no
-      channel configured, or one every channel refused, does not count.
+    {% call f.number(_('Max. Alerts per Print'), 'newMaxNotification', 'help-notification-limit', min=0, max=60000) %}
+      How many failure alerts PiNozCam sends in one print. Default: 0, no limit.
+      Only an alert that reached you counts. After the last alert,
+      <strong>Pause</strong> and <strong>Stop</strong> still work.
     {% endcall %}
 
-    {% call f.number(_('Minimum Alert Interval (s)'), 'newNotifyInterval', 'help-notify-interval', min=0, max=3600) %}
-      The shortest gap between two alerts. 0 sends every one.
+    {% call f.number(_('Min. Alert Interval (s)'), 'newNotifyInterval', 'help-notify-interval', min=0, max=3600) %}
+      The shortest time between two alerts, in seconds. Default: 60. With 0
+      PiNozCam sends every alert. If an alert comes too early, PiNozCam skips it
+      and does not send it later.
+      <strong>Pause</strong> and <strong>Stop</strong> still work at once.
       <br><br>
-      A failure that simply continues is reported &#x27;&#x27;&#x27;once&#x27;&#x27;&#x27;
-      whatever this is set to &mdash; that has always been the rule, and it
-      is why 20 minutes of the same problem is one message. This setting is
-      about a &#x27;&#x27;&#x27;second&#x27;&#x27;&#x27; problem starting
-      shortly after the first: within the gap, PiNozCam stays quiet about
-      it.
-      <br><br>
-      An alert skipped this way is &#x27;&#x27;&#x27;not sent
-      later&#x27;&#x27;&#x27; &mdash; there is no catch-up message. That is
-      safe because it only affects messages: pausing or stopping the print
-      is decided by the Failure Ratio and still happens immediately, so
-      what you lose is being told a second time, not the response.
+      One failure gives one alert, also when it goes on for a long time.
     {% endcall %}
 
-    {{ f.section(_('Telegram')) }}
+    {{ f.section(_('Telegram'), anchor='pinozcam-section-telegram') }}
     <p><strong>{{ _('Monitoring:') }}</strong>
-       {{ _('send /hi or press Check for the current camera view.') }}<br>
+       {{ _('Send /hi or press Check to get a camera picture.') }}<br>
        <strong>{{ _('Alerts:') }}</strong>
-       {{ _('a detected failure sends the analysed frame with its boxes.') }}</p>
+       {{ _('When a print fails, PiNozCam sends the picture with its boxes.') }}</p>
 
 
     {{ f.checkbox(_('Enable Telegram'), 'newEnableTelegram') }}
@@ -214,12 +219,18 @@
     <fieldset data-bind="enable: newEnableTelegram,
                          css: {'pinozcam-gated': !newEnableTelegram()}">
 
-    {% call f.text(_('Telegram Bot Token'), 'newTelegramBotToken', 'help-telegram-bot-token', link='https://gist.github.com/nafiesl/4ad622f344cd1dc3bb1ecbe468ff9f8a') %}
-      Token for authenticating with your Telegram bot. ⚠️ <strong>One bot token per printer</strong> — a shared CHAT is fine, a shared token is not. Telegram hands the update stream to one client per token, so two printers on the same token compete and each button press reaches only one of them, unpredictably. Unlike Discord this cannot be fixed by labelling the buttons: an update taken by the wrong printer is consumed, not misrouted, so the right one never sees it. PiNozCam now recognises the 409 Telegram returns and says so on the chip instead of reporting a network error — but the fix is a second bot, which takes two minutes in @BotFather and can post into the same chat.
+    {% call f.text(_('Telegram Bot Token'), 'newTelegramBotToken', 'help-telegram-bot-token', link='https://gist.github.com/nafiesl/4ad622f344cd1dc3bb1ecbe468ff9f8a', show='showTelegramBotToken') %}
+      The token of your Telegram bot. You get it from @BotFather.
+      <br><br>
+      ⚠️ <strong>Use one bot for each printer.</strong> If two printers use the
+      same token, buttons and commands do not work on one of them. The Telegram
+      label on its PiNozCam tab shows &ldquo;failed&rdquo;. Several printers can
+      write into the same chat.
     {% endcall %}
 
     {% call f.text(_('Telegram Chat ID'), 'newTelegramChatId', 'help-telegram-chat-id', link='https://gist.github.com/nafiesl/4ad622f344cd1dc3bb1ecbe468ff9f8a', error_for='newTelegramChatId', inputmode='text') %}
-      ID of the Telegram chat where PiNozCam sends monitoring replies and failure alerts. It must be at least 5 digits; group and supergroup IDs start with a minus sign.
+      The chat that gets the camera pictures and the failure alerts. The ID has at
+      least 5 digits. The ID of a group starts with a minus sign.
     {% endcall %}
 
     {% call f.action(_('Connection Test'), 'help-test-telegram',
@@ -227,29 +238,41 @@
                      _('Test Telegram connection'),
                      state='testTelegram', result='testTelegramResult',
                      disabled='newTelegramChatId.error()') %}
-      Sends the current camera view through this channel and reports what happened. This confirms the path used by both on-demand monitoring and failure alerts. ⚠️ One test per channel on purpose: fixing one service must not send repeated test messages through the other service.
+      PiNozCam sends a camera picture to this chat and shows the result. It uses
+      the values on this page, also before you save.
     {% endcall %}
 
     </fieldset>
 
-    {{ f.section(_('Discord')) }}
+    {{ f.section(_('Discord'), anchor='pinozcam-section-discord') }}
     <p><strong>{{ _('Monitoring:') }}</strong>
-       {{ _('send !check or press Check for the current camera view.') }}<br>
+       {{ _('Send !check or press Check to get a camera picture.') }}<br>
        <strong>{{ _('Alerts:') }}</strong>
-       {{ _('a detected failure sends the analysed frame with its boxes.') }}</p>
+       {{ _('When a print fails, PiNozCam sends the picture with its boxes.') }}</p>
 
     {{ f.checkbox(_('Enable Discord'), 'newEnableDiscord') }}
 
     <fieldset data-bind="enable: newEnableDiscord,
                          css: {'pinozcam-gated': !newEnableDiscord()}">
 
-    {% call f.text(_('Discord Bot Token'), 'newDiscordBotToken', 'help-discord-bot-token', link='https://discord.com/developers/applications') %}
-      Needed together with the Channel ID below; the two fields enable both monitoring commands and failure alerts. Create an application at the link, open its Bot page and copy the token — that is the bot token, not the Client Secret or Application ID from General Information. Then invite the bot to your server with permission to view the channel, send messages and attach files. Leave both fields empty to turn Discord off.
+    {% call f.text(_('Discord Bot Token'), 'newDiscordBotToken', 'help-discord-bot-token', link='https://discord.com/developers/applications', show='showDiscordBotToken') %}
+      The token of your Discord bot, from the <strong>Bot</strong> page of your
+      Discord application. It is not the Client Secret and not the Application
+      ID. Invite the bot to your server. It must have permission to view the
+      channel, send messages and attach files.
+      <br><br>
+      To type commands such as <code>!check</code>, switch on
+      <strong>Message Content Intent</strong> on the same page.
     {% endcall %}
 
 
     {% call f.text(_('Discord Channel ID'), 'newDiscordChannelID', 'help-discord-channel-id', link='https://support.discord.com/hc/en-us/articles/206346498-Where-can-I-find-my-User-Server-Message-ID#h_01HRSTXPS5WGDKT73WADV2HGCH', error_for='newDiscordChannelID', inputmode='numeric') %}
-      Which channel PiNozCam posts to and reads commands from. Turn on Developer Mode in Discord (User Settings, Advanced), then right-click the channel and choose Copy Channel ID — 17 to 19 digits, not a link. Needed together with the bot token above; neither field does anything on its own. <strong>Several printers may share one bot token and one channel.</strong> Each installation stamps its own hidden identity into every button it posts, so a press only ever reaches the printer whose message you tapped — Discord delivers the press to all of them, and the others drop it without answering. Every alert opens with a &quot;Printer:&quot; line so you can tell them apart: OctoPrint&#x27;s Settings → Appearance → Name when you have set one, otherwise printer- plus the first eight characters of this installation&#x27;s id. So several machines are already distinguishable; setting the name just makes them memorable. ⚠️ Two things a shared channel does not cover: buttons in messages posted BEFORE this version carry no identity and are still answered by every printer, so press one on a newer alert; and typed commands (<code>!check</code>, <code>!stop</code>) have no target either, so in a shared channel every printer runs them — use the buttons instead.
+      The channel where PiNozCam sends alerts and reads commands. The ID has 17 to
+      19 digits. Several printers can share one bot and one channel. A button
+      works only for the printer that sent the message.
+      <br><br>
+      ⚠️ A typed command such as <code>!stop</code> goes to every printer in the
+      channel. Use the buttons there.
     {% endcall %}
 
     {% call f.action(_('Connection Test'), 'help-test-discord',
@@ -257,40 +280,367 @@
                      _('Test Discord connection'),
                      state='testDiscord', result='testDiscordResult',
                      disabled='newDiscordChannelID.error()') %}
-      Sends the current camera view through this channel and reports what happened. This confirms the path used by both on-demand monitoring and failure alerts. ⚠️ One test per channel on purpose: fixing one service must not send repeated test messages through the other service.
+      PiNozCam sends a camera picture to this channel and shows the result. It uses
+      the values on this page, also before you save.
     {% endcall %}
 
-    </fieldset>
     </fieldset>
     </div>
 
-    <div class="tab-pane" id="pinozcam_pane_camera">
+    <div class="tab-pane" id="pinozcam_pane_remote">
 
-    <fieldset data-bind="enable: newEnableAI,
-                         css: {'pinozcam-gated': !newEnableAI()}">
+    <div class="alert alert-error" data-bind="visible: remoteAutologinLocal">
+      {{ _("PiNozCam refuses remote access because OctoPrint's autologinLocal is on: remote visitors could log in without a password. In config.yaml, set accessControl → autologinLocal to false. Then restart OctoPrint.") }}
+    </div>
 
-    {% call f.text(_('Custom camera URL'), 'newCustomSnapshotURL',
-                   'help-custom-snapshot-url', test='testSnapshot') %}
-      Custom URL for this camera instead of OctoPrint's default webcam.
-      A still-image snapshot URL, an MJPEG stream URL, or a local
-      file:// path is accepted &mdash; PiNozCam detects which one it
-      is automatically. Examples:
-      http://192.168.0.xxx/webcam/?action=snapshot (snapshot),
-      http://192.168.0.xxx/webcam/?action=stream (MJPEG stream), or
-      file:///home/pi/snapshot.jpg (local file). (RTSP protocol is
-      not supported) If the MJPEG stream disconnects, PiNozCam keeps
-      retrying that same stream &mdash; it does not fall back to
-      snapshot polling.
+
+    {% call f.checkbox(_('Enable Remote Access'), 'newEnableRemote', 'help-remote-enable', change='remoteEnableChanged') %}
+      Select this box to open OctoPrint from anywhere (default: off). If this printer is saved on the gateway, PiNozCam turns remote access on at once and tests it. To turn it off, clear the box and press <strong>Save</strong>. If it is off, nobody reaches OctoPrint through the address, but the gateway, address and login stay at Cloudflare. The traffic is encrypted on the way, but Cloudflare can read it inside the gateway.
+    {% endcall %}
+    <p class="text-warning pinozcam-remote-note" data-bind="visible: remoteEnableNeedsPrinter" style="display:none;">
+      {{ _('Remote access goes on by itself after you lock the gateway and save this printer (Gateway and HTTPS Authentication below).') }}
+    </p>
+    <p class="pinozcam-remote-note" role="status" data-bind="visible: remoteEnableCheck, text: remoteEnableCheckText, css: {'text-success': remoteTestOk, 'text-error': remoteTestBad}" style="display:none;"></p>
+    <p class="text-warning pinozcam-remote-note" data-bind="visible: remoteEnableUnsaved" style="display:none;">
+      {{ _('Remote access is not on yet. Press Save, or Test below.') }}
+    </p>
+
+    <fieldset data-bind="enable: newEnableRemote,
+                         css: {'pinozcam-gated': !newEnableRemote()}">
+    {% set control %}
+    <span class="pinozcam-amount">
+      <input type="number" id="settings-pinozcam-remoteAutoOffAmount" class="pinozcam-control text-right"
+             data-bind="value: remoteAutoOffAmount, attr: {min: '0', max: remoteAutoOffMax, step: '1'}"/>
+      <select class="pinozcam-control" aria-label="{{ _('Unit') }}" data-bind="value: remoteAutoOffUnit">
+        <option value="1">{{ _('minutes') }}</option>
+        <option value="60">{{ _('hours') }}</option>
+        <option value="1440">{{ _('days') }}</option>
+      </select>
+    </span>
+    {% endset %}
+    {% call f.shell(_('Turn off after'), 'help-remote-auto-off', control, field_id='settings-pinozcam-remoteAutoOffAmount') %}
+      Remote access turns off by itself after this time. The time starts when you turn remote access on or save a new time. A restart does not change it. 0 (default) means that it stays on. The maximum is 30 days.
+    {% endcall %}
+    </fieldset>
+
+    {{ f.section(_('Gateway')) }}
+
+    {% set control %}
+    <span class="input-append pinozcam-append">
+      <input id="settings-pinozcam-newCloudflareApiToken" class="input-block-level" autocomplete="off" spellcheck="false"
+             data-bind="value: newCloudflareApiToken, valueUpdate: 'input',
+                        attr: {type: remoteShowToken() ? 'text' : 'password',
+                               readonly: remoteTokenReadonly() ? 'readonly' : null,
+                               placeholder: remoteTokenPlaceholder,
+                               'aria-readonly': remoteTokenReadonly() ? 'true' : 'false'},
+                        css: {'pinozcam-readonly': remoteTokenReadonly}"/>
+      <button type="button" class="btn add-on" title="{{ _('Show or hide') }}" aria-label="{{ _('Show or hide the token') }}"
+              data-bind="click: function () { remoteShowToken(!remoteShowToken()); }"><i class="fas" data-bind="css: remoteShowToken() ? 'fa-eye-slash' : 'fa-eye'" aria-hidden="true"></i></button>
+      <button type="button" class="btn add-on pinozcam-lock-btn" id="settings-pinozcam-remoteLock"
+              data-bind="click: remoteLockClick, disable: remoteLockDisabled, css: {disabled: remoteLockDisabled}"><i
+              class="fas" aria-hidden="true" data-bind="css: remoteOpRunning() ? 'fa-spinner fa-spin' : remoteLockIcon()"></i> <span
+              data-bind="text: remoteLockLabel">{{ _('Lock') }}</span></button>
+    </span>
+    {% endset %}
+    {% call f.shell(_('Cloudflare API Token'), 'help-remote-token', control, link='https://dash.cloudflare.com/?to=/:account/api-tokens', field_id='settings-pinozcam-newCloudflareApiToken') %}
+      PiNozCam uses this token for the gateway in your Cloudflare account. Give it one permission: <strong>Developer &rarr; Workers &rarr; Admin</strong> (Editor is not enough). Only this board and Cloudflare get the token. <a href="https://pinozcam.readthedocs.io/en/latest/remote-access/#setup" target="_blank" rel="noopener noreferrer">Setup guide</a>
       <br><br>
-      <strong>Test</strong> answers one question: is there an image there,
-      and can it be used. It names where the image came from &mdash; a local
-      file, this URL, or OctoPrint's own webcam if this field is empty &mdash;
-      so a pass cannot be mistaken for the wrong source having worked. If it
-      fails, the message says why. How FAST a frame arrives is the Speed
-      Test's job, on the Performance tab.
+      <strong>Lock</strong> adds the gateway, or joins the PiNozCam gateway in your account, and saves the token. It does not put this printer online. Share one gateway only between printers that you trust equally, because a browser treats them as one website.
+      <br><br>
+      <strong>Unlock</strong> first asks what to remove: only this printer, or the gateway for all printers. After Unlock, the token stays in the box until you empty the box and press <strong>Save</strong>.
+      <br><br>
+      Lock and Unlock change Cloudflare at once. <strong>Cancel</strong> in this window does not undo them.
     {% endcall %}
 
+    <div class="pinozcam-remote-progress" role="status" aria-live="polite">
+      <!-- ko with: remoteGatewayOp -->
+      <div class="pinozcam-remote-op">
+        <strong data-bind="text: title"></strong>
+        <ol class="pinozcam-remote-steps">
+          <!-- ko foreach: steps -->
+          <li data-bind="css: 'pinozcam-step-' + state"><i class="fas" aria-hidden="true"
+              data-bind="css: state === 'done' ? 'fa-check' : state === 'failed' ? 'fa-times' : 'fa-spinner fa-spin'"></i>
+            <span data-bind="text: label"></span></li>
+          <!-- /ko -->
+        </ol>
+        <div class="text-error" data-bind="visible: error, text: error"></div>
+        <div class="muted">{{ _('Lock and Unlock change Cloudflare at once. Cancel in this window only drops unsaved changes in this form. It does not undo Lock or Unlock.') }}</div>
+      </div>
+      <!-- /ko -->
+      <div class="text-error" data-bind="visible: remoteGatewayError, text: remoteGatewayError"></div>
+    </div>
+
+    <div class="alert alert-error pinozcam-remote-note" data-bind="visible: remoteRemoveUnconfirmed" style="display:none;">
+      {{ _('Removal not confirmed: Cloudflare did not confirm the last step. This page shows nothing as removed, and this board keeps its gateway data. Press Unlock again, or look at Workers & Pages at Cloudflare.') }}
+    </div>
+
+    <div class="well well-small pinozcam-remote-note pinozcam-unlock-plan" data-bind="visible: remoteUnlockPlan" style="display:none;"
+         role="group" aria-labelledby="pinozcam-unlock-plan-text">
+      <p id="pinozcam-unlock-plan-text" data-bind="text: remoteUnlockPlanText"></p>
+      <!-- ko ifnot: remoteUnlockAllAsked -->
+      <button type="button" class="btn btn-danger" data-bind="click: remoteUnlockPrinter, disable: remoteUnlockBusy">{{ _('Remove this printer only') }}</button>
+      <!-- ko if: remoteUnlockPlan() && remoteUnlockPlan().canRemoveWorker -->
+      <button type="button" class="btn btn-danger" data-bind="click: remoteUnlockWorker, disable: remoteUnlockBusy">{{ _('Remove the gateway') }}</button>
+      <!-- /ko -->
+      <!-- ko if: remoteUnlockAllOffered -->
+      <button type="button" class="btn btn-danger" data-bind="click: remoteUnlockAll, disable: remoteUnlockBusy">{{ _('Remove the gateway for all printers') }}</button>
+      <!-- /ko -->
+      <!-- /ko -->
+      <!-- ko if: remoteUnlockAllAsked -->
+      <button type="button" class="btn btn-danger" data-bind="click: remoteUnlockAllConfirm, disable: remoteUnlockBusy">{{ _('Yes, remove it for all printers') }}</button>
+      <!-- /ko -->
+      <button type="button" class="btn" data-bind="click: remoteUnlockCancel">{{ _('Cancel') }}</button>
+    </div>
+
+    <div class="well well-small pinozcam-remote-confirm" data-bind="visible: remoteCopied" style="display:none;" role="group"
+         aria-live="polite" aria-labelledby="pinozcam-copied-text">
+      <p id="pinozcam-copied-text" data-bind="text: remoteCopiedText"></p>
+      <button type="button" class="btn" data-bind="click: remoteCopiedSame, disable: remoteCopiedBusy">{{ _('This is') }} <span data-bind="text: remoteCopiedName"></span></button>
+      <button type="button" class="btn" data-bind="click: remoteCopiedNew, disable: remoteCopiedBusy">{{ _('This is another printer') }}</button>
+    </div>
+
+    {% set control %}
+    <span class="pinozcam-remote-readout pinozcam-subdomain">
+      <span data-bind="text: remoteSubdomainText, css: {'text-error': remoteSubdomainRequired, muted: remoteSubdomainText() === 'Not checked'}">{{ _('Not checked') }}</span>
+      <a class="btn" target="_blank" rel="noopener noreferrer"
+         data-bind="attr: {href: remoteSubdomainUrl}, click: remoteUpdateClick, css: {'btn-primary': remoteSubdomainRequired}">{{ _('Update') }} &#8599;</a>
+      <button type="button" class="btn" style="display:none;"
+              data-bind="visible: remoteRecheckOffered, click: remoteRecheckSubdomain, disable: remoteSubdomainBusy() || remoteOpRunning()">{{ _('Refresh') }}</button>
+    </span>
+    {% endset %}
+    {% call f.shell(_('Subdomain'), 'help-remote-subdomain', control) %}
+      The workers.dev name of your Cloudflare account is a part of the address of every printer. To set or change it, press <strong>Update &#8599;</strong> and choose a name at Cloudflare. If this page does not show the new name, press <strong>Refresh</strong>. A new name changes the address of every printer, so every app and QR code needs the new address.
+    {% endcall %}
+    <p class="text-info pinozcam-remote-note" data-bind="visible: remoteSubdomainNote, text: remoteSubdomainNote" style="display:none;"></p>
+    <p class="text-warning pinozcam-remote-note" data-bind="visible: remoteSubdomainChanged" style="display:none;">
+      {{ _('The subdomain changed, so this printer has a new address. Enter the new address below in every app, or scan the new QR code.') }}
+    </p>
+
+    {% set control %}
+    <div class="input-append pinozcam-append pinozcam-append-box">
+    <input type="text" id="settings-pinozcam-newRemotePrinterName" class="input-block-level" autocomplete="off"
+           spellcheck="false" autocapitalize="none" maxlength="63"
+           data-bind="value: newRemotePrinterName, valueUpdate: 'input', hasFocus: remotePrinterNameFocused,
+                      attr: {readonly: remotePrinterNameReadonly() ? 'readonly' : null,
+                             placeholder: remotePrinterNameHint,
+                             'aria-readonly': remotePrinterNameReadonly() ? 'true' : 'false'},
+                      css: {'pinozcam-readonly': remotePrinterNameReadonly}"/>
+    <button type="button" class="btn add-on" style="display:none;"
+            data-bind="visible: remoteRenameOffered, click: remoteRenameClick, disable: remoteOpRunning">{{ _('Rename') }}</button>
+    <div class="well well-small pinozcam-remote-confirm" data-bind="visible: remoteRenaming" style="display:none;"
+         role="group" aria-labelledby="pinozcam-rename-text">
+      <label for="settings-pinozcam-newRemoteRename">{{ _('New printer name') }}</label>
+      <input type="text" id="settings-pinozcam-newRemoteRename" class="input-block-level" autocomplete="off"
+             spellcheck="false" autocapitalize="none" maxlength="63"
+             data-bind="value: newRemoteRename, valueUpdate: 'input'"/>
+      <div class="text-error" data-bind="visible: newRemoteRename.error, text: newRemoteRename.error"></div>
+      <p id="pinozcam-rename-text">{{ _('This printer gets a new address, and the old one stops working. Enter the new address in every app, or scan the new QR code. The login name and password stay. If you opened this page through the old address, open the new one after the change.') }}</p>
+      <p data-bind="visible: remoteRenamePreview" style="display:none;">{{ _('New address:') }} <strong data-bind="text: remoteRenamePreview"></strong></p>
+      <button type="button" class="btn btn-primary" data-bind="click: remoteRenameSave, disable: remoteRenameDisabled">{{ _('Rename this printer') }}</button>
+      <button type="button" class="btn" data-bind="click: remoteRenameCancel">{{ _('Cancel') }}</button>
+    </div>
+    </div>
+    {% endset %}
+    {% call f.shell(_('Printer name'), 'help-remote-printer', control, error_for='newRemotePrinterName', field_id='settings-pinozcam-newRemotePrinterName') %}
+      This printer's part of the address: <code>https://pinozcam.&lt;subdomain&gt;.workers.dev/&lt;printer name&gt;</code>. Use lowercase letters, digits and dashes, at most 63 characters, without a dash at the start or end. The default is the name of your board. After the first save, press <strong>Rename</strong> to change it. Every app and QR code then needs the new address.
+    {% endcall %}
+    <p class="muted pinozcam-remote-note" data-bind="visible: remotePrinterNamePreview, text: remotePrinterNamePreview" style="display:none;"></p>
+
+    <div data-bind="visible: remoteVersionText" style="display:none;">
+    {% set control %}
+    <span class="pinozcam-remote-readout">
+      <span data-bind="text: remoteVersionText"></span>
+      <button type="button" class="btn btn-primary" style="display:none;"
+              data-bind="visible: remoteUpgradeOffered, click: remoteUpgradeClick, disable: remoteUpgradeDisabled">{{ _('Update gateway') }}</button>
+    </span>
+    {% endset %}
+    {% call f.shell(_('Gateway version'), 'help-remote-version', control) %}
+      The PiNozCam version of the gateway in your Cloudflare account. If it is older than this PiNozCam, <strong>Update gateway</strong> replaces it for every printer that uses it. Names, logins, passwords and addresses stay, but open pages can lose the connection for a short time. A save of a new login or password, or a rename, also updates it.
+    {% endcall %}
+    </div>
+
+    {{ f.section(_('HTTPS Authentication')) }}
+
+    <fieldset class="pinozcam-credentials"
+              data-bind="enable: remoteCredentialsEnabled,
+                         css: {'pinozcam-gated': !remoteCredentialsEnabled()},
+                         attr: {'aria-disabled': remoteCredentialsEnabled() ? 'false' : 'true'}">
+    <p class="muted pinozcam-remote-note" data-bind="visible: !remoteCredentialsEnabled()">{{ _('Lock the gateway first.') }}</p>
+
+    <div class="pinozcam-remote-progress" role="status" aria-live="polite">
+      <!-- ko with: remoteRegisterOp -->
+      <div class="pinozcam-remote-op">
+        <strong data-bind="text: title"></strong>
+        <ol class="pinozcam-remote-steps">
+          <!-- ko foreach: steps -->
+          <li data-bind="css: 'pinozcam-step-' + state"><i class="fas" aria-hidden="true"
+              data-bind="css: state === 'done' ? 'fa-check' : state === 'failed' ? 'fa-times' : 'fa-spinner fa-spin'"></i>
+            <span data-bind="text: label"></span></li>
+          <!-- /ko -->
+        </ol>
+        <div class="text-error" data-bind="visible: error, text: error"></div>
+      </div>
+      <!-- /ko -->
+    </div>
+
+    {% call f.text(_('Login name'), 'newRemoteAppUser', 'help-remote-user', error_for='newRemoteAppUser') %}
+      The gateway asks for this login before OctoPrint asks for its own. It is valid only for this printer. Use only letters and digits, at most 32 (default: your OctoPrint user name). After a change, every remote browser and app of this printer must log in again.
+    {% endcall %}
+
+    {% set control %}
+    <span class="input-append pinozcam-append">
+      <input id="settings-pinozcam-newRemoteAppPassword" class="input-block-level" autocomplete="off" spellcheck="false"
+             data-bind="value: newRemoteAppPassword, valueUpdate: 'input', attr: {type: remoteShowPassword() ? 'text' : 'password'}"/>
+      <button type="button" class="btn add-on" title="{{ _('Show or hide') }}" aria-label="{{ _('Show or hide the password') }}"
+              data-bind="click: function () { remoteShowPassword(!remoteShowPassword()); }"><i class="fas" data-bind="css: remoteShowPassword() ? 'fa-eye-slash' : 'fa-eye'" aria-hidden="true"></i></button>
+      <button type="button" class="btn add-on" title="{{ _('Copy') }}" aria-label="{{ _('Copy the password') }}"
+              data-bind="click: function () { copyText(newRemoteAppPassword()); }"><i class="fas fa-copy" aria-hidden="true"></i></button>
+      <button type="button" class="btn add-on" data-bind="click: remoteNewPassword">{{ _('New password') }}</button>
+    </span>
+    {% endset %}
+    {% call f.shell(_('Password'), 'help-remote-password', control, error_for='newRemoteAppPassword', field_id='settings-pinozcam-newRemoteAppPassword') %}
+      Use 6 to 64 letters and digits (default: 32 random ones). After 5 different wrong passwords, the gateway makes a visitor wait, from 1 minute up to one day. If somebody else knows the password, press <strong>New password</strong> and then <strong>Save</strong>. Every remote browser and app of this printer must then log in again.
+    {% endcall %}
+
+    <p class="text-warning pinozcam-remote-note" data-bind="visible: remotePendingText, text: remotePendingText" style="display:none;"></p>
+
+    {% set control %}
+    <div class="pinozcam-remote-test">
+      <span class="pinozcam-row-inline">
+        <button type="button" class="btn" id="settings-pinozcam-remoteTest"
+                data-bind="click: remoteTest, disable: remoteTestBusy() || remoteOpRunning(), css: {disabled: remoteTestBusy() || remoteOpRunning()}"><i
+                class="fas fa-spinner fa-spin" data-bind="visible: remoteTestBusy"></i> <span
+                data-bind="text: remoteTestLabel">{{ _('Test') }}</span></button>
+        <span class="pinozcam-remote-status" data-bind="visible: remoteConnectionText, text: remoteConnectionText"></span>
+      </span>
+      <div class="well well-small pinozcam-remote-confirm" data-bind="visible: remoteTestConfirm" style="display:none;" role="group"
+           aria-live="polite" aria-labelledby="pinozcam-remote-confirm-text">
+        <p id="pinozcam-remote-confirm-text">{{ _('The printer name, login name or password is not on the gateway yet. Save this printer and test? Your other changes stay unsaved until you press Save.') }} <span data-bind="visible: remoteSwitchUnsaved">{{ _('Enable Remote Access is selected, so this also turns remote access on.') }}</span></p>
+        <button type="button" class="btn btn-primary" data-bind="click: remoteTestSaveAndRun">{{ _('Save this printer and test') }}</button>
+        <button type="button" class="btn" data-bind="click: remoteTestCancel">{{ _('Cancel') }}</button>
+      </div>
+      <ul class="unstyled pinozcam-remote-checks">
+        <!-- ko foreach: remoteTestChecks -->
+        <li><i class="fas" aria-hidden="true" data-bind="css: ok ? 'fa-check text-success' : 'fa-times text-error'"></i>
+          <span data-bind="text: label"></span><span class="muted" data-bind="visible: detail, text: ' (' + detail + ')'"></span></li>
+        <!-- /ko -->
+      </ul>
+    </div>
+    {% endset %}
+    {% call f.shell(_('Test'), 'help-remote-test', control, state='remoteTest', result='remoteTestResult') %}
+      Checks the saved address and login through Cloudflare from this board. If the printer name, login name or password is not on the gateway yet, the page first asks to save this printer. If <strong>Enable Remote Access</strong> is selected but not saved, Test turns remote access on and saves <strong>Turn off after</strong>. Otherwise, Test only reads.
+    {% endcall %}
+
+    {% set control %}
+    <div>
+      <div class="pinozcam-qr" data-bind="visible: remoteQrSvg, html: remoteQrSvg"></div>
+      <span class="muted" data-bind="visible: !remoteQrSvg()">{{ _('Not generated yet') }}</span>
+      <div class="pinozcam-qr-login" data-bind="visible: remoteAppUrl">
+        <label class="checkbox">
+          <input type="checkbox" data-bind="checked: remoteQrWithLogin"> {{ _('Include the login name and password (for apps)') }}
+        </label>
+      </div>
+    </div>
+    {% endset %}
+    {% call f.shell(_('QR code'), 'help-remote-qr', control) %}
+      Scan this code with the camera of your phone to open the address of this printer in a browser. For an app, select <strong>Include the login name and password (for apps)</strong>. The code then contains the login, so treat it like a password.
+    {% endcall %}
+
+    {% set control %}
+    <div>
+      <div class="pinozcam-remote-readout">
+        <a target="_blank" rel="noopener noreferrer" data-bind="visible: remoteAddress, attr: {href: remoteAddress}, text: remoteAddress"></a>
+        <span class="muted" data-bind="visible: !remoteAddress()">{{ _('Not generated yet') }}</span>
+        <button type="button" class="btn btn-mini" title="{{ _('Copy') }}" aria-label="{{ _('Copy the address') }}" data-bind="visible: remoteAddress, click: function () { copyText(remoteAddress()); }"><i class="fas fa-copy" aria-hidden="true"></i></button>
+      </div>
+    </div>
+    {% endset %}
+    {% call f.shell(_('Address'), 'help-remote-address', control) %}
+      Open this address in a browser. The gateway asks for the login name and password above, and then OctoPrint asks for its own login. The address stays the same until you rename the printer, change the subdomain or remove the printer with <strong>Unlock</strong>.
+    {% endcall %}
+
+    {% set control %}
+    <span class="input-append pinozcam-append">
+      <input type="text" id="settings-pinozcam-remoteAppUrl" class="input-block-level pinozcam-readonly" readonly="readonly" autocomplete="off"
+             data-bind="value: remoteAppUrlShown"/>
+      <button type="button" class="btn add-on" title="{{ _('Show or hide') }}" aria-label="{{ _('Show or hide the password in the address') }}"
+              data-bind="click: function () { remoteShowAppUrl(!remoteShowAppUrl()); }, disable: !remoteAppUrl()"><i class="fas" data-bind="css: remoteShowAppUrl() ? 'fa-eye-slash' : 'fa-eye'" aria-hidden="true"></i></button>
+      <button type="button" class="btn add-on" title="{{ _('Copy') }}" aria-label="{{ _('Copy the address for apps') }}"
+              data-bind="click: function () { copyText(remoteAppUrl()); }, disable: !remoteAppUrl()"><i class="fas fa-copy" aria-hidden="true"></i></button>
+    </span>
+    {% endset %}
+    {% call f.shell(_('Address for apps'), 'help-remote-app-url', control, field_id='settings-pinozcam-remoteAppUrl') %}
+      This address contains the login name and password, for apps that accept a login in the address. The password is hidden until you press the eye button. Enter the address exactly as this page shows it.
+      <table class="table table-condensed pinozcam-remote-apps">
+        <thead><tr><th>App</th><th>What to enter</th></tr></thead>
+        <tbody>
+          <tr><td><strong>OctoApp</strong></td><td>This address.</td></tr>
+          <tr><td><strong>OctoPod</strong>, <strong>Polymer</strong></td><td>The plain <strong>Address</strong>. Enter the login name and password in the login fields of the app.</td></tr>
+          <tr><td><strong>Printoid</strong>, <strong>OctoRemote</strong></td><td>The same, and an API key from <strong>Settings &rarr; Application Keys</strong> in OctoPrint.</td></tr>
+        </tbody>
+      </table>
+      Treat this address like a password. Everybody who has it can see the camera and open the login page of OctoPrint. <a href="https://pinozcam.readthedocs.io/en/latest/remote-access/#phone-apps" target="_blank" rel="noopener noreferrer">More about phone apps</a>
+    {% endcall %}
     </fieldset>
+
+    {{ f.section(_('Remote camera')) }}
+
+    {% call f.number(_('Video speed (fps)'), 'newRemoteMaxFps', 'help-remote-fps', min=0, max=30, step=1) %}
+      PiNozCam sends at most this many camera pictures per second to each remote viewer. The default is 20, and 0 means no limit. At 1280x720, 20 pictures per second use about 9 Mbit/s of your upload for each viewer, or 4 GB in one hour. Lower it for a slow upload, or to save mobile data and Cloudflare's free plan.
+    {% endcall %}
+
+    <div class="control-group">
+        <div class="controls">
+            <button type="button" class="btn"
+                    data-bind="click: toggleAdvanced, text: advancedLabel">{{ _('Show advanced settings') }}</button>
+        </div>
+    </div>
+
+    <div data-bind="visible: showAdvanced" style="display:none;">
+    {% call f.checkbox(_('WebRTC video in OctoApp'), 'newRemoteOctoAppDirect', 'help-remote-octoapp') %}
+      Shows direct video in the paid version of OctoApp if the camera has WebRTC (camera-streamer). The default is off, and OctoApp then shows MJPEG. After a change, close OctoApp and open it again. While this is on, everybody who has OctoApp's address of this one camera can watch it without the gateway password, for one day at most.
+    {% endcall %}
+    </div>
+
+    {{ f.section(_('Daily usage')) }}
+
+    {% set control %}
+    <div class="pinozcam-usage">
+      <!-- ko foreach: remoteUsageMeters -->
+      <div class="pinozcam-meter" data-bind="attr: {title: title}">
+        <div class="pinozcam-meter-head">
+          <span class="pinozcam-meter-name" data-bind="text: name"></span>
+          <span class="pinozcam-meter-value" data-bind="text: value"></span>
+        </div>
+        <div class="pinozcam-meter-track" data-bind="css: 'pinozcam-meter-' + level">
+          <div class="pinozcam-meter-fill" data-bind="style: {width: width}"></div>
+        </div>
+      </div>
+      <!-- /ko -->
+      <div class="pinozcam-meter-foot muted">
+        <span data-bind="text: remoteUsageNote"></span>
+        <button type="button" class="btn btn-mini" title="{{ _('Refresh') }}" aria-label="{{ _('Read the usage again') }}"
+                data-bind="click: remoteUsage, disable: remoteUsageBusy"><i class="fas fa-sync" aria-hidden="true"
+                data-bind="css: {'fa-spin': remoteUsageBusy}"></i></button>
+      </div>
+    </div>
+    {% endset %}
+    {% call f.shell(_('Cloudflare free plan'), 'help-remote-usage', control) %}
+      This shows how much of today's free plan your gateway uses, for all its printers together. It does not include other programs in your Cloudflare account. If the gateway reaches a limit, remote access can stop until the day ends at midnight UTC. The refresh button reads the values again.
+    {% endcall %}
+
+    </div>
+
+    <div class="tab-pane" id="pinozcam_pane_debug">
+    {% call f.checkbox(_('Debug Logging'), 'newDebugLogging', 'help-debug-logging') %}
+      Off (default): PiNozCam writes only warnings and errors, to protect the SD
+      card. On: it writes every step. Select this box only while you look for an
+      error. <strong>Save</strong> applies the change without a restart.
+      <br><br>
+      Remote Control writes to <code>data/pinozcam/gateway/board.log</code> in the
+      folder of OctoPrint, the rest to <code>octoprint.log</code>. PiNozCam never
+      writes passwords, tokens or keys.
+    {% endcall %}
     </div>
     </div>
 </fieldset>

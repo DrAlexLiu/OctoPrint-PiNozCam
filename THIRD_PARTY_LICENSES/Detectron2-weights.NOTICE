@@ -1,0 +1,17 @@
+The detection models in the PiNozCam runtime Wheels were trained from weights
+of the Detectron2 Model Zoo.
+
+Start weights:  RetinaNet, R50-FPN, 3x schedule, trained on COCO
+                (COCO-Detection/retinanet_R_50_FPN_3x, model id 190397829)
+Published by:   Facebook AI Research, Detectron2
+Source:         https://github.com/facebookresearch/detectron2/blob/main/MODEL_ZOO.md
+License:        Creative Commons Attribution-ShareAlike 3.0 (CC BY-SA 3.0)
+                https://creativecommons.org/licenses/by-sa/3.0/
+
+PiNozCam changed these weights. They were trained further on pictures of 3D
+prints to find one class of failure (spaghetti). The channels of the detection
+head were cut from 256 to 128, and the network was trained again. The result
+was quantized to 8 bits and converted to the model format of each platform.
+
+The changed weights are passed on under the same license, CC BY-SA 3.0. The
+program code of PiNozCam is under AGPL-3.0-only.

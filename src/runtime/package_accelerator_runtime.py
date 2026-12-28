@@ -10,9 +10,15 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import models as runtime_models  # noqa: E402  (src/runtime/models.py)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
+
+# Which network each file name holds per target (the 1280x736 model on the
+# accelerators, the ARM or x86 CPU model as the bundled fallback) and its
+# SHA-256 are pinned in models.json, not here.
 
 TARGETS = {
     "rknn3566": {
@@ -85,6 +91,19 @@ TARGETS = {
         ),
         "models": ("nozcam-cpu.pte", "nozcam-x5.bin"),
     },
+    # Ascend 310B (Orange Pi AI Pro): the daemon links the board's CANN
+    # libascendcl.so, and an .om carries one soc_version's AI Core code, so
+    # neither is shared with any other target.
+    "acl": {
+        "dist": "pinozcam-runtime-ascend310b",
+        "module": "pinozcam_runtime_ascend310b",
+        "platform": "linux_aarch64",
+        "bins": (
+            "nozcam_daemon.aarch64.static",
+            "nozcam_daemon.acl.aarch64",
+        ),
+        "models": ("nozcam-cpu.pte", "nozcam-ascend310b.om"),
+    },
     "vulkan": {
         "dist": "pinozcam-runtime-gpu",
         "module": "pinozcam_runner_gpu",
@@ -107,12 +126,9 @@ TARGETS = {
     },
 }
 
+# The accelerators' models; the CPU model's record comes from models.json
+# (models.cpu_metadata), because it differs per target.
 MODEL_METADATA = {
-    "nozcam-cpu.pte": {
-        "backend": "xnnpack",
-        "format": "pte",
-        "quantization": "int8",
-    },
     "nozcam-gpu.pte": {
         "backend": "vulkan",
         "format": "pte",
@@ -152,6 +168,12 @@ MODEL_METADATA = {
         "backend": "viplite",
         "format": "nb",
         "hardware": "t527",
+        "quantization": "int8",
+    },
+    "nozcam-ascend310b.om": {
+        "backend": "acl",
+        "format": "om",
+        "hardware": "ascend310b",
         "quantization": "int8",
     },
 }
@@ -209,10 +231,29 @@ def _record_payload(package, spec):
     return files
 
 
-def _stage(stage, artifacts, target, version, revision):
-    """Assemble the temporary Python package consumed by wheel."""
+def model_metadata(name, entry):
+    """The manifest.json record of one model of the Wheel."""
+    if name == "nozcam-cpu.pte":
+        return runtime_models.cpu_metadata(entry)
+    return MODEL_METADATA[name]
+
+
+def _stage(stage, artifacts, target, version, revision, local_models=None,
+           models_dir=None):
+    """Assemble the temporary Python package consumed by wheel.
+
+    Models come from ``local_models`` (a directory named by models.json
+    model keys) when given, else from ``models_dir`` (Wheel file names;
+    default ``artifacts``/models); either way each must have the digest
+    models.json pins for this target.
+    """
     spec = TARGETS[target]
     package = os.path.join(stage, spec["module"])
+    pinned = runtime_models.target_models(target)
+    if sorted(pinned) != sorted(spec["models"]):
+        raise RuntimeError(
+            f"models.json lists {sorted(pinned)} for {target}, the packager "
+            f"ships {sorted(spec['models'])}")
     for name in spec["bins"]:
         _copy(
             os.path.join(artifacts, "bin", name),
@@ -220,10 +261,14 @@ def _stage(stage, artifacts, target, version, revision):
             executable=True,
         )
     for name in spec["models"]:
-        _copy(
-            os.path.join(artifacts, "models", name),
-            os.path.join(package, "models", name),
-        )
+        if local_models:
+            source = runtime_models.local_source(
+                local_models, name, pinned[name])
+        else:
+            source = os.path.join(
+                models_dir or os.path.join(artifacts, "models"), name)
+            runtime_models.check(source, pinned[name], name)
+        _copy(source, os.path.join(package, "models", name))
     notices = os.path.join(ROOT, "THIRD_PARTY_LICENSES")
     for name in sorted(os.listdir(notices)):
         source = os.path.join(notices, name)
@@ -242,7 +287,8 @@ def _stage(stage, artifacts, target, version, revision):
         "files": _record_payload(package, spec),
         "format": 2,
         "models": {
-            name: MODEL_METADATA[name] for name in spec["models"]
+            name: model_metadata(name, pinned[name])
+            for name in spec["models"]
         },
         "module": spec["module"],
         "plugin_version": version,
@@ -342,10 +388,23 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--revision", required=True)
+    parser.add_argument(
+        "--local-models",
+        default=os.environ.get(runtime_models.LOCAL_ENV) or None,
+        help="take the models from this directory (models.json keys as "
+             f"file names) instead of ARTIFACT_ROOT/models; default "
+             f"${runtime_models.LOCAL_ENV}")
+    parser.add_argument(
+        "--models-dir",
+        help="directory holding this target's models under their Wheel "
+             "names (models.py fetch --dest); default ARTIFACT_ROOT/models")
     args = parser.parse_args()
 
     artifacts = os.path.abspath(args.artifact_root)
     output = os.path.abspath(args.output)
+    local_models = runtime_models.local_dir(args.local_models)
+    if local_models:
+        print(f"models from local directory {local_models}")
     os.makedirs(output, exist_ok=True)
     spec = TARGETS[args.target]
     with tempfile.TemporaryDirectory(
@@ -356,6 +415,8 @@ def main():
             args.target,
             args.version,
             args.revision,
+            local_models,
+            os.path.abspath(args.models_dir) if args.models_dir else None,
         )
         subprocess.run(
             [sys.executable, "setup.py", "bdist_wheel", "--dist-dir", output],

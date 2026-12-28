@@ -19,9 +19,21 @@ ET_BUILD_DIR="$ET_ROOT/cmake-out-aarch64"
 VENV="$WORK_ROOT/codegen-venv"
 PATCH="$SCRIPT_DIR/patches/upsample_nearest2d_2x_fastpath.patch"
 
-ET_TAG=v1.3.1
-ET_COMMIT=e2f18eb23c45bd22ca332b0b8b49a81de304b472
-TORCH_VERSION=2.12.1
+ET_TAG=v1.6.0
+ET_COMMIT=4776f71b6f0daa5dfc7d758d5836fc1cc0d40154
+TORCH_VERSION=2.15.0
+# The requantized int8 Winograd operator for SDOT cores (src/executorch/wino8)
+# is built in by default; it runs only for a model that uses it.
+# NOZCAM_WINO8=0 leaves it out.
+NOZCAM_WINO8=${NOZCAM_WINO8:-1}
+# The CPU daemon carries PiNozCam's int8 Winograd operator by default, so it
+# runs the model of every ARM board-class runtime Wheel, plain and Winograd
+# (src/executorch/winograd). NOZCAM_WINOGRAD=0 builds the plain daemon.
+NOZCAM_WINOGRAD=${NOZCAM_WINOGRAD:-1}
+# It also takes the camera's JPEG (command 5, src/PROTOCOL.md), with
+# libjpeg-turbo and the frame-sharpness score (src/pzcrop), built here unless
+# NOZCAM_JPEG_KIT names a link kit.
+NOZCAM_JPEG_KIT=${NOZCAM_JPEG_KIT:-}
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
 
 mkdir -p "$WORK_ROOT" "$ARTIFACT_ROOT/bin"
@@ -44,9 +56,20 @@ else
   exit 1
 fi
 git -C "$ET_ROOT" diff --check
+# XNNPACK tiling/kernel patches (patches/xnnpack/SERIES); idempotent.
+"$SCRIPT_DIR/apply_xnnpack_patches.sh" "$ET_ROOT"
 
+# torch 2.15 (the ExecuTorch 1.6 codegen) needs Python 3.11 or newer.
+# CODEGEN_PYTHON names the interpreter for the codegen venv on hosts whose
+# python3 is older (Ubuntu 22.04 has 3.10; CI passes actions/setup-python's).
 if [ ! -x "$VENV/bin/python" ]; then
-  python3 -m venv "$VENV"
+  "${CODEGEN_PYTHON:-python3}" -m venv "$VENV"
+fi
+if ! "$VENV/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'
+then
+  echo "codegen venv Python is $("$VENV/bin/python" -V 2>&1); torch" \
+    "$TORCH_VERSION needs 3.11 or newer (set CODEGEN_PYTHON)" >&2
+  exit 1
 fi
 "$VENV/bin/python" -m pip install --disable-pip-version-check --upgrade pip
 "$VENV/bin/python" -m pip install --disable-pip-version-check \
@@ -81,9 +104,21 @@ if grep -Eq '(^| )/[^ ]*/libm\.so( |$)' "$runner_link"; then
   echo "executor_runner still contains an absolute shared libm path" >&2
   exit 1
 fi
-cmake --build "$ET_BUILD_DIR" --parallel "$JOBS" --target executor_runner
+# extension_data_loader: the daemon links FileDataLoader and MmapDataLoader
+# from libextension_data_loader.a; executor_runner alone builds neither.
+cmake --build "$ET_BUILD_DIR" --parallel "$JOBS" --target executor_runner \
+  extension_data_loader
 
-ET_ROOT="$ET_ROOT" ET_BUILD_DIR="$ET_BUILD_DIR" \
+if [ -z "$NOZCAM_JPEG_KIT" ]; then
+  # Not in the artifact root: only the daemon links it.
+  JOBS="$JOBS" bash "$SCRIPT_DIR/../pzcrop/build.sh" aarch64 \
+    "$WORK_ROOT/pzcrop-work" "$WORK_ROOT/pzcrop-artifacts"
+  NOZCAM_JPEG_KIT="$WORK_ROOT/pzcrop-artifacts/link/pzcrop-aarch64"
+fi
+
+NOZCAM_WINOGRAD="$NOZCAM_WINOGRAD" NOZCAM_JPEG_KIT="$NOZCAM_JPEG_KIT" \
+  ET_ROOT="$ET_ROOT" ET_BUILD_DIR="$ET_BUILD_DIR" \
+  NOZCAM_WINO8="$NOZCAM_WINO8" \
   "$SCRIPT_DIR/build.sh" native
 
 daemon="$ET_BUILD_DIR/nozcam_daemon"

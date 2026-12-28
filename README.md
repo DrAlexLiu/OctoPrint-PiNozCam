@@ -1,8 +1,8 @@
 # OctoPrint-PiNozCam
 
 <p align="center"><strong>🔎 Detect failures. 📱 Check your printer. ⏸️ Pause or stop from your phone.</strong></p>
-<p align="center">AI failure detection + phone monitoring &amp; control for OctoPrint —<br>
-all yours on a <strong>~US$45 Raspberry Pi 5 (1 GB)</strong>. Detection runs on your board locally, and there is no subscription.</p>
+<p align="center">AI failure detection and phone control for OctoPrint.<br>
+The AI runs on your own board. There is no subscription.</p>
 
 <div align="center">
   <img src="assets/images/failure_detection1.jpg" alt="PiNozCam detecting a print failure" width="40%">
@@ -10,219 +10,202 @@ all yours on a <strong>~US$45 Raspberry Pi 5 (1 GB)</strong>. Detection runs on 
 </div>
 
 <p align="center">
-  <a href="https://github.com/DrAlexLiu/OctoPrint-PiNozCam/releases"><img src="https://img.shields.io/badge/version-1.1.1-orange.svg" alt="Version 1.1.1"></a>
+  <a href="https://github.com/DrAlexLiu/OctoPrint-PiNozCam/releases"><img src="https://img.shields.io/badge/version-1.1.2-orange.svg" alt="Version 1.1.2"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License AGPL-3.0"></a>
-  <a href="#-supported-platforms"><img src="https://img.shields.io/badge/platform-Linux-lightgrey.svg" alt="Linux"></a>
+  <a href="#-supported-platforms"><img src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey.svg" alt="Linux and macOS"></a>
   <a href="https://discord.gg/gv4tKJ2ZKr"><img src="https://img.shields.io/discord/1158238902197424251.svg?label=Discord&amp;logo=discord&amp;logoColor=ffffff&amp;color=7389D8&amp;labelColor=555555" alt="Join Discord"></a>
 </p>
 
-PiNozCam watches your OctoPrint camera, spots failures, and alerts you —
-or pauses or stops the print for you. Detection runs on your own machine,
-and no frame is uploaded for the model to look at. See
-[Private by default](#-private-by-default) for what the optional Telegram
-and Discord integrations do send.
+PiNozCam watches your print through the camera of OctoPrint. When the AI sees a
+failure, PiNozCam shows it and can send you an alert. It can also pause or stop
+the print. PiNozCam uploads no picture for the AI. Optional parts can send
+pictures: see [Private by default](#-private-by-default).
 
-| 🔎 **AI Failure Detection** | 📱 **Remote Printer Monitor & Control** |
+| 🔎 **AI failure detection** | 📱 **Control from your phone** |
 |---|---|
-| Watches your camera frames locally | Press **Check** in Telegram or Discord |
-| Shows every detection with boxes | See the camera and printer status anytime |
-| You decide how sensitive it is | Mute alerts, Pause or Resume the print |
-| Alert, Pause, or Stop — your call | Stop the print with one confirmation tap |
+| The AI checks the camera pictures during a print | Press **Check** in Telegram or Discord |
+| It shows each failure with a box | See the camera picture and the printer status |
+| You select the sensitivity | Mute alerts, pause or resume the print |
+| You select alert, pause or stop | Stop the print after one confirmation |
 
 ## 📱 Your printer, in your pocket
 
-Connect Telegram or Discord: AI failure alerts land on your phone, and you
-can see the camera, pause, or stop the print right from the chat. Don't
-wait for an alert — press **Check** whenever you're curious.
+Connect Telegram or Discord. You then get failure alerts on your phone and can
+control the print from the chat.
 
 | Telegram | Discord |
 |---|---|
 | <img src="assets/images/telegram_remote_control.jpg" alt="Telegram remote printer monitor and control" width="360"> | <img src="assets/images/discord_notification.jpg" alt="Discord remote printer monitor and control" width="360"> |
 
-- 🔍 **Check** — current camera view + printer status
-- 🔇 **Mute / Unmute** — quiet alerts for this print
-- ⏸️ **Pause / Resume** — step in from anywhere
-- ⏹️ **Stop** — cancel with a confirmation tap
-- 🚨 **Failure alert** — the analysed image, boxes included
-- 🖨️ **Multiple printers** — one chat, all your printers
+- 🔍 **Check** shows the current camera picture and the printer status.
+- 🔇 **Mute / Unmute** stops the alerts for this print and starts them again.
+- ⏸️ **Pause / Resume** and 🛑 **Stop** ask for a confirmation first.
+- 🚨 **Failure alert** shows the picture that the AI checked, with its boxes.
+- 🖨️ **Several printers** can use one chat.
 
 Setup guide: [docs/notifications.md](docs/notifications.md)
 
+**Your whole OctoPrint from anywhere** (optional). PiNozCam can give your
+printer a fixed web address. You open it in a browser or in the phone apps
+OctoApp, OctoPod, Polymer and Printoid. It uses your own free Cloudflare
+account. You change nothing in your router.
+
+Setup guide: [docs/remote-access.md](docs/remote-access.md)
+
 ## ✨ Why PiNozCam
 
-- **The AI runs on your machine** — no account, no telemetry, no fee, and
-  no frame is uploaded for the model to look at. ⚠️ Telegram and Discord
-  are the exception, and it is more than just alerts: Check, `/hi`,
-  connection tests and the connected message all send a camera image
-  through those services too, once you turn either one on. See
-  [Private by default](#-private-by-default).
-- **Cheap hardware is enough** — a ~US$45 Raspberry Pi 5 with 1 GB RAM
-  runs it comfortably.
-- **CPU, NPU, and GPU support** — Raspberry Pi, x86, selected Rockchip and
-  Allwinner NPUs, and Jetson Orin.
-- **Works with your existing camera** — whatever OctoPrint already uses.
-- **Undetect Zones** — mask bed clips, cables, and logos that confuse the AI.
-- **Gentle on your printer** — cap CPU use and check rate so printing
-  always comes first.
+- **The AI needs no account and costs nothing.** PiNozCam collects no
+  statistics.
+- **A small board is enough.** PiNozCam runs on a Raspberry Pi 5 with 1 GB and
+  on a Raspberry Pi Zero 2 W with 512 MB.
+- **It uses the NPU, the GPU or the CPU** of your board. It selects the right
+  one itself.
+- **It works with the camera of OctoPrint.**
+- **Undetect Zones** hide things that confuse the AI, such as bed clips,
+  cables and logos.
+- **It leaves CPU time for the print.** You can limit how many CPU cores the AI
+  uses and how often it checks.
 
-> [!IMPORTANT]
-> PiNozCam is a monitoring aid, not a safety system. Start with
-> **Alert only**, watch a few prints, then decide whether to allow automatic
-> Pause or Stop. Never leave a printer unattended just because monitoring
-> is on.
+> **Important:** PiNozCam helps you, but it is not a safety system. It can miss
+> a failure, and it can send a false alert. Start with **Alert only** and watch
+> some prints. Then decide if PiNozCam can pause or stop a print. Do not leave a
+> printer alone only because PiNozCam is on.
 
 ## 🧩 Supported platforms
 
-Any Linux machine with Python 3.7+ — every Raspberry Pi from the Zero 2 W / Pi CM0
-up, any ARM64 or x86_64 PC, and NPU boards like the **Orange Pi 3B**,
-**BIQU CB2**, Radxa ROCK 4D, LubanCat-4, Radxa A733, WalnutPi (T527) and the
-**D-Robotics RDK X5**, plus Jetson Orin and x86-64 Vulkan GPUs, and
-**Apple Silicon Macs** (macOS 14+). PiNozCam finds the fastest option your
-board has on its own, and falls back to the CPU when there is nothing faster.
+PiNozCam needs Python 3.7 or newer and one of these systems:
 
-<details>
-<summary>Platform details -- Apple Silicon, NPU setup checklists, 32-bit vs 64-bit</summary>
+- Linux on ARM (64-bit or 32-bit)
+- Linux on x86-64
+- macOS 14 or newer on Apple Silicon
 
-NVIDIA and AMD have been hardware-qualified for the Vulkan GPU path; Intel
-uses the same vendor-neutral runner but remains provisional until it has
-completed the hardware qualification matrix.
+It does not run on Windows, Intel Macs, FreeBSD or Android (Octo4a).
 
-**Apple Silicon Macs** are built and hardware-qualified like the others, and
-are most useful for trying PiNozCam out or running it beside a printer you
-already have a Mac next to. They use the **Apple Neural Engine** through
-CoreML -- measured at 5.14 ms per check on an A18 Pro, 10x that machine's
-own CPU and faster than any board above -- and fall back to the CPU model
-bundled in the same package if CoreML cannot load. The Apple GPU is
-deliberately not used: measured on the same machine and graph it is
-marginally *slower* than the CPU, while the Neural Engine is 6x faster.
-*(No Windows, Intel Macs, FreeBSD, or Android/Octo4a.)*
+| Board | What does the work | State in this version |
+|---|---|---|
+| Raspberry Pi 5, Raspberry Pi 4, CM4 | CPU | tested on a Pi 5 and a CM4 |
+| Raspberry Pi Zero 2 W, CM0 | CPU | tested on a Zero 2 W |
+| Raspberry Pi 3, CM3 | CPU | supported; the AI model was tested on another board with the same CPU cores |
+| Orange Pi 3B, Radxa Zero 3, BIQU Pi 2 and CB2 (RK3566) | NPU | tested on an Orange Pi 3B and a Radxa Zero 3 |
+| LubanCat-4 and other RK3588 boards | NPU | tested on a LubanCat-4 |
+| D-Robotics RDK X5 | NPU (BPU) | tested |
+| Jetson Orin | GPU | tested on an Orin Nano Super |
+| PC with an NVIDIA or AMD graphics card | GPU | tested on an NVIDIA card; AMD was tested with version 1.1.0 |
+| PC with an Intel graphics chip | GPU | not tested on real hardware |
+| Other PC | CPU | tested |
+| Mac with Apple Silicon | Neural Engine | tested on a Mac mini M4 |
+| RK3576, Allwinner A733 and T527 boards | NPU | **not tested on real hardware** |
 
-Rockchip users can verify the driver, runtime library and OctoPrint service
-permissions with the [Rockchip NPU setup checklist](docs/rockchip-npu.md),
-and Allwinner A733 or T527 users with the
-[Allwinner NPU setup checklist](docs/allwinner-npu.md).
+Every other ARM board with Linux uses its CPU. If the NPU or GPU cannot start, or
+if it fails on three pictures in a row, the CPU takes over. The PiNozCam tab then
+says so. If you selected the NPU or GPU by hand, the CPU does not take over.
 
-If an ARM board supports both operating systems, prefer **64-bit AArch64**:
-it is usually faster and is the recommended installation. The 32-bit ARMHF
-runtime remains supported for boards and OctoPi images that require it.
+The GPU needs glibc 2.35 or newer: JetPack 6, Ubuntu 22.04 or Debian 12. On an
+older system PiNozCam uses the CPU, and the tab gives no reason.
 
-</details>
+If your board has an NPU, read its page first:
+
+- Rockchip boards: [Rockchip NPU setup](docs/rockchip-npu.md)
+- Allwinner boards: [Allwinner NPU setup](docs/allwinner-npu.md)
+- RDK X5, and the state of every NPU: [NPU boards](docs/native-npu.md)
+
+If your board can run a 64-bit system, use it. It is usually faster than a
+32-bit system.
 
 ### ⚡ How fast is it?
 
-| Device | Checks/min |
+| Board | Time for one check |
 |---|---:|
-| Raspberry Pi 5 | 221 |
-| Raspberry Pi 4 / CM4 | 23 |
-| Jetson Orin Nano Super | 335&dagger; |
-| BIQU CB2 / Orange Pi 3B (RK3566 NPU) | 215 |
-| LubanCat-4 (RK3588 NPU) | 625 |
+| Raspberry Pi 5 | 0.31 s |
+| Raspberry Pi 4 class (CM4) | 1.4 s |
+| Raspberry Pi Zero 2 W | 2.4 s |
+| Orange Pi 3B (RK3566 NPU) | 0.7 to 0.8 s |
+| LubanCat-4 (RK3588 NPU) | 0.13 s |
+| RDK X5 (NPU) | 0.25 s |
+| Jetson Orin Nano Super (GPU) | 0.09 s |
 
-These are full camera-to-result checks, the rate you actually get, except
-&dagger;: the Jetson figure is the detection step alone -- it has not been
-measured end to end yet. More boards (Radxa A733, WalnutPi, Raspberry Pi
-3B+), the detection-only figures for every board -- up to 1,143/min on the
-RK3588 -- and the full breakdown are in
+These times are for version 1.1.2 with the default CPU setting. One check starts
+with a camera picture and ends with the result. This does not include the time
+that the camera needs to send the picture. More boards and details:
 [docs/performance.md](docs/performance.md).
 
-Even a few checks per minute is plenty to catch a failing print.
+A few checks each minute are enough to find a failure.
 
-**⚡ If your numbers come out far below the table, suspect the power supply
-before the board.** Detection is one of the heaviest things a printer host
-ever runs, so it draws current that lighter workloads never do. A supply
-that looks fine — the desktop is responsive, nothing has crashed — can still
-sag under it, and a Raspberry Pi responds by quietly running the CPU at a
-fraction of its rated clock. Nothing errors; the checks just get slower.
+**If your board is much slower than the table, look at the power supply
+first.** The AI needs much more current than other programs. With a weak supply,
+a Raspberry Pi makes its CPU slower and shows no error. **Speed Test** can find
+this: [what to do](docs/performance.md#if-it-is-much-slower-than-the-table).
 
-Speed Test reports this when it sees it. Two things are worth knowing about
-when it will:
-
-- **At the default CPU setting it usually will not fire.** That setting
-  deliberately leaves cores for gcode streaming, so it draws less and often
-  stays within what a marginal supply can deliver.
-- **At 100% it is much more likely.** Measured on a Raspberry Pi 3B+ with a
-  marginal supply: the default setting drew no under-voltage at all and
-  reported 5.9 s per check, while 100% under-volted for most of the run and
-  reported **7.1 s — slower with twice the cores.** That inversion is the
-  signature. More cores made it slower because the whole chip was throttled.
-
-**So run Speed Test once at 100% as a power check**, even if you intend to
-leave the setting lower. If it reports under-voltage, a better supply and
-cable will raise every number on this page; if it does not, your figures are
-honest and you can set the level you actually want.
-
-⚠️ Only Raspberry Pi boards report this. On other hardware Speed Test says
-nothing about power — not because the supply is fine, but because the board
-does not expose the measurement.
-
-**And it's light on memory:** OctoPrint + PiNozCam together stay under
-**512 MB** — even a 512 MB Pi Zero 2 W / Pi CM0 works. A **1 GB Raspberry Pi 5
-(~US$45)** runs it comfortably. Full tables, 32-bit vs 64-bit numbers, and
-memory figures: [docs/performance.md](docs/performance.md). On a 512 MB Zero
-2 W / Pi CM0, an administrator should follow that guide's manual zram setup
-before production use so memory pressure uses compressed RAM before slow
-SD-card swap. PiNozCam cannot make system-level swap changes itself.
+**Memory:** the AI program uses about 120 MB on a Raspberry Pi Zero 2 W. At least
+124 MB stayed free there with OctoPrint and without a print. The program uses
+about 190 MB on boards of the Raspberry Pi 4 class and 100 MB on a Raspberry
+Pi 5.
 
 ## 📦 Install
 
-Install **PiNozCam** from **Settings → Plugin Manager → Get More**, or by
-URL:
+In OctoPrint open **Settings → Plugin Manager → Get More** and look for
+**PiNozCam**. You can also install it from this address:
 
 ```text
-https://github.com/DrAlexLiu/OctoPrint-PiNozCam/archive/refs/tags/1.1.1.zip
+https://github.com/DrAlexLiu/OctoPrint-PiNozCam/archive/refs/tags/1.1.2.zip
 ```
 
-The installer picks the right build for your machine automatically and asks
-pip for its exact runtime version -- from PyPI for the CPU and Vulkan builds,
-from the matching GitHub Release for NPU boards. Restart OctoPrint, then follow
-the first-run wizard.
+The installer finds the type of your board. It downloads the package for this
+board from PyPI or from the GitHub release. Some Rockchip boards also get a
+library from Rockchip ([details](docs/rockchip-npu.md#the-library-librknnrtso)).
 
-## 🚀 First run — three decisions
+Restart OctoPrint. The first-run wizard opens.
 
-1. **Camera** — PiNozCam checks the webcam OctoPrint already uses.
-2. **Sensitivity** — pick a preset; you can refine it later.
-3. **Action on Failure** — start with **Alert only**.
+More: [install, update, remove](docs/octoprint/install.md)
 
-Tune it like this: stay on **Alert only**, start sensitive, and step down
-until false alerts stop bothering you. Full logic and preset tables:
+## 🚀 First run
+
+The wizard has five steps:
+
+1. **The camera.** PiNozCam uses the camera of OctoPrint.
+2. **The sensitivity.** The default fits the AI model of your board.
+3. **What happens at a failure.** Start with **Alert only**.
+4. **Your phone.** Telegram and Discord are off. You can connect them in the
+   settings ([docs/notifications.md](docs/notifications.md)).
+5. **Remote Control.** It opens your OctoPrint from anywhere. It is off until
+   you set it up ([docs/remote-access.md](docs/remote-access.md)).
+
+How to find a good sensitivity:
 [docs/detection-and-tuning.md](docs/detection-and-tuning.md)
 
 ## 📷 Camera tips
 
-A rigid mount, even lighting, and a clean lens matter more than resolution.
-Point a nozzle camera 5–10 cm from the nozzle, or use an overview camera
-that keeps the whole part visible. MJPEG streams, HTTP snapshots, and local test
-images all work.
+- Fix the camera so that it cannot shake.
+- Use even light.
+- Keep the lens clean.
+- Put a nozzle camera 5 to 10 cm from the nozzle. Or use a camera that sees the
+  whole part.
 
-Placement photos and the full checklist: [docs/camera.md](docs/camera.md)
+PiNozCam can use MJPEG streams, HTTP snapshot URLs and local picture files. More:
+[docs/camera.md](docs/camera.md)
 
 ## 🔒 Private by default
 
-Detection runs on your OctoPrint machine and uploads no frame to do it.
-Nothing leaves your network unless **you** connect Telegram or Discord —
-and once you do, more than alerts go through them. Each of these sends a
-camera image and message text to that service; failure alerts and Check
-also include printer/status information:
+The AI runs on your board and sends no picture anywhere. Pictures and printer
+data leave your network only when **you** turn on one of these:
 
-- a **failure alert**, with the detection boxes drawn on the frame, and
-  printer state and progress;
-- **Check** in either bot, or **/hi** in Telegram — the CURRENT camera
-  view, unmasked, not the analysed frame an alert carries, with the same
-  printer/status information;
-- the **connection test**, so you can confirm messages reach you without
-  waiting for a real failure — a masked camera frame and a fixed test
-  message, no printer status summary (when the running bot sends it, its
-  buttons show the current Pause/Resume and Mute/Unmute state);
-- the **connected message** after you save a new or changed channel — a
-  masked camera frame and fixed setup instructions, likewise no status
-  summary, with the buttons so Check is ready to use.
+- **Telegram or Discord.** Alerts, **Check**, the connection test and the first
+  message after a save send a camera picture and text to that service.
+  [What each message contains](docs/notifications.md#privacy-notes)
+- **Remote Access.** Your OctoPrint pages, your commands and the camera
+  pictures go through your own Cloudflare account. They are encrypted on the way
+  to Cloudflare and from there to your board. At Cloudflare the data is
+  readable, so this is **not** end-to-end encryption.
+  [Details](docs/remote-access.md#privacy)
 
-Keep bot tokens secret like passwords.
+Keep the bot tokens, the Cloudflare token and the remote password secret.
 
 ## 🖥️ OctoPrint interface
 
-PiNozCam adds its own OctoPrint status tab and keeps all detector controls
-together under **Settings → PiNozCam**.
+PiNozCam adds its own tab to OctoPrint. The settings are under
+**Settings → PiNozCam**. They have four parts: **AI Detection**,
+**Monitoring & Alerts**, **Remote Control** and **Debug**
+([all settings](docs/octoprint/settings.md)).
 
 <p align="center">
   <img src="assets/images/tab.jpg" alt="PiNozCam tab in OctoPrint" width="629">
@@ -234,23 +217,50 @@ together under **Settings → PiNozCam**.
 
 ## 📖 License
 
-Open source under [AGPL-3.0](LICENSE). Third-party notices:
-[THIRD_PARTY_LICENSES/](THIRD_PARTY_LICENSES/).
+The program is open source under [AGPL-3.0](LICENSE). The AI models are made from
+weights of the Detectron2 Model Zoo and are under CC BY-SA 3.0
+([notice](THIRD_PARTY_LICENSES/Detectron2-weights.NOTICE)). Third-party notices:
+[THIRD_PARTY_LICENSES/](THIRD_PARTY_LICENSES/). The runtime's frame-sharpness
+library and detection programs are based in part on the work of the
+Independent JPEG Group.
 
 ## 🤝 Support
 
 - 💬 Questions: [PiNozCam Discord](https://discord.gg/gv4tKJ2ZKr)
 - 🐛 Bugs: [GitHub Issues](https://github.com/DrAlexLiu/OctoPrint-PiNozCam/issues)
 
+Send a log with a bug report:
+
+1. Select **Debug Logging** in the **Debug** part of the settings and press
+   **Save**.
+2. Make the error happen again.
+3. Send the [log files](docs/octoprint/settings.md). They cover the detection,
+   the messages and the remote access.
+4. Clear **Debug Logging** and press **Save**.
+
+## 💡 How to Contribute
+
+[Create an issue](https://github.com/DrAlexLiu/OctoPrint-PiNozCam/issues) to
+discuss ideas or report bugs. We love
+[Pull Requests](https://github.com/DrAlexLiu/OctoPrint-PiNozCam/pulls) and
+encourage the community to contribute improvements and bug fixes directly by
+creating pull requests.
+
 ## 🛠️ Troubleshooting with an LLM
 
-When asking an LLM for help, include this public repository URL so it can
-check the actual source and documentation:
+Give the LLM the address of this repository. It can then read the source and
+the guides:
 
 ```text
 https://github.com/DrAlexLiu/OctoPrint-PiNozCam
 ```
 
-Also include the exact PiNozCam version, board and OS, selected backend, and
-the relevant error lines. Remove API keys, bot tokens, passwords, camera URL
-credentials, and other secrets before sharing any configuration or log.
+Also give it:
+
+- the exact version of PiNozCam
+- your board and its system
+- the **Compute Backend** in use
+- the error lines of the log
+
+First remove API keys, bot tokens, passwords and camera addresses with a password
+in them.

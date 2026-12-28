@@ -1,2 +1,29 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# GitHub's archive zip is what OctoPrint downloads to install the plugin.
+# Leave out what installing does not need. The repository still has all of it.
+# setup.py, pyproject.toml and the two packages must stay, at the top: the
+# copies that are installed now update themselves from this zip. src/ and the
+# workflows stay too: they are the Corresponding Source of the runtime Wheels
+# attached to each release.
+/assets export-ignore
+/docs export-ignore
+/packaging export-ignore
+/remote_gateway export-ignore
+/tests export-ignore
+/tools export-ignore
+/.editorconfig export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/.readthedocs.yaml export-ignore
+/Taskfile.yml export-ignore
+/babel.cfg export-ignore
+/mkdocs.yml export-ignore
+/package-lock.json export-ignore
+/package.json export-ignore
+/tsconfig.base.json export-ignore
+
+# The folders of other platforms, before they exist.
+/moonraker_pinozcam export-ignore
+/prusalink_pinozcam export-ignore

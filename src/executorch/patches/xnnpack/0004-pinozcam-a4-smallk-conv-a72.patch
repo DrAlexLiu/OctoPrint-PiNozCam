@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DrAlexLiu <liu1111w@uwindsor.ca>
+Date: Thu, 24 Dec 2026 22:31:59 -0500
+Subject: [PATCH 4/5] PiNozCam A4: small-k convolutions use kr=1 kernels on
+ Cortex-A72 armv7
+
+Add xnn_init_qs8_qc8w_smallk_gemm_config(). A qc8 convolution whose input channels per group are at most half of the kernel's k block (kr * sr), e.g. the 7x7 stem on 3 RGB channels, uses it when its k block is smaller. On Cortex-A72 armv7 (kr * sr = 8) it holds the kr=1 aarch32 MLAL lane assembly kernels (4x8 cortex_a53_prfm, 1x8 cortex_a35_prfm), so 3 channels are no longer padded to 8. Everywhere else it equals the normal config and nothing changes. Same fp32 requantization, so the outputs are unchanged.
+---
+ src/configs/gemm-config.c        | 40 ++++++++++++++++++++++++++++++++
+ src/operators/convolution-nhwc.c | 12 ++++++++++
+ src/xnnpack/config.h             |  3 +++
+ 3 files changed, 55 insertions(+)
+
+diff --git a/src/configs/gemm-config.c b/src/configs/gemm-config.c
+index fb1870d7..c49198d2 100644
+--- a/src/configs/gemm-config.c
++++ b/src/configs/gemm-config.c
+@@ -70,6 +70,7 @@ static struct xnn_gemm_config qs8_qc2w_gemm_config = {0};
+ static struct xnn_gemm_config qs8_qc4w_gemm_config = {0};
+ static struct xnn_gemm_config qs8_qc8w_gemm_config = {0};
+ static struct xnn_gemm_config qs8_qc8w_fc_gemm_config = {0};  // PiNozCam A2 patch
++static struct xnn_gemm_config qs8_qc8w_smallk_gemm_config = {0};  // PiNozCam A4 patch
+ static struct xnn_gemm_config qu8_gemm_config = {0};
+ 
+ XNN_INIT_ONCE_GUARD(bf16_f32_gemm);
+@@ -107,6 +108,7 @@ XNN_INIT_ONCE_GUARD(qs8_qc2w_gemm);
+ XNN_INIT_ONCE_GUARD(qs8_qc4w_gemm);
+ XNN_INIT_ONCE_GUARD(qs8_qc8w_gemm);
+ XNN_INIT_ONCE_GUARD(qs8_qc8w_fc_gemm);  // PiNozCam A2 patch
++XNN_INIT_ONCE_GUARD(qs8_qc8w_smallk_gemm);  // PiNozCam A4 patch
+ XNN_INIT_ONCE_GUARD(qu8_gemm);
+ 
+ // Macros to log the microkernel names if and when they are registered.
+@@ -6733,6 +6735,44 @@ const struct xnn_gemm_config* xnn_init_qs8_qc8w_fc_gemm_config() {
+   return &qs8_qc8w_fc_gemm_config;
+ }
+ 
++// PiNozCam A4 patch: qs8-qc8w GEMM config for convolutions whose input
++// channels per group are far below the kernel's k block (kr * sr), e.g. the
++// 7x7 stem on 3 RGB channels. The IGEMM packs every kernel tap's channels
++// rounded up to kr * sr, so with the Cortex-A72 armv7 kernels (kr * sr = 8)
++// 3 channels become 8 and most of the multiply-accumulates are on zero
++// padding. This config keeps the normal one everywhere except on Cortex-A72
++// armv7, where it uses the kr = 1 NEONv8 MLAL lane kernels (no channel
++// padding). Same fp32 requantization, so the outputs are unchanged.
++static void init_qs8_qc8w_smallk_gemm_config(void) {
++  const struct xnn_gemm_config* base = xnn_init_qs8_qc8w_gemm_config();
++  assert(base != NULL);
++  qs8_qc8w_smallk_gemm_config = *base;
++  #if XNN_ARCH_ARM && XNN_ENABLE_ASSEMBLY
++    const struct xnn_hardware_config* hardware_config = xnn_init_hardware_config();
++    if (hardware_config->uarch[XNN_UARCH_INDEX] == xnn_uarch_cortex_a72 &&
++        base->nr == 8 && base->log2_kr + base->log2_sr == 3) {
++      memset(&qs8_qc8w_smallk_gemm_config.minmax, 0, sizeof(qs8_qc8w_smallk_gemm_config.minmax));
++      qs8_qc8w_smallk_gemm_config.minmax.gemm[XNN_MR_TO_INDEX(1)] = XNN_INIT_HMP_GEMM_UKERNEL(xnn_qs8_qc8w_gemm_minmax_fp32_ukernel_1x8__asm_aarch32_neonv8_mlal_lane_cortex_a35_prfm);
++      qs8_qc8w_smallk_gemm_config.minmax.gemm[XNN_MR_TO_INDEX(4)] = XNN_INIT_HMP_GEMM_UKERNEL(xnn_qs8_qc8w_gemm_minmax_fp32_ukernel_4x8__asm_aarch32_neonv8_mlal_lane_cortex_a53_prfm);
++      qs8_qc8w_smallk_gemm_config.minmax.igemm[XNN_MR_TO_INDEX(1)] = XNN_INIT_HMP_IGEMM_UKERNEL(xnn_qs8_qc8w_igemm_minmax_fp32_ukernel_1x8__asm_aarch32_neonv8_mlal_lane_cortex_a35_prfm);
++      qs8_qc8w_smallk_gemm_config.minmax.igemm[XNN_MR_TO_INDEX(4)] = XNN_INIT_HMP_IGEMM_UKERNEL(xnn_qs8_qc8w_igemm_minmax_fp32_ukernel_4x8__asm_aarch32_neonv8_mlal_lane_cortex_a53_prfm);
++      qs8_qc8w_smallk_gemm_config.init.qs8_qc8w = xnn_init_qs8_qc8w_conv_minmax_fp32_neonv8_params;
++      qs8_qc8w_smallk_gemm_config.mr = 4;
++      qs8_qc8w_smallk_gemm_config.nr = 8;
++      qs8_qc8w_smallk_gemm_config.log2_kr = 0;
++      qs8_qc8w_smallk_gemm_config.log2_sr = 0;
++    }
++  #endif  // XNN_ARCH_ARM && XNN_ENABLE_ASSEMBLY
++}
++
++const struct xnn_gemm_config* xnn_init_qs8_qc8w_smallk_gemm_config() {
++  if (xnn_init_hardware_config() == NULL) {
++    return NULL;
++  }
++  XNN_INIT_ONCE(qs8_qc8w_smallk_gemm);
++  return &qs8_qc8w_smallk_gemm_config;
++}
++
+ const struct xnn_gemm_config* xnn_init_qu8_gemm_config() {
+   if (xnn_init_hardware_config() == NULL) {
+     return NULL;
+diff --git a/src/operators/convolution-nhwc.c b/src/operators/convolution-nhwc.c
+index 77080934..5dc84e1e 100644
+--- a/src/operators/convolution-nhwc.c
++++ b/src/operators/convolution-nhwc.c
+@@ -1632,6 +1632,18 @@ static enum xnn_status select_gemm_config(
+       break;
+     case xnn_operator_type_convolution_nhwc_qc8:
+       context->gemm_config = xnn_init_qs8_qc8w_gemm_config();
++      // PiNozCam A4 patch: when at least half of every k block would be
++      // channel padding (e.g. 3 input channels, kr * sr = 8), use the
++      // small-k config if it has a smaller k block. Outputs are unchanged.
++      if (context->gemm_config != NULL && context->group_input_channels != 0) {
++        const uint32_t krsr_log2 = context->gemm_config->log2_kr + context->gemm_config->log2_sr;
++        if (context->group_input_channels * 2 <= ((size_t) 1 << krsr_log2)) {
++          const struct xnn_gemm_config* smallk = xnn_init_qs8_qc8w_smallk_gemm_config();
++          if (smallk != NULL && smallk->log2_kr + smallk->log2_sr < krsr_log2) {
++            context->gemm_config = smallk;
++          }
++        }
++      }
+       break;
+     case xnn_operator_type_convolution_nhwc_pqs8_qs8_qc8w:
+       context->gemm_config = xnn_init_pqs8_qc8w_gemm_config();
+diff --git a/src/xnnpack/config.h b/src/xnnpack/config.h
+index 3909d517..36e56858 100644
+--- a/src/xnnpack/config.h
++++ b/src/xnnpack/config.h
+@@ -419,6 +419,9 @@ XNN_INTERNAL const struct xnn_gemm_config* xnn_init_qs8_qc8w_gemm_config();
+ // xnn_init_qs8_qc8w_gemm_config() except on Cortex-A72 (armv7), where it uses
+ // the 2x8c4s2 / 1x8c4s2 NEONv8 MLAL kernels (kr=4, sr=2).
+ XNN_INTERNAL const struct xnn_gemm_config* xnn_init_qs8_qc8w_fc_gemm_config();
++// PiNozCam A4 patch: qs8-qc8w config for convolutions with very few input
++// channels per group (kr = 1 kernels on Cortex-A72 armv7, else the normal one).
++XNN_INTERNAL const struct xnn_gemm_config* xnn_init_qs8_qc8w_smallk_gemm_config();
+ XNN_INTERNAL const struct xnn_gemm_config* xnn_init_qu8_gemm_config();
+ 
+ XNN_INTERNAL const struct xnn_maxpool_config* xnn_init_f16_maxpool_config();

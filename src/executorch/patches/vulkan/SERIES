@@ -1,0 +1,15 @@
+# Vulkan-only ExecuTorch patches, applied in this order by both
+# bootstrap_vulkan_*.sh after upsample_nearest2d_2x_fastpath.patch and
+# q8ta_conv2d_pw_store_nvidia615.patch (V6). Each one must apply with
+# `git apply` at the ExecuTorch root on top of everything listed before it.
+# One file name per line; blank lines and lines starting with # are ignored.
+# An empty list builds the stock ExecuTorch Vulkan path plus V6.
+#
+# INT8 cooperative-matrix convolutions and load-time fusions (ExecuTorch
+# v1.6.0 4776f71b6f0daa5dfc7d758d5836fc1cc0d40154). No switch: each route and
+# fusion runs where the device supports it and falls back to the stock
+# ExecuTorch path everywhere else.
+0001-vulkan-int8-coopmat-device-capabilities.patch
+0002-vulkan-q8ta-conv2d-coopmat-routes.patch
+0003-vulkan-q8ta-load-time-fusions.patch
+0004-vulkan-q8ta-coopmat-tests.patch

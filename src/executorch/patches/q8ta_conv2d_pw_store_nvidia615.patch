@@ -1,0 +1,40 @@
+Vulkan int8 1x1 convolution: read the output tile through a local ivec4.
+
+NVIDIA Linux driver 615.71.09 (seen on RTX 5090) miscompiles the store loop
+of q8ta_conv2d_pw.glsl: a dynamic component read of int8_out_tile[m4][n4]
+inside the run-time bounded subtile_w loop returns 0 for components 1..3.
+Three of every four output columns become the zero point and the whole int8
+network gives one constant result for every frame. The SPIR-V is valid
+(spirv-val) and passes on Mesa lavapipe and on Jetson Orin (595.113).
+Copying the vector out of the array before the loop avoids the bug and gives
+the same output on drivers without it.
+
+Port for ExecuTorch v1.6.0 (4776f71b6f0daa5dfc7d758d5836fc1cc0d40154). The
+shader moved to glsl/convolution/conv2d/q8ta/ and the store loop is unchanged;
+the patch body is identical to the v1.3.1 one (e2f18eb). In v1.6.0 the shader
+feeds the q8ta_conv2d_pw, _unsigned, _unsigned_buffer and _fallback variants.
+
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/q8ta_conv2d_pw.glsl b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/q8ta_conv2d_pw.glsl
+index 6e258cb..a84d4c4 100644
+--- a/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/q8ta_conv2d_pw.glsl
++++ b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/q8ta_conv2d_pw.glsl
+@@ -353,11 +353,17 @@ void main() {
+       if (oc_block_idx + n4 < OC4) {
+         // Store individual ints from the ivec4
+         const int subtile_w_limit = min(4, W - mul_4(ow_block_idx + m4));
++        // Copy the tile vector out of the array before the loop. NVIDIA
++        // driver 615.71.09 miscompiles a dynamic component read of
++        // int8_out_tile[m4][n4] inside this run-time bounded loop:
++        // components 1..3 read back as 0, so 3 of every 4 output columns
++        // become the zero point and the network output is constant.
++        const ivec4 out_vec = int8_out_tile[m4][n4];
+         [[unroll]] for (int subtile_w = 0; subtile_w < subtile_w_limit; ++subtile_w) {
+           if (get_outer_packed_dim_block_size(outp_layout) == 1) {
+-            t_packed_int8_output[base_outp_buffer_idx + subtile_w * outp_w_stride] = int8_out_tile[m4][n4][subtile_w];
++            t_packed_int8_output[base_outp_buffer_idx + subtile_w * outp_w_stride] = out_vec[subtile_w];
+           } else {
+-            t_packed_int8_output[base_outp_buffer_idx + subtile_w] = int8_out_tile[m4][n4][subtile_w];
++            t_packed_int8_output[base_outp_buffer_idx + subtile_w] = out_vec[subtile_w];
+           }
+         }
+       }

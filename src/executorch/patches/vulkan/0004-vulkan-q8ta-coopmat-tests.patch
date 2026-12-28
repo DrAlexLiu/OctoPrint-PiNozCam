@@ -1,0 +1,936 @@
+Vulkan: GPU tests for the int8 cooperative-matrix q8ta routes and fusions.
+
+PiNozCam patch 4/4. backends/vulkan/test/custom_ops/q8ta_conv2d_coopmat_test
+builds each case twice, once with int8 cooperative matrices hidden by the
+test-only capability override (the automatic fallback: the stock path) and
+once as the device is, and requires bit-identical outputs: the A720
+detector shapes (im2col, pointwise, stem), extra geometries (strides,
+padding, dilation, channel and K tails, M tails, batch 2, 4W4C/4C1W
+layouts, no bias), shapes that must stay on the stock path, the fusion
+pass staying off without the capability, and the fusion builders (the
+fused add is expected wherever the add-form probe found an order; the
+test prints the chosen form). Decimal quantization
+scales and a tie-stress data set put many values exactly on rounding ties.
+On a device without int8 cooperative matrices (e.g. lavapipe in CI) every
+case must show the stock kernels, which checks the fallback.
+
+diff --git a/backends/vulkan/test/custom_ops/q8ta_conv2d_coopmat_test.cpp b/backends/vulkan/test/custom_ops/q8ta_conv2d_coopmat_test.cpp
+new file mode 100644
+index 0000000..2fbb07c
+--- /dev/null
++++ b/backends/vulkan/test/custom_ops/q8ta_conv2d_coopmat_test.cpp
+@@ -0,0 +1,892 @@
++/*
++ * Copyright (c) PiNozCam contributors.
++ * All rights reserved.
++ *
++ * This source code is licensed under the BSD-style license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++// GPU tests of the int8 cooperative-matrix q8ta convolution routes and the
++// load-time fusion builders. Every case builds the same graph twice, once
++// with int8 cooperative matrices hidden from the adapter (the test-only
++// capability override: every route and fusion takes its automatic fallback,
++// the stock ExecuTorch path) and once as the device is, runs both on
++// identical inputs and requires the outputs to be bit-identical. The dequantized float output is compared; dequantization is
++// injective for a fixed scale and zero point, so this compares the int8
++// tensors.
++//
++// Each case also states whether the route should be taken. On a device
++// without int8 cooperative matrices (e.g. lavapipe in CI) every case must
++// show the stock kernels in the second graph too, which checks the
++// fallback.
++// Runs on any Vulkan device.
++
++#include <executorch/backends/vulkan/runtime/api/api.h>
++#include <executorch/backends/vulkan/runtime/graph/ComputeGraph.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/OperatorRegistry.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/Q8taFused.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/Q8taQuantizeDequantize.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.h>
++
++#include <gtest/gtest.h>
++
++#include <cstring>
++#include <functional>
++#include <optional>
++#include <random>
++#include <sstream>
++#include <string>
++#include <vector>
++
++namespace vkcompute {
++namespace {
++
++vkapi::Adapter& adapter() {
++  return *api::context()->adapter_ptr();
++}
++
++// With stock == true, hides int8 cooperative matrices from the adapter for
++// the lifetime of the object (graph build and run), so every route and fusion
++// falls back to the stock ExecuTorch path, as on a device without them.
++class ScopedStockPath final {
++ public:
++  explicit ScopedStockPath(const bool stock) {
++    if (stock) {
++      override_.emplace(
++          &adapter(),
++          vkapi::AdapterCapabilityOverrides::without_int8_cooperative_matrix());
++    }
++  }
++
++ private:
++  std::optional<vkapi::ScopedAdapterCapabilityOverride> override_;
++};
++
++// Shared memory of the largest tile (m64n128k64): two (A + B) panel stages.
++bool device_has_coopmat_route() {
++  return q8ta_coopmat_device_supported(adapter(), 30720u);
++}
++
++// Add epilogue form chosen by the probe for this device (-1: no add fusion).
++int q8ta_add_form() {
++  if (!device_has_coopmat_route()) {
++    return -1;
++  }
++  GraphConfig config;
++  ComputeGraph graph(config);
++  return q8ta_add_epilogue_form(graph);
++}
++
++std::vector<float> rand_f(size_t n, unsigned seed, float lo, float hi) {
++  std::mt19937 gen(seed);
++  std::uniform_real_distribution<float> dist(lo, hi);
++  std::vector<float> v(n);
++  for (float& x : v) {
++    x = dist(gen);
++  }
++  return v;
++}
++
++std::vector<int8_t> rand_i8(size_t n, unsigned seed) {
++  std::mt19937 gen(seed);
++  std::uniform_int_distribution<int> dist(-127, 127);
++  std::vector<int8_t> v(n);
++  for (int8_t& x : v) {
++    x = static_cast<int8_t>(dist(gen));
++  }
++  return v;
++}
++
++int64_t out_dim(int64_t in, int64_t k, int64_t s, int64_t p, int64_t d) {
++  return (in + 2 * p - d * (k - 1) - 1) / s + 1;
++}
++
++int64_t align4(int64_t v) {
++  return (v + 3) / 4 * 4;
++}
++
++struct ConvCase {
++  std::string name;
++  int64_t N, IC, H, W, OC, KH, KW, SH, SW, PH, PW, DH, DW;
++  bool bias;
++  bool relu;
++  utils::GPUMemoryLayout in_layout;
++  utils::GPUMemoryLayout out_layout;
++  // Registered op that receives the conv args.
++  std::string op;
++  // The route should be taken on a device that supports it.
++  bool expect_route;
++};
++
++std::string describe(const ConvCase& c) {
++  std::ostringstream os;
++  os << c.name << " N" << c.N << " IC" << c.IC << " " << c.H << "x" << c.W
++     << " OC" << c.OC << " k" << c.KH << "x" << c.KW << " s" << c.SH << "x"
++     << c.SW << " p" << c.PH << "x" << c.PW << " d" << c.DH << "x" << c.DW
++     << (c.bias ? " bias" : "") << (c.relu ? " relu" : "") << " in "
++     << (c.in_layout == utils::kPackedInt8_4W4C ? "4W4C" : "4C1W") << " out "
++     << (c.out_layout == utils::kPackedInt8_4W4C ? "4W4C" : "4C1W") << " "
++     << c.op;
++  return os.str();
++}
++
++// Host data shared by both graphs of a case (kept alive across prepack).
++// The quantization scales are short decimals on purpose: many results then
++// land exactly halfway between two int8 levels, which checks that the routes
++// break rounding ties exactly like the stock shaders.
++struct ConvData {
++  std::vector<float> x;
++  std::vector<int8_t> w;
++  std::vector<int32_t> sums;
++  std::vector<float> scales;
++  std::vector<float> bias;
++  float in_scale = 0.02f;
++  int32_t in_zp = 3;
++  float out_scale = 0.05f;
++  int32_t out_zp = -5;
++};
++
++// tie_stress: decimal weight scales and biases that are multiples of half the
++// output scale, so many accumulators land exactly on a rounding tie of the
++// output quantization.
++ConvData make_data(const ConvCase& c, unsigned seed, bool tie_stress = false) {
++  ConvData d;
++  d.x = rand_f(c.N * c.IC * c.H * c.W, seed, -2.7f, 2.4f);
++  const int64_t krow = align4(c.IC * c.KH * c.KW);
++  d.w = rand_i8(c.OC * krow, seed + 1);
++  for (int64_t o = 0; o < c.OC; ++o) {
++    // Padded K entries are zero, as produced by the Vulkan quantizer.
++    for (int64_t k = c.IC * c.KH * c.KW; k < krow; ++k) {
++      d.w[o * krow + k] = 0;
++    }
++    int32_t s = 0;
++    for (int64_t k = 0; k < krow; ++k) {
++      s += d.w[o * krow + k];
++    }
++    d.sums.push_back(s);
++  }
++  d.scales = rand_f(c.OC, seed + 2, 0.0005f, 0.004f);
++  d.bias = rand_f(c.OC, seed + 3, -0.5f, 0.5f);
++  if (tie_stress) {
++    for (int64_t o = 0; o < c.OC; ++o) {
++      d.scales[o] = 0.002f;
++      d.bias[o] = 0.025f * static_cast<float>(o % 7 - 3);
++    }
++  }
++  return d;
++}
++
++struct Result {
++  std::vector<float> out;
++  std::vector<std::string> kernels;
++};
++
++bool uses_coopmat(const Result& r) {
++  for (const std::string& k : r.kernels) {
++    if (k.find("q8ta_conv2d_coopmat") == 0 || k.find("q8ta_fused_") == 0) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// Empty when bit-identical, else the mismatch count and the first mismatch.
++std::string first_mismatch(
++    const std::vector<float>& a,
++    const std::vector<float>& b) {
++  size_t n = 0;
++  size_t first = 0;
++  for (size_t i = 0; i < a.size() && i < b.size(); ++i) {
++    if (std::memcmp(&a[i], &b[i], sizeof(float)) != 0) {
++      if (n++ == 0) {
++        first = i;
++      }
++    }
++  }
++  if (n == 0 && a.size() == b.size()) {
++    return "";
++  }
++  std::ostringstream os;
++  os << n << " of " << a.size() << " values differ; first at " << first
++     << ": stock " << a[first] << " vs route " << b[first];
++  return os.str();
++}
++
++std::string kernel_list(const Result& r) {
++  std::string s;
++  for (const std::string& k : r.kernels) {
++    s += k + " ";
++  }
++  return s;
++}
++
++// Conv argument list in the order of the q8ta conv ops.
++struct ConvRefs {
++  std::vector<ValueRef> args;
++};
++
++ConvRefs add_conv_refs(
++    ComputeGraph& graph,
++    const ConvCase& c,
++    ConvData& d,
++    const ValueRef packed_in,
++    const ValueRef packed_out) {
++  const int64_t krow = align4(c.IC * c.KH * c.KW);
++  const ValueRef w = graph.add_tensorref({c.OC, krow}, vkapi::kChar, d.w.data());
++  const ValueRef sums =
++      graph.add_tensorref({c.OC}, vkapi::kInt, d.sums.data());
++  const ValueRef scales =
++      graph.add_tensorref({c.OC}, vkapi::kFloat, d.scales.data());
++  const ValueRef bias = c.bias
++      ? graph.add_tensorref({c.OC}, vkapi::kFloat, d.bias.data())
++      : graph.add_none();
++  ConvRefs r;
++  r.args = {
++      packed_in,
++      graph.add_scalar<double>(d.in_scale),
++      graph.add_scalar<int64_t>(d.in_zp),
++      w,
++      sums,
++      scales,
++      graph.add_scalar<double>(d.out_scale),
++      graph.add_scalar<int64_t>(d.out_zp),
++      bias,
++      graph.add_scalar_list<int64_t>({c.KH, c.KW}),
++      graph.add_scalar_list<int64_t>({c.SH, c.SW}),
++      graph.add_scalar_list<int64_t>({c.PH, c.PW}),
++      graph.add_scalar_list<int64_t>({c.DH, c.DW}),
++      graph.add_scalar<int64_t>(1),
++      graph.add_string(c.relu ? "relu" : "none"),
++      packed_out};
++  return r;
++}
++
++Result finish(
++    ComputeGraph& graph,
++    const IOValueRef& in,
++    const std::vector<float>& x,
++    const ValueRef fp_out) {
++  const ValueRef staging_out = graph.set_output_tensor(fp_out);
++  graph.prepare();
++  graph.prepack();
++  graph.maybe_cast_and_copy_into_staging(
++      in.staging, x.data(), x.size(), vkapi::kFloat);
++  graph.execute();
++  Result r;
++  r.out.resize(graph.numel_of(fp_out));
++  graph.maybe_cast_and_copy_from_staging(
++      staging_out, r.out.data(), r.out.size(), vkapi::kFloat);
++  for (const auto& node : graph.execute_nodes()) {
++    r.kernels.push_back(node->name());
++  }
++  return r;
++}
++
++Result run_conv(const ConvCase& c, ConvData& d, const bool stock) {
++  ScopedStockPath scoped(stock);
++  GraphConfig config;
++  ComputeGraph graph(config);
++  const int64_t OH = out_dim(c.H, c.KH, c.SH, c.PH, c.DH);
++  const int64_t OW = out_dim(c.W, c.KW, c.SW, c.PW, c.DW);
++  const IOValueRef in = graph.add_input_tensor(
++      {c.N, c.IC, c.H, c.W},
++      vkapi::kFloat,
++      utils::kTexture3D,
++      utils::kChannelsPacked);
++  const ValueRef q_in = graph.add_tensor(
++      {c.N, c.IC, c.H, c.W}, vkapi::kInt8x4, utils::kBuffer, c.in_layout);
++  const ValueRef q_out = graph.add_tensor(
++      {c.N, c.OC, OH, OW}, vkapi::kInt8x4, utils::kBuffer, c.out_layout);
++  const ValueRef fp_out = graph.add_tensor(
++      {c.N, c.OC, OH, OW},
++      vkapi::kFloat,
++      utils::kTexture3D,
++      utils::kChannelsPacked);
++  ConvRefs refs = add_conv_refs(graph, c, d, q_in, q_out);
++  add_q8ta_quantize_node(graph, in.value, refs.args[1], refs.args[2], q_in);
++  VK_GET_OP_FN(c.op)(graph, refs.args);
++  add_q8ta_dequantize_node(graph, q_out, refs.args[6], refs.args[7], fp_out);
++  return finish(graph, in, d.x, fp_out);
++}
++
++void check_case_data(const ConvCase& c, const bool tie_stress) {
++  SCOPED_TRACE(describe(c) + (tie_stress ? " (tie stress)" : ""));
++  ConvData d = make_data(c, 1234u, tie_stress);
++  const Result stock = run_conv(c, d, true);
++  const Result opt = run_conv(c, d, false);
++  EXPECT_FALSE(uses_coopmat(stock)) << kernel_list(stock);
++  const bool expect = c.expect_route && device_has_coopmat_route();
++  EXPECT_EQ(uses_coopmat(opt), expect) << kernel_list(opt);
++  ASSERT_EQ(stock.out.size(), opt.out.size());
++  EXPECT_EQ(first_mismatch(stock.out, opt.out), "");
++}
++
++void check_case(const ConvCase& c) {
++  check_case_data(c, false);
++  check_case_data(c, true);
++}
++
++constexpr utils::GPUMemoryLayout k4C1W = utils::kPackedInt8_4C1W;
++constexpr utils::GPUMemoryLayout k4W4C = utils::kPackedInt8_4W4C;
++const std::string kIm2col = "et_vk.q8ta_conv2d_im2col.default";
++const std::string kPw = "et_vk.q8ta_conv2d_pw.default";
++const std::string kGeneral = "et_vk.q8ta_conv2d_general.default";
++const std::string kAuto = "et_vk.q8ta_conv2d.default";
++
++ConvCase conv(
++    const std::string& name,
++    int64_t IC,
++    int64_t H,
++    int64_t W,
++    int64_t OC,
++    int64_t K,
++    int64_t S,
++    int64_t P,
++    const std::string& op = kIm2col,
++    bool expect = true) {
++  return {name, 1, IC, H, W, OC, K, K, S, S, P, P, 1, 1, true, true, k4C1W,
++          k4C1W, op, expect};
++}
++
++ConvCase pw(
++    const std::string& name,
++    int64_t IC,
++    int64_t H,
++    int64_t W,
++    int64_t OC,
++    utils::GPUMemoryLayout in_layout = k4W4C,
++    bool expect = true) {
++  return {name, 1, IC, H, W, OC, 1, 1, 1, 1, 0, 0, 1, 1, true, false,
++          in_layout, k4C1W, kPw, expect};
++}
++
++//
++// A720 detector shapes (1280x736 input), one case per distinct geometry.
++//
++
++TEST(Q8taConv2dCoopmatTest, A720Im2colConvolutions) {
++  const std::vector<ConvCase> cases = {
++      conv("res2 3x3", 64, 184, 320, 64, 3, 1, 1),
++      conv("res3 3x3 s2", 128, 184, 320, 128, 3, 2, 1),
++      conv("res3 3x3", 128, 92, 160, 128, 3, 1, 1),
++      conv("res4 3x3 s2", 256, 92, 160, 256, 3, 2, 1),
++      conv("res4 3x3", 256, 46, 80, 256, 3, 1, 1),
++      conv("res5 3x3 s2", 512, 46, 80, 512, 3, 2, 1),
++      conv("res5 3x3", 512, 23, 40, 512, 3, 1, 1),
++      conv("res3 downsample 1x1 s2", 256, 184, 320, 512, 1, 2, 0),
++      conv("res4 downsample 1x1 s2", 512, 92, 160, 1024, 1, 2, 0),
++      conv("res5 downsample 1x1 s2", 1024, 46, 80, 2048, 1, 2, 0),
++      conv("fpn out 3x3 P3", 256, 92, 160, 256, 3, 1, 1),
++      conv("fpn P6 3x3 s2", 2048, 23, 40, 256, 3, 2, 1),
++      conv("fpn P7 3x3 s2", 256, 12, 20, 256, 3, 2, 1),
++      conv("head 3x3 P7", 256, 6, 10, 256, 3, 1, 1),
++      conv("head cls P3", 256, 92, 160, 9, 3, 1, 1),
++      conv("head box P5", 256, 23, 40, 36, 3, 1, 1),
++      conv("head cls P7", 256, 6, 10, 9, 3, 1, 1),
++  };
++  for (const ConvCase& c : cases) {
++    check_case(c);
++  }
++}
++
++TEST(Q8taConv2dCoopmatTest, A720PointwiseConvolutions) {
++  const std::vector<ConvCase> cases = {
++      pw("res2 reduce", 64, 184, 320, 64),
++      pw("res2 expand", 64, 184, 320, 256),
++      pw("res2 downsample", 64, 184, 320, 256),
++      pw("res2 reduce 256", 256, 184, 320, 64),
++      pw("res3 reduce", 256, 184, 320, 128),
++      pw("res3 expand", 128, 92, 160, 512),
++      pw("res4 expand", 256, 46, 80, 1024),
++      pw("res5 reduce", 2048, 23, 40, 512),
++      pw("fpn lateral P5", 2048, 23, 40, 256),
++  };
++  for (const ConvCase& c : cases) {
++    check_case(c);
++  }
++}
++
++TEST(Q8taConv2dCoopmatTest, A720Stem) {
++  ConvCase c{"stem 7x7 s2", 1, 3, 736, 1280, 64, 7, 7, 2, 2, 3, 3, 1, 1,
++             true, true, k4C1W, k4C1W, kGeneral, true};
++  check_case(c);
++}
++
++//
++// Other geometries: strides, padding, dilation, channel and K tails, M tails,
++// batch, layouts, no bias.
++//
++
++TEST(Q8taConv2dCoopmatTest, Im2colGeometries) {
++  std::vector<ConvCase> cases = {
++      conv("stride 3 pad 2", 32, 37, 53, 40, 3, 3, 2),
++      conv("5x5 pad 2", 16, 31, 29, 24, 5, 1, 2),
++      conv("1x7 kernel", 48, 20, 33, 64, 1, 1, 0),
++      conv("OC tail 30", 64, 19, 23, 30, 3, 1, 1),
++      conv("OC tail 1", 64, 9, 11, 1, 3, 1, 1),
++      conv("K tail: IC 48 (12 blocks per tap)", 48, 15, 17, 64, 3, 1, 1),
++      conv("IC 16 smallest", 16, 40, 40, 72, 3, 2, 1),
++      conv("many row tiles, OC 64", 64, 130, 70, 64, 3, 1, 1),
++      conv("large OC tile", 128, 40, 64, 256, 3, 1, 1),
++  };
++  ConvCase dil = conv("dilation 2", 32, 25, 27, 32, 3, 1, 2);
++  dil.DH = dil.DW = 2;
++  cases.push_back(dil);
++  ConvCase nb = conv("no bias, no relu", 64, 21, 22, 48, 3, 2, 1);
++  nb.bias = false;
++  nb.relu = false;
++  cases.push_back(nb);
++  ConvCase batch = conv("batch 2", 32, 17, 19, 40, 3, 1, 1);
++  batch.N = 2;
++  cases.push_back(batch);
++  ConvCase rect = conv("asymmetric stride/pad", 32, 24, 30, 32, 3, 1, 1);
++  rect.SH = 2;
++  rect.PW = 0;
++  cases.push_back(rect);
++  ConvCase out4w4c = conv("4W4C output", 64, 20, 24, 64, 3, 1, 1);
++  out4w4c.out_layout = k4W4C;
++  cases.push_back(out4w4c);
++  for (const ConvCase& c : cases) {
++    check_case(c);
++  }
++}
++
++TEST(Q8taConv2dCoopmatTest, PointwiseGeometries) {
++  std::vector<ConvCase> cases = {
++      pw("M tail (W 4k, H odd)", 64, 13, 20, 64),
++      pw("OC tail 36", 256, 23, 40, 36),
++      pw("OC tail 9", 128, 12, 20, 9),
++      pw("IC 16", 16, 32, 32, 128),
++      pw("K > 128, OC 512 large tile", 512, 40, 64, 512),
++  };
++  ConvCase out4w4c = pw("4W4C output", 64, 16, 20, 72);
++  out4w4c.out_layout = k4W4C;
++  cases.push_back(out4w4c);
++  ConvCase batch = pw("batch 2", 64, 10, 12, 64);
++  batch.N = 2;
++  cases.push_back(batch);
++  ConvCase relu = pw("relu, no bias", 128, 8, 16, 64);
++  relu.relu = true;
++  relu.bias = false;
++  cases.push_back(relu);
++  for (const ConvCase& c : cases) {
++    check_case(c);
++  }
++}
++
++TEST(Q8taConv2dCoopmatTest, StemGeometries) {
++  std::vector<ConvCase> cases;
++  for (int64_t ic : {1, 2, 3, 5, 6, 7}) {
++    // W_out = 128: staged gather for IC <= 4, per-block gather otherwise.
++    cases.push_back({"stem IC " + std::to_string(ic), 1, ic, 64, 256, 32, 7, 7,
++                     2, 2, 3, 3, 1, 1, true, true, k4C1W, k4C1W, kGeneral,
++                     true});
++  }
++  cases.push_back({"stem W_out not multiple of 64 (per-block gather)", 1, 3,
++                   45, 99, 24, 3, 3, 1, 1, 1, 1, 1, 1, true, false, k4C1W,
++                   k4C1W, kGeneral, true});
++  cases.push_back({"stem 5x5 dilation 2", 1, 3, 40, 128, 16, 5, 5, 1, 1, 4, 4,
++                   2, 2, false, true, k4C1W, k4C1W, kGeneral, true});
++  cases.push_back({"stem batch 2, 4W4C input", 2, 3, 32, 128, 16, 3, 3, 1, 1,
++                   1, 1, 1, 1, true, true, k4W4C, k4C1W, kGeneral, true});
++  for (const ConvCase& c : cases) {
++    check_case(c);
++  }
++}
++
++//
++// Shapes the routes must leave to the stock path.
++//
++
++TEST(Q8taConv2dCoopmatTest, FallbackGeometries) {
++  const std::vector<ConvCase> cases = {
++      // in_channels_per_group % 16 != 0 (im2col route).
++      conv("IC 8", 8, 20, 20, 32, 3, 1, 1, kIm2col, false),
++      conv("IC 36", 36, 20, 20, 32, 3, 1, 1, kIm2col, false),
++      // 4W4C input on the im2col route.
++      {"im2col 4W4C input", 1, 32, 20, 24, 32, 3, 3, 1, 1, 1, 1, 1, 1, true,
++       true, k4W4C, k4C1W, kIm2col, false},
++      // Pointwise: 4W4C input with W % 4 != 0, IC % 16 != 0.
++      pw("pw 4W4C W 21", 64, 15, 21, 64, k4W4C, false),
++      pw("pw IC 24", 24, 16, 16, 32, k4W4C, false),
++      // Stem route only takes IC % 4 != 0; IC 8 stays direct.
++      {"direct IC 8", 1, 8, 20, 20, 16, 3, 3, 1, 1, 1, 1, 1, 1, true, true,
++       k4C1W, k4C1W, kGeneral, false},
++  };
++  for (const ConvCase& c : cases) {
++    check_case(c);
++  }
++}
++
++// The registered auto-routing op takes the routes where the stock route
++// chooses im2col.
++TEST(Q8taConv2dCoopmatTest, AutoRoutedConvolution) {
++  check_case(conv("auto op, im2col heuristic", 64, 40, 48, 64, 3, 1, 1, kAuto));
++}
++
++// On a device with int8 cooperative matrices, hiding the capability around
++// both graphs must give the stock kernels and the same output (the nested
++// override of the reference graph restores the outer one).
++TEST(Q8taConv2dCoopmatTest, CapabilityOverrideFallsBack) {
++  vkapi::ScopedAdapterCapabilityOverride no_coopmat(
++      &adapter(),
++      vkapi::AdapterCapabilityOverrides::without_int8_cooperative_matrix());
++  check_case(
++      conv("override: res4 3x3", 256, 46, 80, 256, 3, 1, 1, kIm2col, false));
++  check_case(pw("override: pw", 256, 46, 80, 256, k4W4C, false));
++  ConvCase stem{"override: stem", 1, 3, 64, 256, 32, 7, 7, 2, 2, 3, 3, 1, 1,
++                true, true, k4C1W, k4C1W, kGeneral, false};
++  check_case(stem);
++}
++
++//
++// Fusion builders
++//
++
++// Pointwise conv + q8ta_add. mode 1: other operand of the same size; mode 2:
++// other operand = quantize(upsample_nearest2d(dequantize(x))) with x half the
++// size (FPN). conv_first: conv result is operand a of the add. clone: the pw
++// input is a 4W4C clone of a 4C1W tensor and the fused node reads the source.
++struct AddCase {
++  std::string name;
++  int64_t IC, H, W, OC;
++  int mode;
++  bool conv_first;
++  bool clone;
++  float alpha;
++  bool expect_route;
++};
++
++Result run_pw_add(const AddCase& a, bool fused) {
++  ScopedStockPath scoped(!fused);
++  GraphConfig config;
++  ComputeGraph graph(config);
++  ConvCase c = pw(a.name, a.IC, a.H, a.W, a.OC);
++  ConvData d = make_data(c, 77u);
++  const int64_t rH = a.mode == 2 ? a.H / 2 : a.H;
++  const int64_t rW = a.mode == 2 ? a.W / 2 : a.W;
++  // Float inputs of the conv operand and of the residual operand.
++  const IOValueRef in_r = graph.add_input_tensor(
++      {1, a.OC, rH, rW}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  const IOValueRef in_c = graph.add_input_tensor(
++      {1, a.IC, a.H, a.W}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  // The stock q8ta_conv2d_pw reads 4W4C; with clone, the source is 4C1W.
++  const ValueRef q_src = graph.add_tensor(
++      {1, a.IC, a.H, a.W},
++      vkapi::kInt8x4,
++      utils::kBuffer,
++      a.clone ? k4C1W : k4W4C);
++  const ValueRef q_in = a.clone
++      ? graph.add_tensor({1, a.IC, a.H, a.W}, vkapi::kInt8x4, utils::kBuffer, k4W4C)
++      : q_src;
++  const ValueRef q_conv = graph.add_tensor(
++      {1, a.OC, a.H, a.W}, vkapi::kInt8x4, utils::kBuffer, k4C1W);
++  const ValueRef q_r = graph.add_tensor(
++      {1, a.OC, rH, rW}, vkapi::kInt8x4, utils::kBuffer, k4C1W);
++  const ValueRef q_out = graph.add_tensor(
++      {1, a.OC, a.H, a.W}, vkapi::kInt8x4, utils::kBuffer, k4C1W);
++  const ValueRef fp_out = graph.add_tensor(
++      {1, a.OC, a.H, a.W}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  ConvRefs refs = add_conv_refs(graph, c, d, q_in, q_conv);
++  add_q8ta_quantize_node(graph, in_c.value, refs.args[1], refs.args[2], q_src);
++  const ValueRef r_scale = graph.add_scalar<double>(0.03);
++  const ValueRef r_zp = graph.add_scalar<int64_t>(-7);
++  add_q8ta_quantize_node(graph, in_r.value, r_scale, r_zp, q_r);
++  if (a.clone) {
++    VK_GET_OP_FN("aten.clone.default")(
++        graph, {q_src, graph.add_none(), q_in});
++  }
++  // Upsample chain (mode 2): dequantize -> upsample 2x -> quantize.
++  ValueRef other = q_r;
++  std::vector<ValueRef> deq_args, up_args, q_args;
++  if (a.mode == 2) {
++    const ValueRef f = graph.add_tensor(
++        {1, a.OC, rH, rW}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++    const ValueRef g = graph.add_tensor(
++        {1, a.OC, a.H, a.W}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++    other = graph.add_tensor(
++        {1, a.OC, a.H, a.W}, vkapi::kInt8x4, utils::kBuffer, k4C1W);
++    const ValueRef qmin = graph.add_scalar<int64_t>(-128);
++    const ValueRef qmax = graph.add_scalar<int64_t>(127);
++    const ValueRef dtype = graph.add_scalar<int64_t>(1);
++    deq_args = {q_r, r_scale, r_zp, qmin, qmax, dtype, graph.add_none(), f};
++    up_args = {f, graph.add_none(), graph.add_scalar_list<double>({2.0, 2.0}), g};
++    q_args = {g, graph.add_scalar<double>(0.035), graph.add_scalar<int64_t>(4),
++              qmin, qmax, dtype, other};
++  }
++  const ValueRef alpha = graph.add_scalar<double>(a.alpha);
++  std::vector<ValueRef> add_args = a.conv_first
++      ? std::vector<ValueRef>{q_conv, other, refs.args[6], refs.args[7],
++                              a.mode == 2 ? q_args[1] : r_scale,
++                              a.mode == 2 ? q_args[2] : r_zp,
++                              graph.add_scalar<double>(0.06),
++                              graph.add_scalar<int64_t>(2), alpha, q_out}
++      : std::vector<ValueRef>{other, q_conv,
++                              a.mode == 2 ? q_args[1] : r_scale,
++                              a.mode == 2 ? q_args[2] : r_zp,
++                              refs.args[6], refs.args[7],
++                              graph.add_scalar<double>(0.06),
++                              graph.add_scalar<int64_t>(2), alpha, q_out};
++  bool built_fused = false;
++  if (fused) {
++    built_fused = q8ta_conv2d_pw_coopmat_fused(
++        graph,
++        refs.args,
++        a.clone ? q_src : kDummyValueRef,
++        &add_args,
++        a.mode == 2 ? &deq_args : nullptr,
++        a.mode == 2 ? &up_args : nullptr,
++        a.mode == 2 ? &q_args : nullptr);
++  }
++  if (!built_fused) {
++    VK_GET_OP_FN(kPw)(graph, refs.args);
++    if (a.mode == 2) {
++      VK_GET_OP_FN("quantized_decomposed.dequantize_per_tensor.default")(
++          graph, deq_args);
++      VK_GET_OP_FN("aten.upsample_nearest2d.vec")(graph, up_args);
++      VK_GET_OP_FN("quantized_decomposed.quantize_per_tensor.default")(
++          graph, q_args);
++    }
++    VK_GET_OP_FN("et_vk.q8ta_add.default")(graph, add_args);
++  }
++  add_q8ta_dequantize_node(
++      graph, q_out, add_args[6], add_args[7], fp_out);
++  const ValueRef staging_out = graph.set_output_tensor(fp_out);
++  graph.prepare();
++  graph.prepack();
++  const std::vector<float> xc = rand_f(a.IC * a.H * a.W, 5u, -2.5f, 2.5f);
++  const std::vector<float> xr = rand_f(a.OC * rH * rW, 6u, -3.0f, 3.0f);
++  graph.maybe_cast_and_copy_into_staging(
++      in_c.staging, xc.data(), xc.size(), vkapi::kFloat);
++  graph.maybe_cast_and_copy_into_staging(
++      in_r.staging, xr.data(), xr.size(), vkapi::kFloat);
++  graph.execute();
++  Result r;
++  r.out.resize(graph.numel_of(fp_out));
++  graph.maybe_cast_and_copy_from_staging(
++      staging_out, r.out.data(), r.out.size(), vkapi::kFloat);
++  for (const auto& node : graph.execute_nodes()) {
++    r.kernels.push_back(node->name());
++  }
++  return r;
++}
++
++bool has_kernel(const Result& r, const std::string& name) {
++  for (const std::string& k : r.kernels) {
++    if (k == name) {
++      return true;
++    }
++  }
++  return false;
++}
++
++void check_add_case(const AddCase& a) {
++  SCOPED_TRACE(a.name);
++  const Result stock = run_pw_add(a, false);
++  const Result fused = run_pw_add(a, true);
++  // The fused add is built where the probe found a bit-exact add form.
++  const bool expect = a.expect_route && device_has_coopmat_route() &&
++      q8ta_add_form() >= 0;
++  // Fused: one conv node writes the sum, no q8ta_add_buffer dispatch.
++  EXPECT_EQ(!has_kernel(fused, "q8ta_add_buffer"), expect)
++      << kernel_list(fused);
++  EXPECT_EQ(uses_coopmat(fused), device_has_coopmat_route())
++      << kernel_list(fused);
++  ASSERT_EQ(stock.out.size(), fused.out.size());
++  EXPECT_EQ(first_mismatch(stock.out, fused.out), "");
++}
++
++TEST(Q8taConv2dCoopmatTest, FusedPointwiseAdd) {
++  const std::vector<AddCase> cases = {
++      {"A720 res2 conv + add (conv is a)", 64, 184, 320, 256, 1, true, false,
++       1.0f, true},
++      {"conv + add (conv is b)", 128, 46, 80, 512, 1, false, false, 1.0f,
++       true},
++      {"conv + add, OC tail", 64, 12, 20, 36, 1, true, false, 1.0f, true},
++      {"A720 FPN lateral + 2x upsample add, clone source", 1024, 46, 80, 256,
++       2, true, true, 1.0f, true},
++      {"FPN without clone", 512, 46, 80, 256, 2, false, false, 1.0f, true},
++      {"clone + conv + add", 256, 23, 40, 128, 1, true, true, 1.0f, true},
++      {"alpha != 1 stays stock", 64, 12, 20, 64, 1, true, false, 0.5f,
++       false},
++  };
++  for (const AddCase& a : cases) {
++    check_add_case(a);
++  }
++}
++
++// dequantize -> max_pool2d_with_indices -> quantize as one int8 max pool.
++Result run_pool(
++    int64_t C,
++    int64_t H,
++    int64_t W,
++    int64_t k,
++    int64_t s,
++    int64_t p,
++    bool fused) {
++  GraphConfig config;
++  ComputeGraph graph(config);
++  const int64_t OH = (H + 2 * p - k) / s + 1;
++  const int64_t OW = (W + 2 * p - k) / s + 1;
++  const IOValueRef in = graph.add_input_tensor(
++      {1, C, H, W}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  const ValueRef q_in =
++      graph.add_tensor({1, C, H, W}, vkapi::kInt8x4, utils::kBuffer, k4C1W);
++  const ValueRef f = graph.add_tensor(
++      {1, C, H, W}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  const ValueRef po = graph.add_tensor(
++      {1, C, OH, OW}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  const ValueRef idx = graph.add_tensor(
++      {1, C, OH, OW}, vkapi::kInt, utils::kTexture3D, utils::kChannelsPacked);
++  const ValueRef q_out =
++      graph.add_tensor({1, C, OH, OW}, vkapi::kInt8x4, utils::kBuffer, k4W4C);
++  const ValueRef fp_out = graph.add_tensor(
++      {1, C, OH, OW}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  const ValueRef s1 = graph.add_scalar<double>(0.04);
++  const ValueRef z1 = graph.add_scalar<int64_t>(-9);
++  const ValueRef s2 = graph.add_scalar<double>(0.05);
++  const ValueRef z2 = graph.add_scalar<int64_t>(6);
++  const ValueRef qmin = graph.add_scalar<int64_t>(-128);
++  const ValueRef qmax = graph.add_scalar<int64_t>(127);
++  const ValueRef dtype = graph.add_scalar<int64_t>(1);
++  add_q8ta_quantize_node(graph, in.value, s1, z1, q_in);
++  std::vector<ValueRef> deq = {q_in, s1, z1, qmin, qmax, dtype, graph.add_none(), f};
++  std::vector<ValueRef> pool = {
++      f,
++      graph.add_scalar_list<int64_t>({k, k}),
++      graph.add_scalar_list<int64_t>({s, s}),
++      graph.add_scalar_list<int64_t>({p, p}),
++      graph.add_scalar_list<int64_t>({1, 1}),
++      graph.add_scalar<bool>(false),
++      graph.add_value_list({po, idx})};
++  std::vector<ValueRef> q = {po, s2, z2, qmin, qmax, dtype, q_out};
++  bool done = false;
++  if (fused) {
++    done = q8ta_fused_max_pool2d(graph, deq, pool, q);
++  }
++  if (!done) {
++    VK_GET_OP_FN("quantized_decomposed.dequantize_per_tensor.default")(graph, deq);
++    VK_GET_OP_FN("aten.max_pool2d_with_indices.default")(graph, pool);
++    VK_GET_OP_FN("quantized_decomposed.quantize_per_tensor.default")(graph, q);
++  }
++  add_q8ta_dequantize_node(graph, q_out, s2, z2, fp_out);
++  return finish(graph, in, rand_f(C * H * W, 9u, -5.0f, 5.0f), fp_out);
++}
++
++TEST(Q8taConv2dCoopmatTest, FusedMaxPool) {
++  struct P {
++    int64_t C, H, W, k, s, p;
++  };
++  for (const P& p : std::vector<P>{
++           {64, 368, 640, 3, 2, 1}, // A720
++           {10, 33, 47, 3, 2, 1},
++           {16, 20, 21, 2, 2, 0},
++           {8, 17, 18, 3, 1, 1}}) {
++    SCOPED_TRACE(
++        "pool C" + std::to_string(p.C) + " " + std::to_string(p.H) + "x" +
++        std::to_string(p.W) + " k" + std::to_string(p.k));
++    const Result stock = run_pool(p.C, p.H, p.W, p.k, p.s, p.p, false);
++    const Result fused = run_pool(p.C, p.H, p.W, p.k, p.s, p.p, true);
++    EXPECT_FALSE(uses_coopmat(stock));
++    // The pool fusion has no device requirement of its own; the fusion pass
++    // only runs where the conv routes are available.
++    EXPECT_TRUE(uses_coopmat(fused)) << kernel_list(fused);
++    ASSERT_EQ(stock.out.size(), fused.out.size());
++    EXPECT_EQ(first_mismatch(stock.out, fused.out), "");
++  }
++}
++
++// aten.sub (broadcast [1, C, 1, 1]) -> quantize as one dispatch.
++Result run_sub_quantize(
++    int64_t C,
++    int64_t H,
++    int64_t W,
++    bool fused,
++    double alpha = 1.0) {
++  GraphConfig config;
++  ComputeGraph graph(config);
++  const IOValueRef in = graph.add_input_tensor(
++      {1, C, H, W}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  std::vector<float> mean = {0.485f, -0.456f, 0.406f, 0.25f};
++  mean.resize(C);
++  const ValueRef m =
++      graph.add_tensorref({1, C, 1, 1}, vkapi::kFloat, mean.data());
++  const ValueRef mt = graph.add_tensor(
++      {1, C, 1, 1}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  const ValueRef f = graph.add_tensor(
++      {1, C, H, W}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  const ValueRef q_out =
++      graph.add_tensor({1, C, H, W}, vkapi::kInt8x4, utils::kBuffer, k4C1W);
++  const ValueRef fp_out = graph.add_tensor(
++      {1, C, H, W}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  // The sub reads a prepacked constant through a tensor, as in the model.
++  VK_GET_OP_FN("et_vk.prepack.default")(graph, {m, mt});
++  const ValueRef s = graph.add_scalar<double>(0.0173);
++  const ValueRef z = graph.add_scalar<int64_t>(-1);
++  const ValueRef a = alpha == 1.0 ? graph.add_scalar<int64_t>(1)
++                                  : graph.add_scalar<double>(alpha);
++  std::vector<ValueRef> sub = {in.value, mt, a, f};
++  std::vector<ValueRef> q = {
++      f, s, z, graph.add_scalar<int64_t>(-128), graph.add_scalar<int64_t>(127),
++      graph.add_scalar<int64_t>(1), q_out};
++  bool done = false;
++  if (fused) {
++    done = q8ta_fused_sub_quantize(graph, sub, q);
++  }
++  if (!done) {
++    VK_GET_OP_FN("aten.sub.Tensor")(graph, sub);
++    VK_GET_OP_FN("quantized_decomposed.quantize_per_tensor.default")(graph, q);
++  }
++  add_q8ta_dequantize_node(graph, q_out, s, z, fp_out);
++  return finish(graph, in, rand_f(C * H * W, 10u, -1.0f, 2.0f), fp_out);
++}
++
++TEST(Q8taConv2dCoopmatTest, FusedSubQuantize) {
++  for (const auto& hw : std::vector<std::pair<int64_t, int64_t>>{
++           {736, 1280}, {37, 41}}) {
++    for (int64_t c : {3, 4}) {
++      SCOPED_TRACE(
++          "sub C" + std::to_string(c) + " " + std::to_string(hw.first) + "x" +
++          std::to_string(hw.second));
++      const Result stock = run_sub_quantize(c, hw.first, hw.second, false);
++      const Result fused = run_sub_quantize(c, hw.first, hw.second, true);
++      // Like the pool fusion, no device requirement of its own.
++      EXPECT_TRUE(uses_coopmat(fused)) << kernel_list(fused);
++      ASSERT_EQ(stock.out.size(), fused.out.size());
++      EXPECT_EQ(first_mismatch(stock.out, fused.out), "");
++    }
++  }
++  // alpha != 1: alpha * Y is not exact, so the stock nodes are kept.
++  SCOPED_TRACE("sub alpha 1.7");
++  const Result stock = run_sub_quantize(3, 37, 41, false, 1.7);
++  const Result fused = run_sub_quantize(3, 37, 41, true, 1.7);
++  EXPECT_FALSE(uses_coopmat(fused)) << kernel_list(fused);
++  EXPECT_EQ(first_mismatch(stock.out, fused.out), "");
++}
++
++// Without int8 cooperative matrices the fusion pass is not planned at all and
++// no add epilogue form is chosen.
++TEST(Q8taConv2dCoopmatTest, HiddenCapabilityDisablesFusions) {
++  ScopedStockPath stock(true);
++  GraphConfig config;
++  ComputeGraph graph(config);
++  EXPECT_FALSE(q8ta_coopmat_available(graph));
++  EXPECT_EQ(q8ta_add_epilogue_form(graph), -1);
++}
++
++TEST(Q8taConv2dCoopmatTest, ReportDevice) {
++  const char* reason = nullptr;
++  const bool ok = q8ta_coopmat_device_supported(adapter(), 30720u, &reason);
++  std::printf(
++      "device: %s, int8 cooperative-matrix routes: %s%s%s, add epilogue "
++      "form: %d\n",
++      adapter().device_name().c_str(),
++      ok ? "available" : "unavailable (",
++      ok ? "" : reason,
++      ok ? "" : ")",
++      q8ta_add_form());
++  SUCCEED();
++}
++
++} // namespace
++} // namespace vkcompute
+diff --git a/backends/vulkan/test/custom_ops/targets.bzl b/backends/vulkan/test/custom_ops/targets.bzl
+index 2355e6a..75e28d5 100644
+--- a/backends/vulkan/test/custom_ops/targets.bzl
++++ b/backends/vulkan/test/custom_ops/targets.bzl
+@@ -41,3 +41,17 @@ def define_common_targets(is_fbcode = False):
+             "//executorch/backends/vulkan:vulkan_graph_runtime",
+         ],
+     )
++
++    # GPU test: the int8 cooperative-matrix q8ta routes and fusions must give
++    # bit-identical outputs to the stock path (built with the capability
++    # hidden); on devices without int8 cooperative matrices it checks that
++    # the stock path is taken. Needs a Vulkan device (lavapipe works).
++    runtime.cxx_test(
++        name = "q8ta_conv2d_coopmat_test",
++        srcs = ["q8ta_conv2d_coopmat_test.cpp"],
++        platforms = get_platforms(),
++        deps = [
++            "//third-party/googletest:gtest_main",
++            "//executorch/backends/vulkan:vulkan_graph_runtime",
++        ],
++    )

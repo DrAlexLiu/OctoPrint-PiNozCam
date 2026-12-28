@@ -1,17 +1,19 @@
+diff --git a/kernels/portable/cpu/op_upsample_nearest2d.cpp b/kernels/portable/cpu/op_upsample_nearest2d.cpp
+index 63ecf4d..ce402c4 100644
 --- a/kernels/portable/cpu/op_upsample_nearest2d.cpp
 +++ b/kernels/portable/cpu/op_upsample_nearest2d.cpp
 @@ -6,6 +6,7 @@
   * LICENSE file in the root directory of this source tree.
   */
-
+ 
 +#include <cstring>  // memcpy, for the 2x fast path below
  #include <executorch/kernels/portable/cpu/util/upsample_util.h>
  #include <executorch/runtime/kernel/kernel_includes.h>
-
-@@ -27,6 +28,47 @@
+ 
+@@ -23,6 +24,47 @@ void upsample_nearest2d_kernel_impl_nchw(
    const auto in_data = in.const_data_ptr<CTYPE>();
    auto out_data = out.mutable_data_ptr<CTYPE>();
-
+ 
 +  // ---- Fast path: exact 2x upsample, contiguous NCHW ----------------------
 +  // The generic loop below recomputes
 +  //   min((int64_t)floor(dst * scale), size - 1)

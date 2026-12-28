@@ -1,6 +1,8 @@
 // Detector output decode, NMS and severity shared by every backend.
 // Ties use a deterministic score-descending, index-ascending order.
-// Precision matches the reference implementation:
+// The reference is an earlier postprocess in Python with numpy, which some
+// comments quote. That one was made from odtk/box.py of NVIDIA's
+// retinanet-examples (BSD-3-Clause, THIRD_PARTY_LICENSES/retinanet-examples.LICENSE). Precision matches it:
 //   - scores are float, and comparisons happen in float
 //   - box coordinates are always double
 //   - exponentiation is evaluated from a float32 delta and then promoted;
@@ -95,7 +97,7 @@ void DecodeLevel(const HeadLevel& lv, int stride, const Params& p,
       static_cast<std::size_t>(kNumAnchorsPerLevel) * num_classes *
       static_cast<std::size_t>(height) * static_cast<std::size_t>(width);
 
-  // :159 keep = np.where(cls_head >= threshold)
+  // keep = np.where(cls_head >= threshold)
   std::vector<std::uint32_t> keep;
   for (std::size_t i = 0; i < n_cls; ++i) {
     if (lv.cls[i] >= p.decode_threshold) {
@@ -155,16 +157,16 @@ void DecodeLevel(const HeadLevel& lv, int stride, const Params& p,
 
 // Apply non-maximum suppression to decoded candidates.
 std::vector<Candidate> Nms(std::vector<Candidate> v, const Params& p) {
-  // :54 keep = (all_scores > 0)
+  // keep = (all_scores > 0)
   std::vector<Candidate> s;
   s.reserve(v.size());
   for (std::size_t k = 0; k < v.size(); ++k) {
     if (v[k].score > 0.0f) s.push_back(v[k]);
   }
-  if (s.empty()) return {};  // :59-60
+  if (s.empty()) return {};
 
-  // :63 sort. Ties break by ascending pre-filter position -- the same
-  // convention _decode uses.
+  // Sort. Ties break by ascending pre-filter position -- the same
+  // convention DecodeLevel uses.
   std::vector<std::uint32_t> order(s.size());
   for (std::uint32_t k = 0; k < order.size(); ++k) order[k] = k;
   std::sort(order.begin(), order.end(),
@@ -178,20 +180,20 @@ std::vector<Candidate> Nms(std::vector<Candidate> v, const Params& p) {
     s.swap(tmp);
   }
 
-  // :68 areas -- note the +1
+  // Areas -- note the +1
   std::vector<double> areas(s.size());
   for (std::size_t k = 0; k < s.size(); ++k) {
     areas[k] = (s[k].box[2] - s[k].box[0] + 1.0) *
                (s[k].box[3] - s[k].box[1] + 1.0);
   }
 
-  // :70-73 is `for i in range(nd): if ...: i -= 1; break`, and :92 uses
-  // `out[:i+1]`. Python's loop variable still exists after the loop and
+  // The reference has `for i in range(nd): if ...: i -= 1; break` and then
+  // uses `out[:i+1]`. Python's loop variable still exists after the loop and
   // equals nd-1 on a normal completion; C++'s `for(int i=...)` scopes i to
   // the loop and would leave it at nd. So i is declared outside and assigned
   // on the loop body's first line, reproducing the original exactly.
   // Measured semantics: with 0/3/10 candidates, i is -1 / 2 / 5.
-  // :71's condition is `i >= keep.sum() or i >= scores.size`. Verified that
+  // Its condition is `i >= keep.sum() or i >= scores.size`. There
   // keep is only ever filtered, never set False, so
   // keep.sum() == keep.size == scores.size and the two halves are the same
   // test; they are merged into one here.
@@ -203,7 +205,7 @@ std::vector<Candidate> Nms(std::vector<Candidate> v, const Params& p) {
       break;
     }
 
-    // :76-78 overlap against box i
+    // Overlap against box i
     const double ax1 = s[i].box[0], ay1 = s[i].box[1];
     const double ax2 = s[i].box[2], ay2 = s[i].box[3];
     const double area_i = areas[i];
@@ -217,18 +219,18 @@ std::vector<Candidate> Nms(std::vector<Candidate> v, const Params& p) {
     for (std::size_t k = 0; k < s.size(); ++k) {
       bool crit;
       if (static_cast<int>(k) == i) {
-        crit = true;  // :83 criterion[i] = True -- self-protection; omit
+        crit = true;  // criterion[i] = True -- self-protection; omit
                       // it and the box suppresses itself
       } else {
         const double ix1 = std::max(s[k].box[0], ax1);
         const double iy1 = std::max(s[k].box[1], ay1);
         const double ix2 = std::min(s[k].box[2], ax2);
         const double iy2 = std::min(s[k].box[3], ay2);
-        // :78 np.prod(np.maximum(0, xy2 - xy1 + 1)) -- the +1 again
+        // np.prod(np.maximum(0, xy2 - xy1 + 1)) -- the +1 again
         const double inter = std::max(0.0, ix2 - ix1 + 1.0) *
                              std::max(0.0, iy2 - iy1 + 1.0);
         const double iou = inter / (areas[k] + area_i - inter);
-        // :80-82 the disjunction of three conditions
+        // The disjunction of three conditions
         crit = (s[k].score > score_i) || (iou <= p.nms_iou) ||
                (s[k].cls != cls_i);
       }
@@ -241,7 +243,7 @@ std::vector<Candidate> Nms(std::vector<Candidate> v, const Params& p) {
     areas.swap(ka);
   }
 
-  // :92-96 out[:i+1]
+  // out[:i+1]
   const int n = i + 1;
   if (n <= 0) return {};
   s.resize(std::min(static_cast<std::size_t>(n), s.size()));
@@ -284,14 +286,14 @@ Result Postprocess(const std::vector<HeadLevel>& levels, const Params& p) {
 
   std::vector<Candidate> all;
   for (const HeadLevel& lv : levels) {
-    const int stride = p.proc_width / lv.width;  // :204
+    const int stride = p.proc_width / lv.width;
     DecodeLevel(lv, stride, p, num_classes, &all);
   }
 #ifdef NOZCAM_PROFILE_POSTPROCESS
   const auto decode_end = ProfileClock::now();
   g_last_stage_timings.decode_ms = ElapsedMs(decode_begin, decode_end);
 #endif
-  if (all.empty()) return r;  // :216-217
+  if (all.empty()) return r;
 
 #ifdef NOZCAM_PROFILE_POSTPROCESS
   const auto nms_begin = ProfileClock::now();

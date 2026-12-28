@@ -2,109 +2,158 @@
 
 [← Back to README](../README.md)
 
-This guide explains exactly how PiNozCam decides a print is failing, and how
-to tune that decision for your camera and printer.
+This guide shows how PiNozCam finds a failure, and how you set it up for your
+camera and printer.
 
-## How detection is decided
+## The short way
 
-For every valid analysed frame:
+The settings are under **Settings → PiNozCam → AI Detection**.
 
-1. Boxes at or below **Detection Score Threshold** are ignored.
-2. The union area of the remaining boxes is divided by the camera-content
-   area.
-3. If that fraction exceeds **Failure Area Threshold**, the frame is alarming.
-4. PiNozCam calculates `alarming frames / frames in the Black Box`.
-5. When that ratio reaches **Failure Ratio Threshold**, it performs the
-   selected action once for that failure episode.
+1. Set **Action on Failure** to **Alert only**.
+2. Leave **Sensitivity** at its default. The default fits your board.
+3. Print some normal parts. Write down the false alerts and the missed failures.
+4. If there are too many false alerts, go one step towards **Strictest**. If the
+   AI missed failures, go one step towards **Loosest**.
+5. If one fixed thing causes the alerts, do not change the sensitivity. Draw an
+   [Undetect Zone](#undetect-zone) over it.
+6. When the alerts were right in several prints, you can select **Pause** or
+   **Stop**.
 
-## The three thresholds
+## How PiNozCam decides
 
-The three values apply at different stages. They are not three names for the
-same confidence setting:
+Steps 1 to 4 are for each picture. Steps 5 to 7 are for all pictures in the Black
+Box.
 
-```text
-box score > Detection Score Threshold
-    ↓
-accepted-box union area / camera-content area > Failure Area Threshold
-    ↓
-alarming frames / frames in the Black Box >= Failure Ratio Threshold
-```
+1. The AI puts boxes around possible failures. Each box has a score from 0 to 1.
+   A high score means that the AI is sure.
+2. A box counts only if its score is higher than **Score Threshold**.
+3. PiNozCam adds the areas of the boxes that count. Where boxes lie over each
+   other, the area counts once.
+4. It divides this area by the area of the picture. If the result is higher than
+   **Failure Area Threshold**, the picture is **alarming**.
+5. PiNozCam keeps the results of the last 120 seconds (the default) in the
+   **Black Box**. It holds results only, no video.
+6. PiNozCam divides the number of alarming pictures by the number of all pictures
+   in the Black Box. This is the **Failure ratio** on the PiNozCam tab.
+7. When the ratio reaches **Failure Ratio Threshold**, PiNozCam does the
+   **Action on Failure**. It does this once for each failure.
 
-### Detection Score Threshold
+**An example.** The AI gives three boxes with the scores 0.95, 0.90 and 0.70.
+The three thresholds are 0.87, 0.04 and 0.05 (**Medium**).
 
-This is applied to each individual detection box. A model score ranges from
-`0` to `1`; only boxes **strictly above** this threshold contribute to the
-failure area. Lowering it admits less-certain boxes and makes detection more
-sensitive, but can create more false positives. Raising it keeps only more
-confident boxes and can miss subtle failures.
+1. The boxes with 0.95 and 0.90 count. The box with 0.70 does not.
+2. The two boxes cover 5% of the picture. This is more than 4%, so the picture
+   is alarming.
+3. 3 of 40 pictures in the Black Box are alarming. The ratio is 0.075. This is
+   more than 0.05, so PiNozCam acts.
 
-### Failure Area Threshold
+**At the start of a print** PiNozCam warms up. It collects 20 pictures and waits
+at least 30 seconds. Until then it does not alert, pause or stop. The tab says
+**AI warming up**. With a **Min. Check Interval (s)** of 60, 20 pictures take
+about 20 minutes.
 
-This decides whether one analysed frame is alarming. PiNozCam takes the union
-of all accepted boxes, so overlapping pixels count once, and divides that area
-by the real camera-content area. Black letterbox padding is excluded from the
-denominator. An Undetect Zone suppresses detections in that region but remains
-part of the camera-content area. Lowering the threshold allows a smaller
-visible failure to mark a frame alarming; raising it requires a larger one.
+**After a gap** PiNozCam warms up again. A gap is more than 30 seconds without a
+check: after a pause, after a camera error, or when the detection was off. If
+**Min. Check Interval (s)** is more than 10, a gap is longer than three
+intervals.
 
-### Failure Ratio Threshold
+This warm-up also takes at least 30 seconds. With a long interval it needs fewer
+than 20 pictures. For example, it needs two with an interval of 60 seconds and a
+Black Box of 120 seconds. If the interval is as long as the Black Box or longer,
+there is no second warm-up.
 
-This applies across time. PiNozCam counts the alarming frames still inside
-the **Black Box Length** and divides by all valid analysed frames still inside
-it. When that ratio is equal to or above the threshold, the selected Action
-on Failure can trigger after warm-up. Lowering it reacts when fewer recent
-frames are alarming; raising it requires the failure to persist across more
-of the recent history.
+**When you resume** a print that PiNozCam paused, the same failure does not pause
+it again. If the failure goes away and comes back, PiNozCam acts again.
 
-For example, suppose the detection scores are `0.95`, `0.90`, and `0.70`:
+**When you change** the score, the area, the Black Box length or the sensitivity,
+PiNozCam empties the Black Box and warms up again. A change of the camera or of
+**Sampling Interval (ms)** does the same.
 
-1. With Detection Score Threshold `0.85`, the `0.95` and `0.90` boxes count;
-   the `0.70` box is ignored.
-2. If the union of those two boxes covers 5% of the camera content and Failure
-   Area Threshold is `0.04`, that frame is alarming because 5% is above 4%.
-3. If 3 of the 20 frames in the Black Box are alarming, Failure Ratio is
-   `3 / 20 = 0.15`. A Failure Ratio Threshold of `0.10` is therefore met.
-
-The detector does not act until it has observed both 20 frames and 30 seconds.
-Changing detection criteria discards results made under the old settings, so
-an in-flight result cannot act using a newly saved policy.
-
-Each frame is judged independently. PiNozCam does **not** learn a fixed object
-away over time. If a bed clip, cable, logo, reflection, or dark gap is
-consistently detected, draw an **Undetect Zone** over it on the PiNozCam tab.
+The AI checks each picture alone. PiNozCam does **not** learn that a clip or a
+cable is always there.
 
 ## Sensitivity presets
 
-The five Sensitivity presets change three values together:
+**Sensitivity** has five levels. Each level sets three values:
 
-| Preset | Suggested starting point | Detection score | Failure area | Failure ratio |
+| Level | Default on | Detection score | Failure area | Failure ratio |
 |---|---|---:|---:|---:|
-| Lowest | Fast GPU/NPU | 0.93 | 0.06 | 0.13 |
-| Low | Raspberry Pi 5 | 0.90 | 0.05 | 0.10 |
-| Medium | Raspberry Pi 4 | 0.87 | 0.04 | 0.07 |
-| High | Raspberry Pi 3 | 0.84 | 0.03 | 0.03 |
-| Highest | Slow CPU / initial search | 0.80 | 0.02 | 0.01 |
+| 1 Strictest | | 0.93 | 0.06 | 0.10 |
+| 2 Strict | boards with an NPU or GPU, PC, Mac | 0.90 | 0.05 | 0.08 |
+| 3 Medium | boards that use the ARM CPU, such as a Raspberry Pi | 0.87 | 0.04 | 0.05 |
+| 4 Loose | | 0.84 | 0.03 | 0.03 |
+| 5 Loosest | | 0.80 | 0.02 | 0.01 |
 
-These hardware labels are starting points, not compatibility requirements.
-Editing one of the raw values changes the preset label to Custom.
+- **Strictest** gives the fewest false alerts and misses the most failures.
+- **Loosest** gives the most false alerts and misses the fewest failures.
+- If you change one of the three values by hand, the label says **Custom**.
+- A level that you save always replaces the default.
 
-## Recommended tuning workflow
+**Why there are two defaults.** Boards with an NPU or GPU, PCs and Macs use a
+larger AI model (1280x736). It sees more, so its default is stricter. ARM CPUs
+use a smaller model (640x384 or 640x352).
 
-1. Keep **Action on Failure** at **Alert only**.
-2. Start at the **Highest** sensitivity preset.
-3. Run several typical prints. Note missed failures and false alerts.
-4. Move one step toward **Lowest** whenever false alerts dominate; stay when
-   the balance is acceptable.
-5. Only enable automatic **Pause** or **Stop** after the alert behaviour has
-   been trustworthy across several prints.
+The default stays the same when the NPU or GPU fails and the CPU takes over. An
+ARM board with an NPU or GPU has the smaller model for its CPU. If you select
+**CPU** in **Compute Backend** there for a long time, select **Medium** too.
 
-**Black Box Length** is independent of Sensitivity. It is the recent detection
-history used for the failure ratio; it does not record video or write a video
-buffer to disk.
+## Undetect Zone
 
-> [!WARNING]
-> Very low ratios have coarse resolution on slow boards. If a 90-second
-> window contains 18 checks, one alarming frame is already 5.6%; configured
-> ratios from 1% through 5% therefore all behave as a one-frame criterion.
-> The full arithmetic is in
-> [performance.md](performance.md#failure-ratio-resolution-on-a-slow-board).
+An Undetect Zone hides a part of the picture from the AI. Use it for things that
+are always there: the print head, a bed clip, a cable, a logo. Do not cover the
+place of the part: the AI sees nothing there.
+
+1. Open the PiNozCam tab.
+2. Press the button with the crossed-out eye, **Set Undetect Zone**.
+3. Paint over the thing with **Brush** or **Rectangle**. **Eraser** and
+   **Rect erase** remove paint.
+4. Press **Save**. **Discard** closes the window and keeps the old zone.
+
+If you move the camera, draw the zone again.
+
+## All settings of AI Detection
+
+| Setting | Default | Range | What it does |
+|---|---|---|---|
+| **Enable AI Failure Analysis** | on | | Off: no detection. The camera, Telegram, Discord and remote access continue. |
+| **Sensitivity** | 2 or 3 | 1 to 5 | See above. |
+| **Failure Area Threshold** | 0.05 or 0.04 | 0.0001 to 1 | How much of the picture the boxes must cover. Lower means more sensitive. |
+| **Score Threshold** | 0.90 or 0.87 | 0 to 1 | How sure the AI must be. Lower means more sensitive. |
+| **Failure Ratio Threshold** | 0.08 or 0.05 | 0.01 to 1 | Which part of the pictures must be alarming. Lower means a faster reaction. |
+| **Black Box Length (s)** | 120 | 10 to 3600 | How far PiNozCam looks back. **Sensitivity** does not change it. |
+| **Action on Failure** | Alert only | | **Alert only (Telegram/Discord)**, **Pause** or **Stop**. |
+| **Detection Start Delay (s)** | 0 | 0 to 60000 | The wait after the start of a print. Use it for bed leveling and heating. A pause does not start it again. |
+| **Compute Backend** | Auto | | Which chip does the work. **Auto** is right for almost everyone. |
+| **CPU Cores Used** | 50% or 75% | 25%, 50%, 75% | See the [performance guide](performance.md#cpu-cores-and-print-quality). |
+| **Min. Check Interval (s)** | 0 | 0 to 3600 | The shortest time between two checks. 0 means as fast as possible. |
+| **Custom camera URL** | empty | | See the [camera guide](camera.md#supported-camera-sources). |
+
+If Telegram and Discord are both off, you see a failure only on the PiNozCam tab.
+
+**Show advanced settings** shows three more. Most users do not need them.
+
+| Setting | Default | Range | What it does |
+|---|---|---|---|
+| **Sampling Interval (ms)** | 200 | 10 to 1000 | Used only when the AI program cannot read the pictures of the camera itself. |
+| **Max. Picture Age (s)** | 4 | 4 to 16 | How old a picture can be when the AI takes it. |
+| **Picture Buffer Size** | 5 | 2 to 16 | From how many pictures PiNozCam selects the sharpest one. |
+
+**Compute Backend**, **Detection Start Delay (s)**, **Max. Picture Age (s)** and
+**Picture Buffer Size** take effect when the detection starts the next time. It
+starts with each print and each time you resume a print.
+
+## Slow boards: one picture can be enough
+
+A slow board has few pictures in the Black Box. A Raspberry Pi Zero 2 W needs
+about 2.4 seconds for a check, so it checks about 50 pictures in 120 seconds. One
+alarming picture is then 2%. At **Loosest** (1%) this is enough. At **Medium**
+(5%) PiNozCam needs three.
+
+On every board the Black Box is small at the start of a print and after a long
+pause. After the first 20 pictures, one alarming picture is 5%. This is enough at
+**Medium**, **Loose** and **Loosest**. If the start of your prints causes false
+alerts, use **Detection Start Delay (s)**.
+
+To prevent this, use a stricter level or a longer **Black Box Length (s)**. The
+[performance guide](performance.md#failure-ratio-resolution-on-a-slow-board) has
+the numbers.

@@ -1,0 +1,345 @@
+# Remote access: your OctoPrint from anywhere
+
+[← Back to README](../README.md)
+
+This part is optional. It gives your printer a fixed web address, for example
+`https://pinozcam.your-name.workers.dev/my-printer`. There you can open your
+whole OctoPrint from anywhere, in a browser or in a phone app. You need no
+domain and no VPN, and you change nothing in your router.
+
+Cloudflare is a company that runs computers all over the world. PiNozCam puts a
+small program, the **gateway**, into **your own Cloudflare account**. Your board
+and your phone both connect to it. PiNozCam has no server of its own.
+
+Before you start, read [what is encrypted and what is not](#privacy).
+
+## What it costs
+
+Nothing. You need only the free plan and no bank card. The free plan has limits
+for each day:
+
+| Shown on the page as | Free for one day |
+|---|---|
+| **Page and app requests** | 100,000: every page, picture and app request of all your printers |
+| **Requests and live updates** | 100,000: the same requests, and also live data (20 messages count as one) |
+| **Gateway time** | 13,000 GB-seconds: about 28 hours of an open connection |
+
+- The day starts again at midnight UTC.
+- An open phone app uses about 2% of a daily limit in one hour.
+- When nobody is connected, only visits to the address count.
+- At a limit, the address can stop until the day starts again. The print and
+  the AI continue.
+- **Daily usage** in the **Remote Control** settings shows today's use.
+
+## Setup
+
+You do this once, at home. You need the login of an OctoPrint administrator.
+
+### Step 1: make a Cloudflare account
+
+1. Open <https://dash.cloudflare.com/sign-up>.
+2. Make an account with an e-mail address and a password.
+3. If Cloudflare asks you to, confirm the e-mail address.
+
+Skip every offer to buy or add something. If you use Cloudflare for other
+things, a second account only for your printers is safer.
+
+### Step 2: make a token
+
+A token is a long password for programs. With it PiNozCam puts the gateway into
+your account.
+
+1. In OctoPrint open **Settings → PiNozCam → Remote Control**.
+2. Open the link **Cloudflare API Token**. It goes to
+   **Manage account → Account API tokens** at Cloudflare.
+3. Press **Create token**.
+4. Give the token one permission: **Developer → Workers → Admin**.
+   **Editor** is not enough.
+5. Leave the end date and the IP filter empty.
+6. Make the token and copy it. Cloudflare shows it only once.
+
+### Step 3: Lock
+
+1. Go back to **Remote Control** in OctoPrint.
+2. Select **Enable Remote Access**.
+3. Paste the token into **Cloudflare API Token**.
+4. Press **Lock**.
+
+PiNozCam puts the gateway into your account. If a PiNozCam gateway is there
+already, this printer joins it. After **Lock** the token is saved, and its field
+is locked.
+
+**If the page says "Subdomain is required":** your account has no
+`workers.dev` name. Press **Update ↗** and choose a name at Cloudflare. Then go
+back to OctoPrint and press **Lock** again.
+
+**Look at the name in the row Subdomain.** Everybody who gets your address can
+read it. Cloudflare sometimes makes it from your e-mail address. If you want
+another name, press **Update ↗** and change it before you set up your phone. A
+later change gives every printer a new address. If the page does not show the
+new name, press **Refresh**.
+
+### Step 4: name, login and password
+
+PiNozCam fills in the name of your board, your OctoPrint user and a random
+password. You can change them:
+
+1. **Printer name** is the last part of the address: at most 63 lowercase
+   letters, digits and dashes. After the first save, only
+   [**Rename**](#change-the-printer-name) changes it.
+2. **Login name:** at most 32 letters and digits.
+3. **Password:** 6 to 64 letters and digits. A long one is safer. The random one
+   has 32.
+
+This login is only for the remote address. You also need your OctoPrint login.
+
+### Step 5: save and test
+
+1. Press **Test**.
+2. If the page asks about changes, press **Save this printer and test**.
+3. Wait 10 to 60 seconds, until all computers of Cloudflare know the printer.
+
+The page must say **Online: the address works.** and show four check marks. If
+it shows a cross, see [When it does not work](#when-it-does-not-work).
+
+### Step 6: open it on your phone
+
+**In a browser:**
+
+1. Clear **Include the login name and password (for apps)**.
+2. Scan the **QR code** with the camera of your phone. The address opens.
+3. The browser asks for a name and a password. Enter the login name and the
+   password of step 4.
+4. OctoPrint opens. Log in there as you do at home.
+
+If OctoPrint says **Possible external access detected**, press **Ignore**. The
+message is correct, because you come from outside. OctoPrint remembers your
+answer for this browser.
+
+**In an app:** see [Phone apps](#phone-apps).
+
+For a test from outside, switch off the Wi-Fi of your phone.
+
+## Phone apps
+
+The page shows two addresses:
+
+- **Address** has no login in it.
+- **Address for apps** has the login name and the password in it. The eye
+  button shows it. If you select **Include the login name and password (for
+  apps)**, the QR code has them too. **Treat this address like a password.** Do
+  not send screenshots of it.
+
+Use the address exactly as the page shows it. It ends with the printer name,
+without a slash.
+
+| App | Phone | What to enter |
+|---|---|---|
+| **OctoApp** | iPhone, Android | The **Address for apps**. |
+| **OctoPod** | iPhone | The plain **Address**, and login name and password in the reverse-proxy fields. |
+| **Polymer** | iPhone | Manual Setup, the plain **Address**, and login name and password under HTTP Authentication. |
+| **Printoid** | Android | The plain **Address**, login name and password in the basic authentication settings, and an API key. |
+| **OctoRemote** | Android | The same as Printoid. |
+
+We tested the first four apps with OctoPrint 2.0.3, and OctoRemote only with an
+older form of the address.
+
+**The key of OctoPrint**
+
+- **OctoApp, OctoPod and Polymer** ask OctoPrint for a key the first time.
+  Approve the question on OctoPrint's page. Keep the app open on the phone: it
+  waits only a few seconds.
+- **Printoid and OctoRemote** need a key that you make. In OctoPrint open
+  **Settings → Application Keys**. Enter the name of the app, make a key and
+  copy it into the app. This is easiest in the browser of the phone.
+
+### Video
+
+Apps show the camera as MJPEG pictures through the gateway.
+**Video speed (fps)** is the number of pictures each second. The default is 20,
+the maximum is 30, and `0` means no limit. The view at home does not change.
+
+With 20 pictures of 1280x720, each viewer uses about 1.1 MB each second. That is
+9 Mbit/s of your upload at home, and 4 GB in one hour on the phone. If your
+internet is slow or you pay for mobile data, enter a lower number.
+
+In a browser the PiNozCam tab can show
+[direct video](camera.md#direct-video-through-remote-access), which does not go
+through Cloudflare. This needs a camera with camera-streamer.
+
+**Direct video in OctoApp** needs the paid version of OctoApp and a camera with
+WebRTC (camera-streamer).
+
+1. In **Remote Control** press **Show advanced settings**.
+2. Select **WebRTC video in OctoApp** and press **Save**.
+3. Close OctoApp completely and open it again.
+
+OctoApp first shows MJPEG. It changes to direct video when that works, and back
+when it does not. The free version asks for money for a few seconds each time
+you open it. Then it shows MJPEG.
+
+While this setting is on, the address of this one camera works without the
+password of the gateway, for one day at most. Everybody who has that address can
+watch the camera, and learns the public address of your home and the addresses
+of your board. Nothing else is open. The address ends at once when you clear the
+setting or save a new password.
+
+## Every day
+
+**Switch it off and on.** To switch it off, clear **Enable Remote Access** and
+press **Save**. To switch it on, select it: PiNozCam turns remote access on at
+once, tests the address and shows the result. When it is off, your board closes the connection, and the address only
+says that remote access is off. The gateway, the address and the login stay.
+
+**Set a time limit.** **Turn off after** is the time that remote access stays on,
+in minutes, hours or days: at most 30 days. `0`, the default, means no limit. The
+time starts when you switch remote access on, or when you save a new time. A
+restart does not change it.
+
+**See who is connected.** The label with a globe on the PiNozCam tab says
+"ready", or the name of the connected app or browser. An administrator can press
+it to open the settings.
+
+**Make a new password.** If somebody saw the address for apps, press
+**New password**, then **Save**. This logs out all browsers and apps of this
+printer at once. Then give your apps the new address or the new password. A new
+login name does the same.
+
+## More than one printer
+
+One gateway serves all printers of your account. Each printer has its own
+address, login and password.
+
+Do steps 2 to 6 on the next board too. Use a token of the **same** Cloudflare
+account. Give each printer another name.
+
+**Put only printers that you trust equally on one gateway.** A browser treats
+them as one website, so a bad plugin on one printer can use another printer
+where you are logged in. For the printer of another person, use another
+Cloudflare account.
+
+## Update the gateway
+
+After an update of PiNozCam, the gateway in your account can be older than the
+plugin. The row **Gateway version** then shows the button **Update gateway**.
+Press it on one of your printers. This updates the gateway for all of them.
+Names, logins and addresses stay. Open pages sometimes connect again.
+
+## Change the printer name
+
+1. Press **Rename** next to the printer name.
+2. Enter the new name and press **Rename this printer**.
+3. Give the new address to every app, or scan the new QR code.
+
+The old address stops working. Login name and password stay. If the new name is
+taken, the old one stays in use.
+
+## Remove it: Unlock
+
+Press **Unlock**. The page first says what each button removes.
+
+- **Remove this printer only** removes the address and the login of this
+  printer. Other printers continue.
+- **Remove the gateway** also deletes the gateway from your Cloudflare account.
+  You see this button only when no other printer uses the gateway.
+- **Remove the gateway for all printers** does the same while other printers
+  still use it, for example when one of them is broken. The page asks once
+  more. Remote access then stops for all of them. To use another one again,
+  press in its own settings **Unlock**, **Remove this printer only**, and then
+  **Lock**.
+
+If the token has expired, the page asks for a new one of the same account.
+
+After **Unlock** the token stays in the field, for the next **Lock**. To remove
+it from the board:
+
+1. Empty the field and press **Save**.
+2. Restart OctoPrint. Until then it keeps a copy of its old settings.
+3. Delete the token at Cloudflare too, under
+   **Manage account → Account API tokens**.
+
+**Cancel** in the settings window does not undo a **Lock** or an **Unlock**.
+
+## Privacy
+
+| Way | Encrypted? | Who can read it |
+|---|---|---|
+| Your phone to Cloudflare | yes (HTTPS) | nobody on the way |
+| Inside the gateway at Cloudflare | **no** | the gateway, and so Cloudflare can read it |
+| Cloudflare to your board | yes | nobody on the way |
+| Direct video | yes, straight from the board to the viewer | it does not pass Cloudflare |
+
+**This is not end-to-end encryption.** Cloudflare can read everything that
+passes the gateway: OctoPrint's pages, your commands, the camera pictures, your
+OctoPrint login and the keys of your apps. Only direct video goes another way.
+If you do not want this, do not use remote access.
+
+- Your board opens the connection to Cloudflare. No port of your home network
+  is open for it.
+- The login of the gateway comes first. Then OctoPrint asks for its own login.
+- **The camera needs only the login of the gateway.** Everybody who has it can
+  see the camera pictures without an OctoPrint login.
+- After five different wrong passwords the gateway makes that visitor wait 1
+  minute. After five more the wait is 5 minutes, then 15 and 60 minutes, 4
+  hours, and one day. A new password ends every wait.
+- A browser stays logged in at the gateway for about a week.
+- With direct video the viewer learns the public address of your home and the
+  addresses of your board.
+- The token can change every Worker (program) in your Cloudflare account. Your
+  board saves it and sends it only to Cloudflare.
+- Users of OctoPrint who can change its settings can see the token. If you made
+  no groups of your own, these are the administrators.
+- PiNozCam sends nothing to its makers.
+
+**OctoPrint's autologinLocal.** With this option OctoPrint lets people at home
+in without a password. While it is on, remote access does not work, because
+visitors from outside could come in too. Set `autologinLocal: false` under
+`accessControl` in OctoPrint's `config.yaml` and restart OctoPrint.
+
+## When it does not work
+
+First press **Test** in **Settings → PiNozCam → Remote Control**. The answer
+says what is wrong.
+
+### It says "Offline"
+
+**Offline: this board is not connected to the gateway.** Cloudflare works, but
+your board does not reach it.
+
+1. Make sure that OctoPrint opens at home and that the board has internet.
+2. Make sure that **Enable Remote Access** is selected and saved.
+3. Wait a minute. After a break the board connects again by itself.
+4. Restart OctoPrint.
+5. If it stays offline, select **Debug Logging** in the **Debug** settings and
+   press **Save**. Wait a minute. Then read `data/pinozcam/gateway/board.log` in
+   OctoPrint's folder. Passwords and tokens are not in this file.
+
+### An app says "connection lost", but the page works
+
+The board answers too slowly. Apps wait only a few seconds.
+
+- Use a good power supply. A weak one can make the Wi-Fi very slow while the AI
+  works.
+- Use a network cable, or move the board closer to the router.
+- Set **Min. Check Interval (s)** in **AI Detection** to `2`. The AI then makes
+  pauses.
+
+### Other messages
+
+| What you see | What to do |
+|---|---|
+| **Configured; remote access is off** | Select **Enable Remote Access**. Perhaps **Turn off after** switched it off. |
+| **The gateway reaches this board, but OctoPrint does not answer** | OctoPrint starts or is very busy. Wait and test again. |
+| **The gateway refused the saved login** | Press **Test** again. If the message stays, save a new password. |
+| **Too many wrong passwords** | Wait, or save a new password. After five different wrong passwords the gateway [makes visitors wait](#privacy). |
+| **The gateway cannot work now** | Today's [free limit](#what-it-costs) is probably used up. Look at **Daily usage**. |
+| Your browser says **Not found** | The printer name in the address is missing or wrong. |
+| **The API token lacks a permission**, or **This API token reaches more than one account** | Make a new token as in [step 2](#step-2-make-a-token), for one account only. |
+| **A Worker with this name already exists** | Your account has another program with the name `pinozcam`. PiNozCam does not change it. Use another account, or delete that program at Cloudflare if you do not need it. |
+| **Another printer on this gateway already uses this name** | Enter another printer name. |
+| **Another board connected with this printer's identity** | Somebody copied the SD card, or used a backup on a second board. On the original press **This is** with its name. On the copy press **This is another printer**. |
+| **Removal not confirmed** | Press **Unlock** again. |
+| An app never asks for a login and never connects | The app has no login. Use the **Address for apps**, or the fields for the login. |
+| Pages work, but there is no camera picture | Look at the camera address in OctoPrint's webcam settings. Remote access shows only cameras that are set up there. |
+| No camera picture on an iPhone only | See [the camera guide](camera.md#no-picture-on-an-iphone-ipad-or-in-safari). |
+| You cannot upload a big file | Cloudflare's free plan takes at most 100 MB in one upload. Upload the file at home. |

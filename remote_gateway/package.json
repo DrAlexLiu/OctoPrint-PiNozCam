@@ -1,0 +1,5 @@
+{
+  "_comment": "TypeScript and JavaScript in this directory are ES modules; the repository root stays CommonJS for the older node tests.",
+  "private": true,
+  "type": "module"
+}

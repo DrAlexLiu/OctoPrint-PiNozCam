@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DrAlexLiu <liu1111w@uwindsor.ca>
+Date: Sat, 28 Nov 2026 14:07:17 -0500
+Subject: [PATCH 1/2] PiNozCam A3: cap the GEMM nc tile when threads share a
+ last-level L2
+
+When the L2 is the last-level cache (no L3) and several threads work on different N tiles at once, limit nc so that num_threads * nc * n_stride stays within half of the L2. Only the N partition changes; the arithmetic and the outputs are unchanged.
+---
+ src/configs/hardware-config.c |  8 ++++++++
+ src/microkernel-utils.c       | 23 +++++++++++++++++++++++
+ src/xnnpack/hardware-config.h |  4 ++++
+ 3 files changed, 35 insertions(+)
+
+diff --git a/src/configs/hardware-config.c b/src/configs/hardware-config.c
+index a3dbebdc..2d6620a1 100644
+--- a/src/configs/hardware-config.c
++++ b/src/configs/hardware-config.c
+@@ -483,6 +483,14 @@ static void init_hardware_config(void) {
+           hardware_config.l2_data_cache_associativity =
+               l2_data_cache->associativity;
+           hardware_config.l2_data_cache_num_sets = l2_data_cache->sets;
++          // PiNozCam A3 patch: treat the L2 as shared by the threads when it
++          // is the last-level cache (no L3). This is cpuinfo's own model for
++          // Arm (an L2 without L3 is shared by the cluster; with an L3 the L2
++          // is private). cpuinfo's L2 processor_count is not used because some
++          // kernels report single-CPU clusters (Raspberry Pi CM4, Linux 6.12:
++          // cluster_cpus_list = the CPU itself), which makes it 1, and on x86
++          // it counts SMT siblings, not cores sharing the cache.
++          hardware_config.l2_data_cache_shared = proc_info->cache.l3 == NULL;
+           xnn_log_info(
+               "l2_data_cache_bytes=%zu, l2_data_cache_line_size=%zu, "
+               "l2_data_cache_associativity=%zu, l2_data_cache_num_sets=%zu.",
+diff --git a/src/microkernel-utils.c b/src/microkernel-utils.c
+index a2b6dbf8..873a92ef 100644
+--- a/src/microkernel-utils.c
++++ b/src/microkernel-utils.c
+@@ -87,15 +87,18 @@ size_t xnn_gemm_best_tile_size(size_t num_groups, size_t m, size_t n,
+   // fit, then don't try to fit to the cache size.
+   size_t cache_size = hardware_config->l1_data_cache_bytes;
+   size_t cache_line_size = hardware_config->l1_data_cache_line_size;
++  bool cache_is_l2 = false;
+   if (XNN_ARCH_X86 || XNN_ARCH_X86_64 ||
+       (cache_size && !gemm_fits_in_cache(mr, nr, m_stride, n_stride, cn_stride,
+                                          cache_size, cache_line_size))) {
+     cache_size = hardware_config->l2_data_cache_bytes;
+     cache_line_size = hardware_config->l2_data_cache_line_size;
++    cache_is_l2 = true;
+     if (cache_size && !gemm_fits_in_cache(mr, nr, m_stride, n_stride, cn_stride,
+                                           cache_size, cache_line_size)) {
+       // Don't check for cache fit.
+       cache_size = 0;
++      cache_is_l2 = false;
+     }
+   }
+ 
+@@ -120,6 +123,26 @@ size_t xnn_gemm_best_tile_size(size_t num_groups, size_t m, size_t n,
+     }
+   }
+ 
++  // PiNozCam A3 patch: the fit test above is for ONE tile, but threads that
++  // share the L2 work on different N tiles at the same time (pthreadpool
++  // splits the N x M tile range linearly), so each keeps its own nc x n_stride
++  // weight slice live in the shared L2. When the whole weight matrix does not
++  // fit in the L2 (so it cannot simply stay resident), limit nc so that the
++  // concurrently live slices, num_threads * nc * n_stride, take at most half
++  // of the L2; the other half is left for the LHS rows of all threads, the
++  // outputs and the L1 contents the L2 includes. If even nc = nr exceeds that,
++  // use nc = nr. This changes only the N partition of the loop, never the
++  // arithmetic.
++  if (cache_is_l2 && hardware_config->l2_data_cache_shared &&
++      num_threads > 1 && mr < m && n * n_stride > cache_size) {
++    const size_t max_nc_shared = (cache_size / 2) / (num_threads * n_stride);
++    // max_j is an exclusive bound on j (nc = j * nr).
++    const int max_j_shared = (int) max(max_nc_shared / nr, 1) + 1;
++    if (max_j_shared < max_j) {
++      max_j = max_j_shared;
++    }
++  }
++
+   size_t j_estimate = 1;
+   // Find j so it satisfies num_tiles >= min_num_tiles
+   {
+diff --git a/src/xnnpack/hardware-config.h b/src/xnnpack/hardware-config.h
+index ac1e00c5..db506cf2 100644
+--- a/src/xnnpack/hardware-config.h
++++ b/src/xnnpack/hardware-config.h
+@@ -143,6 +143,10 @@ struct xnn_hardware_config {
+   size_t l2_data_cache_line_size;
+   size_t l2_data_cache_associativity;
+   size_t l2_data_cache_num_sets;
++  // Non-zero if the L2 data cache is the last-level cache, shared by the cores
++  // of a cluster, so that concurrently running threads compete for it
++  // (PiNozCam A3 patch).
++  size_t l2_data_cache_shared;
+ };
+ 
+ XNN_INTERNAL const struct xnn_hardware_config* xnn_init_hardware_config();

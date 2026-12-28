@@ -1,12 +1,26 @@
-"""Settings defaults, validation and save-time publication."""
+"""OctoPrint's side of the settings: defaults, restricted paths, the save.
 
-import uuid
+Reading, cleaning and applying the values is the core's
+(pinozcam/settings.py); what is OctoPrint's is how the settings page posts
+them and how they are stored.
+"""
+
+import time
 
 import octoprint.plugin
-import octoprint.access
+from flask import has_request_context
+from flask_login import current_user
+from octoprint.access.permissions import Permissions
 
-from . import settings_schema as schema
-from . import credentials
+from pinozcam import settings_schema as schema
+
+# The default Sensitivity up to 1.1.1, on every board: Medium.
+_OLD_DEFAULT_LEVEL = {"scoresThreshold": 0.87, "imgSensitivity": 0.04,
+                      "failureRatio": 0.05}
+# On by default up to settings version 1. A user who entered one of these
+# values had the channel on.
+_CHANNELS = {"enableTelegram": ("telegramBotToken", "telegramChatID"),
+             "enableDiscord": ("discordBotToken", "discordChannelID")}
 
 
 class ConfigMixin:
@@ -20,313 +34,94 @@ class ConfigMixin:
         """Every setting and its default, from settings_schema."""
         return schema.defaults()
 
-    NUMERIC_SETTINGS = schema.numeric()
-    STRING_SETTINGS = schema.strings()
-    WHITESPACE_FREE_SETTINGS = schema.whitespace_free()
+    def get_settings_version(self):
+        """1: the default Sensitivity depends on the board.
+        2: Telegram and Discord are off by default."""
+        return 2
 
-    def _detection_fingerprint(self):
-        """Return settings whose changes invalidate accumulated results."""
-        return tuple(getattr(self, attr)
-                     for attr in schema.resetting_attrs())
+    def on_settings_migrate(self, target, current):
+        """Keep what the user has when a default changes.
 
-    def _clean_setting_string(self, key, value):
-        """Remove whitespace according to the setting's schema policy."""
-        if key in self.WHITESPACE_FREE_SETTINGS:
-            return "".join(value.split())
-        return value.strip()
+        OctoPrint stores a value only if it differs from the default, so the
+        old default is not in config.yaml. A new installation has nothing
+        stored: the new defaults apply.
+        """
+        stored = self._settings.get_all_data(
+            merged=False, incl_defaults=False) or {}
+        if current is None:
+            self._keep_sensitivity(stored)
+        if current is None or current < 2:
+            for switch, secrets in _CHANNELS.items():
+                if switch not in stored and any(map(stored.get, secrets)):
+                    self._settings.set([switch], True)
 
-    def _sanitise_settings(self, data):
-        """Coerce and clamp posted values before OctoPrint stores them."""
-        cleaned = dict(data)
-        for key in self.STRING_SETTINGS:
-            if key in cleaned and cleaned[key] is None:
-                # Dropping null preserves the stored value; "" clears it.
-                self._logger.warning(
-                    "Ignoring null for %s; keeping the stored value", key)
-                cleaned.pop(key)
-            elif key in cleaned and not isinstance(cleaned[key], str):
-                self._logger.warning(
-                    "Coercing %s from %s to str", key,
-                    type(cleaned[key]).__name__)
-                cleaned[key] = str(cleaned[key])
-            if key in cleaned and isinstance(cleaned[key], str):
-                fixed = self._clean_setting_string(key, cleaned[key])
-                if fixed != cleaned[key]:
-                    self._logger.info("Removed whitespace from %s", key)
-                cleaned[key] = fixed
+    def _keep_sensitivity(self, stored):
+        """Three values make a Sensitivity. One or two stored values mean
+        that the user kept the old default of the others. Those are stored
+        here where the default is Strict now; else the update would change a
+        part of what the user set."""
+        if not any(key in stored for key in _OLD_DEFAULT_LEVEL):
+            return
+        for key, value in _OLD_DEFAULT_LEVEL.items():
+            if key not in stored:
+                self._settings.set([key], value)
 
-        # Keep IDs as strings: Discord values can exceed JS integer precision.
-        id_checks = {
-            "telegramChatID": credentials.telegram_chat_id_error,
-            "discordChannelID": credentials.discord_channel_id_error,
-        }
-        for key, validate in id_checks.items():
-            if key not in cleaned:
-                continue
-            problem = validate(cleaned[key])
-            if problem:
-                self._logger.warning(
-                    "Ignoring invalid %s: %s", key, problem)
-                cleaned.pop(key)
-        for key, (convert, low, high) in self.NUMERIC_SETTINGS.items():
-            if key not in cleaned:
-                continue
-            try:
-                value = convert(cleaned[key])
-            except (TypeError, ValueError):
-                self._logger.warning(
-                    "Ignoring unusable value for %s: %r", key, cleaned[key])
-                cleaned.pop(key)
-                continue
-            if value != value:                      # NaN
-                self._logger.warning("Ignoring NaN for %s", key)
-                cleaned.pop(key)
-                continue
-            cleaned[key] = min(high, max(low, value))
-        return cleaned
+    def on_settings_load(self):
+        """The stored settings as the settings page reads them, with every
+        setting limited to a few choices (CPU Cores Used) normalized: a
+        value saved by an older version (100%) is shown as the choice it
+        now runs as (75%). Only the reply changes; the stored value is
+        replaced by the next save."""
+        data = octoprint.plugin.SettingsPlugin.on_settings_load(self)
+        for setting in schema.SETTINGS:
+            if setting.normalize is not None and setting.key in data:
+                data[setting.key] = setting.normalize(
+                    data[setting.key], setting.default, legacy=True)
+        return data
 
     def on_settings_save(self, data):
-        """Validate, persist and atomically publish posted settings."""
-        # Keep the mask read-modify-write transaction under mask_lock.
-        with self.mask_lock:
-            # Capture the server-owned signature before OctoPrint merges data.
-            previous_signature = self._stored_mask_signature()
+        """Validate, persist and atomically publish posted settings.
 
-            before = self._detection_fingerprint()
-
-            old_custom_snapshot_url = self.custom_snapshot_url
-
-            # OctoPrint persists the mapping passed to the base implementation.
-            data = self._sanitise_settings(data)
-
-            octoprint.plugin.SettingsPlugin.on_settings_save(self, data)
-
-            # OctoPrint does not remove keys absent from current defaults.
-            for retired_key in schema.RETIRED_KEYS:
-                try:
-                    self._settings.remove([retired_key])
-                except Exception:                           # noqa: BLE001
-                    pass
-
-            if self._stored_mask_signature() != previous_signature:
-                self._settings.set(["maskSignature"], previous_signature or {})
-
-            previous_mask = self.mask_image_data
-            posted_mask = data.get("maskImageData", previous_mask)
-            if posted_mask != previous_mask \
-                    and posted_mask == self._mask_before_retarget:
-                # Reject a stale editor echo after automatic mask realignment.
-                self._logger.info(
-                    "Ignoring an Undetect Zone echoed from a page that was "
-                    "loaded before the mask was realigned.")
-                self._settings.set(["maskImageData"], previous_mask)
-                posted_mask = previous_mask
-            mask_redrawn = posted_mask != previous_mask
-            self.mask_image_data = posted_mask
-            # Parse into locals, then publish all values with one generation.
-            new_enable_AI = schema.parse_bool(
-                data.get("enableAI", self.enable_AI), self.enable_AI)
-            new_ai_backend = data.get("aiBackend", self.ai_backend)
-            if new_ai_backend not in schema.BY_KEY["aiBackend"].choices:
-                self._logger.warning(
-                    "Unknown aiBackend %r; keeping %r.",
-                    new_ai_backend, self.ai_backend)
-                new_ai_backend = self.ai_backend
-            new_enable_telegram = schema.parse_bool(
-                data.get("enableTelegram", self.enable_telegram),
-                self.enable_telegram)
-            new_enable_discord = schema.parse_bool(
-                data.get("enableDiscord", self.enable_discord),
-                self.enable_discord)
-            new_action = int(data.get("action", self.action))
-            new_ai_start_delay = int(data.get("aiStartDelay", self.ai_start_delay))
-            new_print_layout_threshold = float(data.get(
-                "printLayoutThreshold", self.print_layout_threshold))
-            new_img_sensitivity = float(data.get(
-                "imgSensitivity", self.img_sensitivity))
-            new_scores_threshold = float(data.get(
-                "scoresThreshold", self.scores_threshold))
-            new_max_count = int(data.get("maxCount", self.max_count))
-            new_enable_max_failure_count_notification = \
-                self._settings.get_boolean(
-                    ["enableMaxFailureCountNotification"])
-            new_count_time = int(data.get("countTime", self.count_time))
-            new_frame_buffer_max_age = int(data.get(
-                "frameBufferMaxAge", self.frame_buffer_max_age))
-            new_frame_buffer_capacity = int(data.get(
-                "frameBufferCapacity", self.frame_buffer_capacity))
-            new_cpu_speed_control = float(data.get(
-                "cpuSpeedControl", self.cpu_speed_control))
-            new_custom_snapshot_url = data.get(
-                "customSnapshotURL", self.custom_snapshot_url)
-            new_max_notification = int(data.get(
-                "maxNotification", self.max_notification))
-            new_notify_interval = int(data.get(
-                "notifyInterval", self.notify_interval))
-            new_detection_interval = max(0, int(
-                data.get("detectionInterval", self.detection_interval)))
-            new_failure_ratio = float(
-                data.get("failureRatio", self.failure_ratio))
-            # Stored in seconds; the UI and settings API use milliseconds.
-            new_frame_sample_interval = min(1000, max(10, int(data.get(
-                "frameSampleInterval",
-                int(round(self.frame_sample_interval * 1000)))))) / 1000.0
-            new_telegram_bot_token = data.get(
-                "telegramBotToken", self.telegram_bot_token)
-            new_telegram_chat_id = data.get("telegramChatID", self.telegram_chat_id)
-            new_discord_bot_token = data.get("discordBotToken", self.discord_bot_token)
-            new_discord_channel_id = data.get(
-                "discordChannelID", self.discord_channel_id)
-
-            # Clamp server-side; img_sensitivity is a C++ divisor.
-            new_img_sensitivity = min(1.0, max(1e-4, new_img_sensitivity))
-            new_scores_threshold = min(1.0, max(0.0, new_scores_threshold))
-            new_failure_ratio = min(1.0, max(0.01, new_failure_ratio))
-            new_count_time = max(10, new_count_time)
-            new_frame_buffer_max_age = max(4, min(16, new_frame_buffer_max_age))
-            new_frame_buffer_capacity = max(4, min(16, new_frame_buffer_capacity))
-
-            camera_source_changed = (
-                new_custom_snapshot_url != old_custom_snapshot_url)
-
-            # Values and generation must become visible atomically.
-            with self.lock:
-                # What THIS save changes, against what is published right
-                # now, inside the lock: an overlapping save may already
-                # have published, and a comparison made afterwards once
-                # took a disable for "no change" and skipped the revocation.
-                telegram_changed = (
-                    new_telegram_bot_token != self.telegram_bot_token
-                    or new_telegram_chat_id != self.telegram_chat_id
-                    or new_enable_telegram != self.enable_telegram)
-                discord_changed = (
-                    new_discord_bot_token != self.discord_bot_token
-                    or new_discord_channel_id != self.discord_channel_id
-                    or new_enable_discord != self.enable_discord)
-                self.enable_AI = new_enable_AI
-                self.ai_backend = new_ai_backend
-                self.enable_telegram = new_enable_telegram
-                self.enable_discord = new_enable_discord
-                self.action = new_action
-                self.ai_start_delay = new_ai_start_delay
-                self.print_layout_threshold = new_print_layout_threshold
-                self.img_sensitivity = new_img_sensitivity
-                self.scores_threshold = new_scores_threshold
-                self.max_count = new_max_count
-                self.enable_max_failure_count_notification = \
-                    new_enable_max_failure_count_notification
-                self.count_time = new_count_time
-                self.frame_buffer_max_age = new_frame_buffer_max_age
-                self.frame_buffer_capacity = new_frame_buffer_capacity
-                self.cpu_speed_control = new_cpu_speed_control
-                self.custom_snapshot_url = new_custom_snapshot_url
-                self.max_notification = new_max_notification
-                self.notify_interval = new_notify_interval
-                self.detection_interval = new_detection_interval
-                self.failure_ratio = new_failure_ratio
-                self.frame_sample_interval = new_frame_sample_interval
-                self.telegram_bot_token = new_telegram_bot_token
-                self.telegram_chat_id = new_telegram_chat_id
-                self.discord_bot_token = new_discord_bot_token
-                self.discord_channel_id = new_discord_channel_id
-                # Rebuild the active source only when its URL changes.
-                if camera_source_changed:
-                    self._camera_source_generation += 1
-                self.settings_generation += 1
-                self.setting_change_while_printing = True
-                # Offers made under the old settings die in the transaction
-                # that publishes the new ones; the rebuild is asynchronous.
-                if telegram_changed:
-                    self._revoke_confirms("telegram")
-                if discord_changed:
-                    self._revoke_confirms("discord")
-            changed_detection = before != self._detection_fingerprint()
-            self._logger.info("Plugin settings saved.")
-
-            # re-initialize the parameters
-            self._thread_calculation()
-            self.initialize_cameras()
-
-            # Compute the signature after selecting the effective camera.
-            if mask_redrawn:
-                # A redrawn mask belongs to the frame shown by the editor.
-                self.mask_warning = None
-                self._mask_before_retarget = None
-                self._store_mask_signature(
-                    dict(self.frame_geometry) if self.frame_geometry
-                    else self._camera_signature())
-            else:
-                self._sync_mask_signature()
-
-        self.initialize_font()
-        self.notification_reach_to_max = False
-
-        # Retire buffered and in-flight frames from the previous settings.
-        self.frame_buffer.bump_epoch()
-        self.frames.invalidate()
-
-        if changed_detection:
-            # Evidence and statistics must use one parameter set.
-            self.reset_measurement()
-            self._logger.info(
-                "Detection parameters changed; window and evidence reset, "
-                "warming up again.")
-
-        # Rebuild only the channels this save changed, off the request
-        # thread.
-        self.start_channel_setup(telegram=telegram_changed,
-                                 discord=discord_changed, welcome=True)
-
-    def _coerce(self, setting, raw):
-        """Coerce one stored value, falling back on invalid input."""
-        if setting.parse is not None:
-            try:
-                return setting.parse(raw, getattr(self, setting.attr, None))
-            except (TypeError, ValueError):
-                return setting.parse(setting.default, None)
-        if setting.kind is bool:
-            return schema.parse_bool(raw, setting.default)
-        if setting.kind is str:
-            value = setting.default if raw is None else str(raw)
-            value = self._clean_setting_string(setting.key, value)
-            if setting.choices and value not in setting.choices:
-                self._logger.warning("Unknown %s %r; using %r.",
-                                     setting.key, value, setting.default)
-                return setting.default
-            return value
-        if setting.kind in (int, float):
-            try:
-                return setting.clamp(setting.kind(raw))
-            except (TypeError, ValueError):
-                return setting.default
-        return setting.default if raw is None else raw
-
-    def load_settings(self):
-        """Mirror every declared setting onto its runtime attribute."""
-        for setting in schema.SETTINGS:
-            if setting.attr is None:
-                continue
-            setattr(self, setting.attr,
-                    self._coerce(setting, self._settings.get([setting.key])))
-        self._ensure_printer_id()
-
-    def _ensure_printer_id(self):
-        """Mint this printer's identity once, on the first load ever.
-
-        DEFAULT would be the same value on every installation -- which is
-        exactly the case it exists to distinguish. It has to be created by
-        the instance, once, and then persist.
-
-        Saved immediately: if the process dies before the first settings
-        save, the next start would mint a different id and every button in
-        every message already sent would stop matching.
+        Under _switch_lock, like every other switch change, so the remote
+        switch is handled in the same change.
         """
-        if self.printer_id:
-            return
-        self.printer_id = uuid.uuid4().hex
-        self._settings.set(["printerId"], self.printer_id)
-        self._settings.save()
-        self._logger.info(
-            "Generated this printer's identity: %s. It tells this instance "
-            "apart from others sharing a Discord channel; it is not a "
-            "credential and authorises nothing.", self.printer_id)
+        data = self._without_hidden(data)
+        with self._switch_lock:
+            remote_was_on = self._settings.get_boolean(["enableRemote"])
+            self.save_settings(data, self._store_posted_settings)
+            self.remote_settings_saved(remote_was_on)
+        # The event makes the other open pages read the settings again.
+        # OctoPrint's own save follows and sends it only if it has something
+        # to write, which it has not after a save of the plugin above (the
+        # signature of an Undetect Zone, a changed remote switch).
+        self._settings.save(force=True, trigger_event=True)
+
+    def _without_hidden(self, data):
+        """`data` without the settings that OctoPrint hides from this user.
+
+        A page that got null for them can only post an empty value back.
+        OctoPrint shows the "admin" paths of a plugin to every user with
+        the SETTINGS permission (1.8 to 2.0), not to administrators alone:
+        such a user sees the values and may change them. A save outside a
+        request has no user.
+        """
+        if (not has_request_context()
+                or current_user.has_permission(Permissions.SETTINGS)):
+            return data
+        hidden = [path[0]
+                  for path in self.get_settings_restricted_paths()["admin"]]
+        return {key: value for key, value in data.items()
+                if key not in hidden}
+
+    def _store_posted_settings(self, data):
+        """save_settings()'s `store`: OctoPrint merges the cleaned values
+        and writes config.yaml once the settings request is done."""
+        # A provider plugin may have been enabled since startup. First: it
+        # reads no setting, and when it fails nothing is merged yet, so
+        # the stored and the runtime values cannot part.
+        self.initialize_cameras()
+        # One change for a lease renewal, which reads both under this lock:
+        # the old start with the new time could be over already.
+        with self._remote_control_lock:
+            octoprint.plugin.SettingsPlugin.on_settings_save(
+                self, self.remote_clock_restarted(data, time.time()))

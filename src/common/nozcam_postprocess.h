@@ -14,8 +14,8 @@ struct HeadLevel {
   const float* cls;  // (num_anchors * num_classes, height, width)
   const float* box;  // declared as (num_anchors * 4, height, width) but
                      // indexed as (num_anchors * height * width, 4) in row
-                     // major order -- see pitfall 9 in the .cpp. That is
-                     // the original implementation's behaviour, not a typo.
+                     // major order (DecodeLevel). That is the reference
+                     // implementation's behaviour, not a typo.
   int height;
   int width;
 };

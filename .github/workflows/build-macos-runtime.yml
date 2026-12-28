@@ -6,12 +6,23 @@ on:
       version:
         required: true
         type: string
+      models_release:
+        required: false
+        default: ""
+        type: string
   workflow_dispatch:
     inputs:
       version:
         description: Runtime Wheel version
         required: true
-        default: "1.1.1"
+        default: "1.1.2rc1"
+        type: string
+      models_release:
+        description: >-
+          Release of this repository to take the models from (empty: Hugging
+          Face, as every public build)
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -27,24 +38,26 @@ jobs:
     # cannot be cross-produced from the Linux runners: macOS has no static
     # libSystem and Apple ld spells the link options differently, which is
     # why this target has its own bootstrap and build script.
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 120
-    env:
-      # Model inputs come from the Hugging Face model repository,
-      # pinned to a commit. A commit SHA is immutable; a release
-      # asset can be replaced under an unchanged tag.
-      HF_BASE: https://huggingface.co/DrAlexLiu/PiNozCam/resolve/d33d2c4ae2c238de9c420fcb5f11d129bd64c7a2
-      HF_REVISION: d33d2c4ae2c238de9c420fcb5f11d129bd64c7a2
-      CPU_MODEL_SHA256: 1057e47d5341bec038f9f7ccdacd3b01ff6b8eb196a7ae72d3e263d7df013221
-      COREML_MODEL_SHA256: eda4503429e917b737cbd6eae8e040fc658a7dab71ef2150aab29a69cd6436cb
 
     steps:
       - name: Check out PiNozCam
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Pin the codegen Python
+        # macos-15 images now default to Python 3.15. torch 2.15.0
+        # (ExecuTorch 1.6.0 codegen) needs 3.11 or newer; pin 3.12, the
+        # version the Linux runners build with (Ubuntu 24.04's python3, or
+        # actions/setup-python on ubuntu-22.04).
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
 
       - name: Report the toolchain
         run: |
           sw_vers
+          python3 --version
           clang --version | head -1
           cmake --version | head -1
 
@@ -55,37 +68,18 @@ jobs:
             "$GITHUB_WORKSPACE/runtime-artifacts"
 
       - name: Fetch pinned model inputs
-        # Pinned to a commit in the model repository: a commit SHA
-        # is immutable, where a release asset can be replaced under
-        # an unchanged tag. x-repo-commit is read without --location
-        # because only huggingface.co's own 307 carries it.
+        # models.py takes each file of the target from src/runtime/models.json
+        # and verifies its SHA-256 before writing it under its Wheel name. It
+        # downloads from Hugging Face unless MODELS_RELEASE names a release.
+        env:
+          MODELS_RELEASE: ${{ inputs.models_release }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p runtime-artifacts/models
-          fetch_pinned() {
-            remote=$1
-            expected=$2
-            local_name=${remote##*/}
-            commit=$(curl --fail --silent --show-error --head \
-              --retry 5 --retry-all-errors "$HF_BASE/$remote" \
-              | tr -d '\r' | awk 'tolower($1) == "x-repo-commit:" {print $2}')
-            if [ "$commit" != "$HF_REVISION" ]; then
-              echo "$remote resolved to commit '$commit', expected $HF_REVISION"
-              exit 1
-            fi
-            curl --fail --silent --show-error --location \
-              --retry 5 --retry-all-errors \
-              --output "runtime-artifacts/models/$local_name" \
-              "$HF_BASE/$remote"
-            # shasum, not sha256sum: macOS ships BSD tools, and GNU
-            # coreutils is not installed on the hosted runner.
-            echo "$expected  runtime-artifacts/models/$local_name" \
-              | shasum -a 256 --check
-          }
-          fetch_pinned cpu/nozcam-cpu.pte "$CPU_MODEL_SHA256"
           # Two models, one daemon. CoreML normally runs; the CPU model is
           # what the plugin falls back to when CoreML will not load, so both
           # have to be in the Wheel and both have to be exercised below.
-          fetch_pinned npu/nozcam-coreml.pte "$COREML_MODEL_SHA256"
+          python3 src/runtime/models.py fetch --target macos_arm64 \
+            --dest runtime-artifacts/models --release "$MODELS_RELEASE"
 
       - name: Exercise the production pipe protocol and inference
         # Both models, because "the daemon runs" does not imply "the CoreML
@@ -99,7 +93,32 @@ jobs:
             echo "=== $model ==="
             python3 src/executorch/smoke_test.py \
               --daemon runtime-artifacts/bin/nozcam_daemon.macos.arm64 \
+              --canvas model \
               --model "runtime-artifacts/models/$model"
+          done
+
+      - name: Test the native preprocessing on this platform
+        if: hashFiles('tools/run_cpp_tests.py') != ''
+        # The suites of tools/native_tests.sh, with the link kit the daemon was
+        # linked with. A C++ suite that was skipped is a failure. Pillow 12.3.0
+        # bundles the kit's libjpeg-turbo; without the same one the bytes may
+        # differ.
+        run: |
+          set -o pipefail
+          python3 -m venv "$RUNNER_TEMP/native-test-venv"
+          export PATH="$RUNNER_TEMP/native-test-venv/bin:$PATH"
+          python3 -m pip install --disable-pip-version-check \
+            'pillow==12.3.0' requests
+          mkdir "$RUNNER_TEMP/frames"
+          cp assets/images/failure_detection* "$RUNNER_TEMP/frames"
+          export PINOZCAM_TEST_LJT_PREFIX="$RUNNER_TEMP/pinozcam-macos-build/pzcrop-artifacts/link/pzcrop-macos_arm64"
+          export PINOZCAM_TEST_REVIEW_IMAGES="$RUNNER_TEMP/frames"
+          python3 tools/run_cpp_tests.py | tee "$RUNNER_TEMP/cpp-tests.log"
+          if grep -q '^SKIP' "$RUNNER_TEMP/cpp-tests.log"; then exit 1; fi
+          for check in tests/test_native_wire.py tests/test_native_pixels.py \
+              tests/test_native_protocol.py tests/test_native_sampler.py; do
+            echo "##### $check"
+            python3 "$check"
           done
 
       - name: Build the runtime Wheel
@@ -133,11 +152,36 @@ jobs:
           test -x "$module/bin/nozcam_daemon.macos.arm64"
           test -f "$module/models/nozcam-cpu.pte"
           test -f "$module/models/nozcam-coreml.pte"
+          # The runner is newer than the oldest macOS that the Wheel's tag
+          # promises, so the daemon must say itself that it runs there.
+          tag=$(ls dist/*.whl \
+            | sed -nE 's/.*-macosx_([0-9]+)_([0-9]+)_arm64\.whl$/\1.\2/p')
+          minos=$(otool -l "$module/bin/nozcam_daemon.macos.arm64" \
+            | awk '$1 == "minos" {print $2; exit}')
+          echo "Wheel tag: macOS $tag, daemon: macOS $minos or newer"
+          test -n "$tag"
+          test -n "$minos"
+          if [ "$(printf '%s\n' "$minos" "$tag" | sort -V | tail -n 1)" \
+              != "$tag" ]; then
+            echo "the daemon needs a newer macOS than the Wheel's tag" >&2
+            exit 1
+          fi
           for model in nozcam-coreml.pte nozcam-cpu.pte; do
             python3 src/executorch/smoke_test.py \
               --daemon "$module/bin/nozcam_daemon.macos.arm64" \
+              --canvas model \
               --model "$module/models/$model"
           done
+          # The installed daemon with the CPU model over the public pictures
+          # against the model's verified profile, as in the Linux CPU jobs.
+          # The CoreML model has no verified profile; it keeps the smoke test
+          # above.
+          python3 src/runtime/frames34.py run --public \
+            --daemon "$module/bin/nozcam_daemon.macos.arm64" \
+            --model "$module/models/nozcam-cpu.pte" \
+            --out "$RUNNER_TEMP/pictures-macos.json" --label macos-cpu
+          python3 src/runtime/frames34.py check --public \
+            "$RUNNER_TEMP/pictures-macos.json"
           # The daemon must carry the CoreML delegate, not merely tolerate
           # the framework being on the machine. Checked against the binary
           # so a build that silently lost the backend cannot ship.
@@ -145,12 +189,28 @@ jobs:
             | grep -F 'CoreML.framework/Versions/A/CoreML'
           (cd dist && shasum -a 256 --check SHA256SUMS)
 
+      - name: Compare the installed daemon's JPEG input with Pillow
+        if: hashFiles('tools/native_jpeg_check.py') != ''
+        # The camera's JPEG, decoded by the daemon, against the frame Pillow
+        # decodes, while the daemon's scoring thread rates frames. The venv and
+        # the frames are those of the native tests above.
+        run: |
+          module="$RUNNER_TEMP/wheel-install/pinozcam_runner"
+          for model in nozcam-coreml.pte nozcam-cpu.pte; do
+            "$RUNNER_TEMP/native-test-venv/bin/python" \
+              tools/native_jpeg_check.py \
+              --daemon "$module/bin/nozcam_daemon.macos.arm64" \
+              --model "$module/models/$model" --threshold 0.05 \
+              --turns all --zones none,ring --channel any --fps 200 \
+              "$RUNNER_TEMP/frames"
+          done
+
       - name: Upload the verified runtime
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pinozcam-runner-macos-arm64-${{ github.sha }}
           path: |
             dist/*.whl
             dist/SHA256SUMS
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 1

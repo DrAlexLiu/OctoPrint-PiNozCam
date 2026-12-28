@@ -30,10 +30,18 @@ ET_BUILD_DIR="$ET_ROOT/cmake-out-macos-arm64"
 VENV="$WORK_ROOT/codegen-venv"
 PATCH="$SCRIPT_DIR/patches/upsample_nearest2d_2x_fastpath.patch"
 
-ET_TAG=v1.3.1
-ET_COMMIT=e2f18eb23c45bd22ca332b0b8b49a81de304b472
-TORCH_VERSION=2.12.1
+ET_TAG=v1.6.0
+ET_COMMIT=4776f71b6f0daa5dfc7d758d5836fc1cc0d40154
+TORCH_VERSION=2.15.0
+# The daemon also takes the camera's JPEG (command 5, src/PROTOCOL.md), with a
+# libjpeg-turbo link kit built here (src/pzcrop) unless NOZCAM_JPEG_KIT names
+# one.
+NOZCAM_JPEG_KIT=${NOZCAM_JPEG_KIT:-}
 JOBS=${JOBS:-$(sysctl -n hw.ncpu)}
+# The oldest macOS that the Wheel's tag (macosx_14_0_arm64) promises. CMake and
+# clang read it, for ExecuTorch, the JPEG kit and the daemon; without it they
+# build for the macOS of this machine, and an older one refuses to start that.
+export MACOSX_DEPLOYMENT_TARGET=14.0
 
 mkdir -p "$WORK_ROOT" "$ARTIFACT_ROOT/bin"
 if [ ! -d "$ET_ROOT/.git" ]; then
@@ -56,8 +64,17 @@ else
 fi
 git -C "$ET_ROOT" diff --check
 
+# torch 2.15 (the ExecuTorch 1.6 codegen) needs Python 3.11 or newer.
+# CODEGEN_PYTHON names the interpreter for the codegen venv on hosts whose
+# python3 is older (Ubuntu 22.04 has 3.10; CI passes actions/setup-python's).
 if [ ! -x "$VENV/bin/python" ]; then
-  python3 -m venv "$VENV"
+  "${CODEGEN_PYTHON:-python3}" -m venv "$VENV"
+fi
+if ! "$VENV/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'
+then
+  echo "codegen venv Python is $("$VENV/bin/python" -V 2>&1); torch" \
+    "$TORCH_VERSION needs 3.11 or newer (set CODEGEN_PYTHON)" >&2
+  exit 1
 fi
 "$VENV/bin/python" -m pip install --disable-pip-version-check --upgrade pip
 # torchgen must exist BEFORE cmake configures: Codegen.cmake probes for it
@@ -79,10 +96,20 @@ cmake -S "$ET_ROOT" -B "$ET_BUILD_DIR" \
   -DEXECUTORCH_BUILD_EXECUTOR_RUNNER=ON \
   -DEXECUTORCH_BUILD_EXTENSION_DATA_LOADER=ON \
   -DEXECUTORCH_BUILD_EXTENSION_RUNNER_UTIL=ON
-cmake --build "$ET_BUILD_DIR" --parallel "$JOBS" --target executor_runner
+# extension_data_loader: the daemon links FileDataLoader and MmapDataLoader
+# from libextension_data_loader.a; executor_runner alone builds neither.
+cmake --build "$ET_BUILD_DIR" --parallel "$JOBS" --target executor_runner \
+  extension_data_loader
+
+if [ -z "$NOZCAM_JPEG_KIT" ]; then
+  JOBS="$JOBS" bash "$SCRIPT_DIR/../pzcrop/build.sh" macos_arm64 \
+    "$WORK_ROOT/pzcrop-work" "$WORK_ROOT/pzcrop-artifacts"
+  NOZCAM_JPEG_KIT="$WORK_ROOT/pzcrop-artifacts/link/pzcrop-macos_arm64"
+fi
 
 OUT="$ET_BUILD_DIR/nozcam_daemon" \
 ET_ROOT="$ET_ROOT" ET_BUILD_DIR="$ET_BUILD_DIR" \
+NOZCAM_JPEG_KIT="$NOZCAM_JPEG_KIT" \
   "$SCRIPT_DIR/build_macos.sh"
 
 daemon="$ET_BUILD_DIR/nozcam_daemon"
@@ -106,6 +133,12 @@ extra=$(otool -L "$daemon" | tail -n +2 | awk '{print $1}' \
 if [ -n "$extra" ]; then
   echo "daemon links unexpected libraries:" >&2
   echo "$extra" >&2
+  exit 1
+fi
+
+minos=$(otool -l "$daemon" | awk '$1 == "minos" {print $2; exit}')
+if [ "$minos" != "$MACOSX_DEPLOYMENT_TARGET" ]; then
+  echo "daemon needs macOS '$minos', not $MACOSX_DEPLOYMENT_TARGET" >&2
   exit 1
 fi
 

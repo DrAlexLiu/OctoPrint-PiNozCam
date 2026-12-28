@@ -1,2 +1,4 @@
 mkdocs==1.6.1
 mkdocs-material==9.8.2
+# The anchors of the headings come from it.
+pymdown-extensions==14.0.1

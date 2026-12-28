@@ -1,0 +1,401 @@
+Vulkan: device capabilities for int8 cooperative-matrix shaders.
+
+PiNozCam patch 1/4 for the int8 cooperative-matrix convolutions (apply after
+upsample_nearest2d_2x_fastpath.patch and q8ta_conv2d_pw_store_nvidia615.patch
+on ExecuTorch v1.6.0 4776f71b6f0daa5dfc7d758d5836fc1cc0d40154).
+
+- Query VkPhysicalDeviceVulkanMemoryModelFeatures and, when the device has it,
+  enable VK_KHR_vulkan_memory_model + vulkanMemoryModel on the logical device
+  (the q8ta_conv2d_coopmat shaders are compiled with the Vulkan memory model).
+  Adapter::supports_vulkan_memory_model() is true only for a device this
+  Adapter created with the feature (false for an external VkDevice).
+- Keep the full VkCooperativeMatrixPropertiesKHR list
+  (Adapter::cooperative_matrix_properties()), so a caller can check for one
+  exact M/N/K and component-type configuration.
+- Adapter::max_compute_shared_memory_size().
+- Pipelines with a required subgroup size are created with
+  VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT when the device
+  supports computeFullSubgroups and the local size in X (specialization
+  constant 0) is a multiple of the subgroup size. Cooperative-matrix shaders
+  below SPIR-V 1.6 need full subgroups
+  (VUID-RuntimeSpirv-OpTypeCooperativeMatrixKHR-10770).
+- Test-only override AdapterCapabilityOverrides::int8_cooperative_matrix
+  (without_int8_cooperative_matrix()) to exercise the fallback on capable
+  devices. Only a C++ ScopedAdapterCapabilityOverride object sets it (no
+  environment variable or setting reads it); the daemon never creates one.
+
+No existing shader or graph changes behaviour: the new feature and flag only
+matter to shaders that declare the memory model or a required subgroup size.
+
+diff --git a/backends/vulkan/runtime/vk_api/Adapter.cpp b/backends/vulkan/runtime/vk_api/Adapter.cpp
+index eea61a8..ab4871d 100644
+--- a/backends/vulkan/runtime/vk_api/Adapter.cpp
++++ b/backends/vulkan/runtime/vk_api/Adapter.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include <executorch/backends/vulkan/runtime/vk_api/Adapter.h>
+ 
++#include <cstring>
+ #include <iomanip>
+ #include <sstream>
+ 
+@@ -18,6 +19,15 @@ namespace vkapi {
+ 
+ namespace {
+ 
++// True when the physical device lists the device extension.
++bool device_extension_available(
++    VkPhysicalDevice physical_device,
++    const char* extension) {
++  std::vector<const char*> found;
++  find_requested_device_extensions(physical_device, found, {extension});
++  return !found.empty();
++}
++
+ void find_compute_queues(
+     const PhysicalDevice& physical_device,
+     const uint32_t num_queues_to_create,
+@@ -132,6 +142,9 @@ VkDevice create_logical_device(
+ #ifdef VK_EXT_subgroup_size_control
+       VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,
+ #endif /* VK_EXT_subgroup_size_control */
++#ifdef VK_KHR_vulkan_memory_model
++      VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME,
++#endif /* VK_KHR_vulkan_memory_model */
+   };
+ 
+   std::vector<const char*> enabled_device_extensions;
+@@ -229,6 +242,30 @@ VkDevice create_logical_device(
+   }
+ #endif /* VK_EXT_subgroup_size_control */
+ 
++#ifdef VK_KHR_vulkan_memory_model
++  // Shaders declared with the Vulkan memory model (e.g. the int8
++  // cooperative-matrix convolutions) need the feature on the logical device.
++  // Enabled only when the extension was found and the feature is supported.
++  VkPhysicalDeviceVulkanMemoryModelFeaturesKHR vulkan_memory_model_features{
++      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES_KHR,
++      nullptr};
++  if (physical_device.vulkan_memory_model_features.vulkanMemoryModel ==
++      VK_TRUE) {
++    for (const char* extension : enabled_device_extensions) {
++      if (std::strcmp(extension, VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME) ==
++          0) {
++        vulkan_memory_model_features.vulkanMemoryModel = VK_TRUE;
++        vulkan_memory_model_features.vulkanMemoryModelDeviceScope =
++            physical_device.vulkan_memory_model_features
++                .vulkanMemoryModelDeviceScope;
++        vulkan_memory_model_features.pNext = extension_list_top;
++        extension_list_top = &vulkan_memory_model_features;
++        break;
++      }
++    }
++  }
++#endif /* VK_KHR_vulkan_memory_model */
++
+   device_create_info.pNext = extension_list_top;
+ 
+   VkDevice handle = nullptr;
+@@ -306,7 +343,21 @@ Adapter::Adapter(
+       linear_tiling_3d_enabled_{test_linear_tiling_3d_image_support(
+           device_.handle,
+           physical_device_.handle)},
+-      owns_device_{true} {}
++      owns_device_{true} {
++#ifdef VK_KHR_vulkan_memory_model
++  // create_logical_device enabled the feature iff the device reports it and
++  // the extension is available.
++  vulkan_memory_model_enabled_ =
++      physical_device_.vulkan_memory_model_features.vulkanMemoryModel ==
++          VK_TRUE &&
++      device_extension_available(
++          physical_device_.handle, VK_KHR_VULKAN_MEMORY_MODEL_EXTENSION_NAME);
++#endif /* VK_KHR_vulkan_memory_model */
++  // Pipelines with a required subgroup size are created with
++  // REQUIRE_FULL_SUBGROUPS when the device supports it (see Pipeline.cpp).
++  compute_pipeline_cache_.set_full_subgroups(
++      physical_device_.supports_compute_full_subgroups);
++}
+ 
+ Adapter::Adapter(
+     VkInstance instance,
+diff --git a/backends/vulkan/runtime/vk_api/Adapter.h b/backends/vulkan/runtime/vk_api/Adapter.h
+index 0c2784a..c5209bb 100644
+--- a/backends/vulkan/runtime/vk_api/Adapter.h
++++ b/backends/vulkan/runtime/vk_api/Adapter.h
+@@ -106,6 +106,8 @@ class Adapter final {
+   // Miscellaneous
+   bool linear_tiling_3d_enabled_;
+   bool owns_device_;
++  // VK_KHR_vulkan_memory_model / vulkanMemoryModel enabled on device_.
++  bool vulkan_memory_model_enabled_ = false;
+   // Test-only capability overrides; empty unless a ScopedCapabilityOverride
+   // is live.
+   AdapterCapabilityOverrides capability_overrides_;
+@@ -317,6 +319,9 @@ class Adapter final {
+   // True when VK_COMPONENT_TYPE_SINT8_KHR is enumerated in the device's
+   // cooperative matrix property list — required for coopmat<int8> shaders.
+   inline bool supports_int8_cooperative_matrix() const {
++    if (capability_overrides_.int8_cooperative_matrix.has_value()) {
++      return *capability_overrides_.int8_cooperative_matrix;
++    }
+ #if defined(ETVK_FORCE_NO_EXTENSIONS)
+     return false;
+ #elif defined(VK_KHR_cooperative_matrix)
+@@ -326,6 +331,30 @@ class Adapter final {
+ #endif /* VK_KHR_cooperative_matrix */
+   }
+ 
++#ifdef VK_KHR_cooperative_matrix
++  // Every cooperative-matrix configuration the device enumerates (empty when
++  // cooperative matrices are unsupported).
++  inline const std::vector<VkCooperativeMatrixPropertiesKHR>&
++  cooperative_matrix_properties() const {
++#ifdef ETVK_FORCE_NO_EXTENSIONS
++    static const std::vector<VkCooperativeMatrixPropertiesKHR> kNone;
++    return kNone;
++#else
++    return physical_device_.cooperative_matrix_properties;
++#endif /* ETVK_FORCE_NO_EXTENSIONS */
++  }
++#endif /* VK_KHR_cooperative_matrix */
++
++  // vulkanMemoryModel is enabled on the logical device (always false for an
++  // externally created VkDevice, whose enabled features are unknown).
++  inline bool supports_vulkan_memory_model() const {
++#ifdef ETVK_FORCE_NO_EXTENSIONS
++    return false;
++#else
++    return vulkan_memory_model_enabled_;
++#endif /* ETVK_FORCE_NO_EXTENSIONS */
++  }
++
+   inline bool supports_int16_shader_types() {
+ #ifdef ETVK_FORCE_NO_EXTENSIONS
+     return false;
+@@ -491,6 +520,10 @@ class Adapter final {
+     return physical_device_.properties.limits.maxComputeWorkGroupInvocations;
+   }
+ 
++  inline uint32_t max_compute_shared_memory_size() const {
++    return physical_device_.properties.limits.maxComputeSharedMemorySize;
++  }
++
+   inline uint32_t recommended_lwg_nthreads() const {
+     return 64u;
+   }
+diff --git a/backends/vulkan/runtime/vk_api/AdapterCapabilityOverrides.h b/backends/vulkan/runtime/vk_api/AdapterCapabilityOverrides.h
+index f4b6c6d..5ebbf3a 100644
+--- a/backends/vulkan/runtime/vk_api/AdapterCapabilityOverrides.h
++++ b/backends/vulkan/runtime/vk_api/AdapterCapabilityOverrides.h
+@@ -28,6 +28,7 @@ struct AdapterCapabilityOverrides {
+   std::optional<bool> int8_dot_product;
+   std::optional<bool> signed_packed4x8_dot;
+   std::optional<bool> unsigned_packed4x8_dot;
++  std::optional<bool> int8_cooperative_matrix;
+ 
+   static AdapterCapabilityOverrides without_dot_product_support() {
+     AdapterCapabilityOverrides overrides;
+@@ -36,6 +37,12 @@ struct AdapterCapabilityOverrides {
+     overrides.unsigned_packed4x8_dot = false;
+     return overrides;
+   }
++
++  static AdapterCapabilityOverrides without_int8_cooperative_matrix() {
++    AdapterCapabilityOverrides overrides;
++    overrides.int8_cooperative_matrix = false;
++    return overrides;
++  }
+ };
+ 
+ class ScopedAdapterCapabilityOverride final {
+diff --git a/backends/vulkan/runtime/vk_api/Device.cpp b/backends/vulkan/runtime/vk_api/Device.cpp
+index 56902f0..c7e833f 100644
+--- a/backends/vulkan/runtime/vk_api/Device.cpp
++++ b/backends/vulkan/runtime/vk_api/Device.cpp
+@@ -74,7 +74,13 @@ PhysicalDevice::PhysicalDevice(
+       cooperative_matrix_features{
+           VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR},
+       supports_int8_coopmat{false},
++      cooperative_matrix_properties{},
+ #endif /* VK_KHR_cooperative_matrix */
++#ifdef VK_KHR_vulkan_memory_model
++      vulkan_memory_model_features{
++          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES_KHR,
++          nullptr},
++#endif /* VK_KHR_vulkan_memory_model */
+ #ifdef VK_NV_cooperative_matrix2
+       cooperative_matrix2_features{
+           VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_2_FEATURES_NV},
+@@ -297,10 +303,19 @@ void PhysicalDevice::query_extensions_vk_1_1() {
+   extension_list_top = &subgroup_size_control_features;
+ #endif /* VK_EXT_subgroup_size_control */
+ 
++#ifdef VK_KHR_vulkan_memory_model
++  vulkan_memory_model_features.pNext = extension_list_top;
++  extension_list_top = &vulkan_memory_model_features;
++#endif /* VK_KHR_vulkan_memory_model */
++
+   features2.pNext = extension_list_top;
+ 
+   vkGetPhysicalDeviceFeatures2(handle, &features2);
+ 
++#ifdef VK_KHR_vulkan_memory_model
++  vulkan_memory_model_features.pNext = nullptr;
++#endif /* VK_KHR_vulkan_memory_model */
++
+   if (features2.features.shaderInt16 == VK_TRUE) {
+     supports_int16_shader_types = true;
+   }
+@@ -348,6 +363,7 @@ void PhysicalDevice::query_extensions_vk_1_1() {
+             break;
+           }
+         }
++        cooperative_matrix_properties = props;
+       }
+     }
+   }
+diff --git a/backends/vulkan/runtime/vk_api/Device.h b/backends/vulkan/runtime/vk_api/Device.h
+index 587d396..44a4881 100644
+--- a/backends/vulkan/runtime/vk_api/Device.h
++++ b/backends/vulkan/runtime/vk_api/Device.h
+@@ -57,8 +57,17 @@ struct PhysicalDevice final {
+   // True when VK_COMPONENT_TYPE_SINT8_KHR appears in the enumerated coopmat
+   // property list — required for coopmat<int8> shaders (e.g. dq8ca_q4gsw).
+   bool supports_int8_coopmat;
++  // Every configuration from vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR
++  // (empty when cooperative matrices are unsupported).
++  std::vector<VkCooperativeMatrixPropertiesKHR> cooperative_matrix_properties;
+ #endif /* VK_KHR_cooperative_matrix */
+ 
++#ifdef VK_KHR_vulkan_memory_model
++  // vulkanMemoryModel is VK_TRUE only when the device supports it; the logical
++  // device then enables VK_KHR_vulkan_memory_model with this feature.
++  VkPhysicalDeviceVulkanMemoryModelFeaturesKHR vulkan_memory_model_features;
++#endif /* VK_KHR_vulkan_memory_model */
++
+ #ifdef VK_NV_cooperative_matrix2
+   VkPhysicalDeviceCooperativeMatrix2FeaturesNV cooperative_matrix2_features;
+ #endif /* VK_NV_cooperative_matrix2 */
+diff --git a/backends/vulkan/runtime/vk_api/Pipeline.cpp b/backends/vulkan/runtime/vk_api/Pipeline.cpp
+index 2b42e25..4d18067 100644
+--- a/backends/vulkan/runtime/vk_api/Pipeline.cpp
++++ b/backends/vulkan/runtime/vk_api/Pipeline.cpp
+@@ -270,13 +270,40 @@ void swap(PipelineLayout& lhs, PipelineLayout& rhs) noexcept {
+ // ComputePipeline
+ //
+ 
++namespace {
++
++// Cooperative-matrix shaders below SPIR-V 1.6 need full subgroups
++// (VUID-RuntimeSpirv-OpTypeCooperativeMatrixKHR-10770). The flag is only valid
++// with computeFullSubgroups and when the local size in X, specialization
++// constant 0, is a multiple of the required subgroup size
++// (VUID-VkPipelineShaderStageCreateInfo-pNext-02757).
++VkPipelineShaderStageCreateFlags full_subgroups_flag(
++    const ComputePipeline::Descriptor& descriptor,
++    const bool full_subgroups) {
++#ifdef VK_EXT_subgroup_size_control
++  const SpecVarList& spec_vars = descriptor.specialization_constants;
++  const uint32_t subgroup_size = descriptor.required_subgroup_size;
++  if (full_subgroups && subgroup_size > 0u && spec_vars.size() > 0u &&
++      spec_vars.at(0).value.as_uint32 % subgroup_size == 0u) {
++    return VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT_EXT;
++  }
++#else
++  (void)descriptor;
++  (void)full_subgroups;
++#endif /* VK_EXT_subgroup_size_control */
++  return 0u;
++}
++
++} // namespace
++
+ ComputePipeline::ComputePipeline(VkDevice device, VkPipeline handle)
+     : device_{device}, handle_{handle} {}
+ 
+ ComputePipeline::ComputePipeline(
+     VkDevice device,
+     const ComputePipeline::Descriptor& descriptor,
+-    VkPipelineCache pipeline_cache)
++    VkPipelineCache pipeline_cache,
++    const bool full_subgroups)
+     : device_(device), handle_{VK_NULL_HANDLE} {
+   map_entries_ = descriptor.specialization_constants.generate_map_entries();
+ 
+@@ -302,7 +329,7 @@ ComputePipeline::ComputePipeline(
+   const VkPipelineShaderStageCreateInfo shader_stage_create_info{
+       VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, // sType
+       shader_stage_pnext, // pNext
+-      0u, // flags
++      full_subgroups_flag(descriptor, full_subgroups), // flags
+       VK_SHADER_STAGE_COMPUTE_BIT, // stage
+       descriptor.shader_module, // module
+       "main", // pName
+@@ -444,7 +471,8 @@ ComputePipelineCache::ComputePipelineCache(
+     : cache_mutex_{},
+       device_(other.device_),
+       pipeline_cache_(other.pipeline_cache_),
+-      cache_(std::move(other.cache_)) {
++      cache_(std::move(other.cache_)),
++      full_subgroups_(other.full_subgroups_) {
+   std::lock_guard<std::mutex> lock(other.cache_mutex_);
+ 
+   other.pipeline_cache_ = VK_NULL_HANDLE;
+@@ -537,7 +565,7 @@ void ComputePipelineCache::create_pipelines(
+     shader_stage_create_infos.push_back(VkPipelineShaderStageCreateInfo{
+         VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, // sType
+         shader_stage_pnext, // pNext
+-        0u, // flags
++        full_subgroups_flag(key, full_subgroups_), // flags
+         VK_SHADER_STAGE_COMPUTE_BIT, // stage
+         key.shader_module, // module
+         "main", // pName
+@@ -579,7 +607,8 @@ VkPipeline ComputePipelineCache::retrieve(
+     it = cache_
+              .insert(
+                  {key,
+-                  ComputePipelineCache::Value(device_, key, pipeline_cache_)})
++                  ComputePipelineCache::Value(
++                      device_, key, pipeline_cache_, full_subgroups_)})
+              .first;
+   }
+   return it->second.handle();
+diff --git a/backends/vulkan/runtime/vk_api/Pipeline.h b/backends/vulkan/runtime/vk_api/Pipeline.h
+index 5e286ad..56d2a75 100644
+--- a/backends/vulkan/runtime/vk_api/Pipeline.h
++++ b/backends/vulkan/runtime/vk_api/Pipeline.h
+@@ -169,10 +169,13 @@ class ComputePipeline final {
+ 
+   explicit ComputePipeline(VkDevice device, VkPipeline handle);
+ 
++  // full_subgroups: the device supports computeFullSubgroups; pipelines with a
++  // required subgroup size then get REQUIRE_FULL_SUBGROUPS (when valid).
+   explicit ComputePipeline(
+       VkDevice device,
+       const Descriptor& descriptor,
+-      VkPipelineCache pipeline_cache);
++      VkPipelineCache pipeline_cache,
++      const bool full_subgroups = false);
+ 
+   ComputePipeline(const ComputePipeline&) = delete;
+   ComputePipeline& operator=(const ComputePipeline&) = delete;
+@@ -309,8 +312,18 @@ class ComputePipelineCache final {
+   VkPipelineCache pipeline_cache_;
+   std::unordered_map<Key, Value, Hasher> cache_;
+   const std::string cache_data_path_;
++  // computeFullSubgroups of the device (set by the Adapter).
++  bool full_subgroups_ = false;
+ 
+  public:
++  inline void set_full_subgroups(const bool full_subgroups) {
++    full_subgroups_ = full_subgroups;
++  }
++
++  inline bool full_subgroups() const {
++    return full_subgroups_;
++  }
++
+   bool contains(const Key&);
+   void create_pipelines(const std::unordered_set<Key, Hasher>&);
+   VkPipeline retrieve(const Key&);

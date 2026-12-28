@@ -48,6 +48,8 @@ include-package-data = false
 include = [
     "octoprint_pinozcam",
     "octoprint_pinozcam.*",
+    "pinozcam",
+    "pinozcam.*",
 ]
 namespaces = false
 
@@ -56,6 +58,7 @@ octoprint_pinozcam = [
     "static/**",
     "templates/**",
     "translations/**",
+    "gateway/*.js",
 ]
 
 [tool.setuptools.exclude-package-data]
@@ -68,3 +71,19 @@ octoprint_pinozcam = [
 "share/doc/OctoPrint-PiNozCam/THIRD_PARTY_LICENSES" = [
     "THIRD_PARTY_LICENSES/*",
 ]
+
+# One style for all Python code: PEP 8 with lines of up to 99 columns.
+#   ruff check pinozcam octoprint_pinozcam src setup.py
+[tool.ruff]
+target-version = "py37"
+line-length = 99
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "C4"]
+ignore = ["C408"]  # dict(a=1) is used on purpose
+
+[tool.ruff.lint.isort]
+known-first-party = ["pinozcam", "octoprint_pinozcam"]
+
+[tool.ruff.format]
+quote-style = "preserve"

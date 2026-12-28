@@ -18,21 +18,26 @@ from PIL import Image
 
 from . import mjpegstream
 
-
 # ``identity`` is safe to log; ``url`` may contain credentials and is not.
-# The geometry provider is read when retaining a frame so orientation changes
-# are paired with the pixels captured under them.
+# The geometry provider is read once at acquisition publication; the encoded
+# frame carries that immutable orientation through any later reader delay.
 SourceSpec = namedtuple(
     "SourceSpec", "kind identity url geometry_provider")
 
 
 # Frames remain encoded until selected. ``captured_at`` uses monotonic time;
 # ``sequence`` is meaningful only within one source instance.
-EncodedFrame = namedtuple("EncodedFrame", "jpeg_bytes captured_at sequence")
+EncodedFrame = namedtuple("EncodedFrame", "jpeg_bytes captured_at sequence info",
+                          defaults=(None,))
 
 
 class FrameSource:
     """Bounded, interruptible source of monotonically sequenced frames."""
+
+    # True while the pictures come on a second way, because the camera
+    # refuses the first one or has none. A new source tries the first again.
+    # The camera loop builds one when the second way gives nothing.
+    fallback = False
 
     def start(self):
         """Begin acquiring frames without waiting for the first frame."""
@@ -49,6 +54,14 @@ class FrameSource:
     def stats(self):
         """Return received, yielded, dropped, errors, and reconnects."""
         raise NotImplementedError
+
+    def overdue(self):
+        """True while a request on the second way is over its time limit.
+
+        A webcam plugin can block for good. A new source would leave one
+        more thread and connection behind then.
+        """
+        return False
 
 
 # ---- shared snapshot fetch/decode ------------------------------------------
@@ -100,6 +113,22 @@ def _fetch_snapshot_bytes(url, max_bytes, deadline_seconds):
         response.close()
 
 
+def _refusal(exc):
+    """Why the camera refuses an address, for the log; None for an outage.
+
+    A login (401, 403) or a certificate that is not accepted: the address
+    alone is not enough then, now and later. OctoPrint's webcam plugin has
+    the login and the certificate setting. A TLS connection that only ends,
+    as when a camera restarts, is an outage.
+    """
+    if isinstance(exc, requests.exceptions.SSLError):
+        return None if "EOF occurred" in str(exc) else "SSL error"
+    response = getattr(exc, "response", None)
+    if response is not None and response.status_code in (401, 403):
+        return f"HTTP {response.status_code}"
+    return None
+
+
 def _decode_source_image(raw_bytes):
     """Fully decode bytes now, rather than returning Pillow's lazy image."""
     image = Image.open(BytesIO(raw_bytes))
@@ -114,20 +143,44 @@ def _next_backoff(current, cap):
 
 # ---- MjpegFrameSource -----------------------------------------------------
 
+# A way to the pictures is left only when it gave none for this long. A
+# camera that restarts or has too many viewers can refuse for a moment, and
+# its snapshots can have another shape, which suspends the Undetect Zone.
+KEEP_WAY_SECONDS = 30.0
+
 MJPEG_CONNECT_TIMEOUT = 5.0
 # The per-read timeout is also the bound on a stalled close operation.
 MJPEG_STALL_TIMEOUT = 15.0
 MJPEG_INITIAL_BACKOFF = 0.1
 MJPEG_MAX_BACKOFF = 5.0
-# A small chunk avoids waiting for much of the following frame before a
-# boundary-less transport read releases the current part's tail.
-MJPEG_CHUNK_SIZE = 1024
+# The most that one read of the stream takes; it returns what has arrived.
+MJPEG_CHUNK_SIZE = 64 * 1024
 # Reconnect rather than accept indefinitely misaligned MIME parts.
 MJPEG_MAX_CONSECUTIVE_INVALID = 5
 # Condition.wait cannot also watch the caller's Event, so poll it promptly.
 _STOP_POLL_INTERVAL = 0.1
 
 _JPEG_SOI = b"\xff\xd8"
+
+
+def _arrived(response, max_bytes):
+    """The body of an endless response, each piece as soon as it arrives.
+
+    Not iter_content(): it waits until a piece is full, so the end of each
+    picture came with the next one, 200 ms late at 5 pictures/s. It also
+    took 19 % of a core of a Jetson Orin for 30 pictures/s in 1 KB pieces;
+    this takes 3 %.
+    """
+    # http.client's response: only new versions of urllib3 have a read1().
+    read1 = getattr(getattr(response.raw, "_fp", None), "read1", None)
+    if read1 is None or response.headers.get("Content-Encoding"):
+        yield from response.iter_content(chunk_size=min(max_bytes, 1024))
+        return
+    while True:
+        piece = read1(max_bytes)
+        if not piece:
+            return
+        yield piece
 
 
 def _looks_like_jpeg(data):
@@ -139,7 +192,12 @@ class MjpegFrameSource(FrameSource):
     """Read MJPEG on one background thread into a capacity-one slot.
 
     Errors clear the slot and reconnect to the same URL with bounded
-    exponential backoff. Source selection and fallback are handled elsewhere.
+    exponential backoff. Source selection is handled elsewhere.
+
+    `snapshots`, an unstarted source of the same camera, takes over when the
+    camera refuses the stream (_refusal): at once when the stream has given
+    no picture yet, else when the refusals last KEEP_WAY_SECONDS. An outage
+    never changes the way.
     """
 
     def __init__(self, spec, logger=None,
@@ -149,13 +207,14 @@ class MjpegFrameSource(FrameSource):
                  max_part_bytes=mjpegstream.MAX_PART_BYTES,
                  max_consecutive_invalid=MJPEG_MAX_CONSECUTIVE_INVALID,
                  initial_backoff=MJPEG_INITIAL_BACKOFF,
-                 max_backoff=MJPEG_MAX_BACKOFF):
+                 max_backoff=MJPEG_MAX_BACKOFF, snapshots=None):
         """Build the source without connecting; start() launches it."""
         self._spec = spec
         self._logger = logger or logging.getLogger(__name__)
         self._connect_timeout = connect_timeout
         self._stall_timeout = stall_timeout
         self._chunk_size = chunk_size
+        self._snapshots = snapshots
         self._max_part_bytes = max_part_bytes
         self._max_consecutive_invalid = max_consecutive_invalid
         self._initial_backoff = initial_backoff
@@ -195,7 +254,7 @@ class MjpegFrameSource(FrameSource):
         """Wait for a newer frame while polling the caller's stop Event."""
         deadline = time.monotonic() + timeout
         with self._cv:
-            while True:
+            while not self.fallback:
                 if (self._latest is not None
                         and self._latest.sequence > last_sequence):
                     frame = self._latest
@@ -210,6 +269,13 @@ class MjpegFrameSource(FrameSource):
                 if remaining <= 0:
                     return None
                 self._cv.wait(min(remaining, _STOP_POLL_INTERVAL))
+        # The numbers go on from the last frame of the stream.
+        frame = self._snapshots.wait_next(
+            max(0, last_sequence - self._sequence), stop,
+            max(0.0, deadline - time.monotonic()))
+        if frame is None:
+            return None
+        return frame._replace(sequence=frame.sequence + self._sequence)
 
     def close(self):
         """Stop, interrupt the active socket, and wake all waiters."""
@@ -226,6 +292,8 @@ class MjpegFrameSource(FrameSource):
         if self._thread is not None:
             self._thread.join(
                 timeout=self._connect_timeout + self._stall_timeout)
+        if self._snapshots is not None:
+            self._snapshots.close()
 
     @staticmethod
     def _interrupt_response(response):
@@ -242,25 +310,48 @@ class MjpegFrameSource(FrameSource):
     def stats(self):
         """See FrameSource.stats -- exactly the five required keys."""
         with self._cv:
-            return dict(self._counts)
+            counts = dict(self._counts)
+        if self.fallback:
+            for key, value in self._snapshots.stats().items():
+                counts[key] += value
+        return counts
+
+    def overdue(self):
+        """See FrameSource.overdue."""
+        return self.fallback and self._snapshots.overdue()
 
     # ---- reader thread -----------------------------------------------
 
     def _run(self):
         """Reconnect after every stream end until stopped."""
         attempt = 0
+        # The first of the refusals that came one after the other, or None.
+        refused_since = None
         while not self._stop.is_set():
             if attempt > 0:
                 with self._cv:
                     self._counts["reconnects"] += 1
             attempt += 1
+            pictures = self._sequence
             try:
                 self._stream_once()
+                refused_since = None
             except Exception as exc:          # noqa: BLE001
                 with self._cv:
                     self._counts["errors"] += 1
                     self._clear_latest_locked()
                 self._down = True
+                refusal = _refusal(exc)
+                now = time.monotonic()
+                if refusal is None:
+                    refused_since = None
+                elif refused_since is None or self._sequence != pictures:
+                    refused_since = now
+                if (refusal is not None
+                        and (not self._sequence
+                             or now - refused_since >= KEEP_WAY_SECONDS)
+                        and self._use_snapshots(refusal)):
+                    return
                 # URL and exception text may both contain camera credentials.
                 self._logger.warning(
                     "MJPEG stream error (%s), reconnecting: %s",
@@ -270,6 +361,22 @@ class MjpegFrameSource(FrameSource):
             if self._stop.wait(self._backoff):
                 return
             self._backoff = _next_backoff(self._backoff, self._max_backoff)
+
+    def _use_snapshots(self, refusal):
+        """Let the snapshot source take over; False when it must not."""
+        if self._snapshots is None:
+            return False
+        with self._cv:
+            if self._closed:
+                return True
+            self._snapshots.start()
+            self.fallback = True
+            self._cv.notify_all()
+        self._logger.warning(
+            "The camera refuses its stream address (%s). Detection uses the "
+            "snapshots of this camera instead: %s", refusal,
+            self._spec.identity)
+        return True
 
     def _clear_latest_locked(self):
         """Clear an unconsumed pre-error frame while preserving sequence.
@@ -294,8 +401,7 @@ class MjpegFrameSource(FrameSource):
             parser = mjpegstream.MultipartParser(
                 boundary, max_part_bytes=self._max_part_bytes)
             consecutive_invalid = 0
-            for chunk in response.iter_content(
-                    chunk_size=self._chunk_size):
+            for chunk in _arrived(response, self._chunk_size):
                 if self._stop.is_set():
                     return
                 if not chunk:
@@ -325,6 +431,11 @@ class MjpegFrameSource(FrameSource):
 
     def _publish(self, jpeg_bytes):
         """Publish into the capacity-one slot and count unread overwrites."""
+        captured_at = time.monotonic()
+        # Before the lock: it can read settings, and the detector waits for
+        # the lock.
+        provider = self._spec.geometry_provider
+        info = provider() if callable(provider) else None
         with self._cv:
             if self._closed:
                 return
@@ -334,7 +445,7 @@ class MjpegFrameSource(FrameSource):
                 self._counts["dropped"] += 1
             self._sequence += 1
             self._latest = EncodedFrame(
-                jpeg_bytes, time.monotonic(), self._sequence)
+                jpeg_bytes, captured_at, self._sequence, info)
             self._cv.notify_all()
         if self._down:
             self._down = False
@@ -357,6 +468,10 @@ class HttpSnapshotFrameSource(FrameSource):
 
     Failed ticks clear stale data and use bounded exponential backoff. Slow
     requests reduce the effective rate rather than creating catch-up bursts.
+
+    `provider`, a function that returns the byte chunks of one picture, is
+    the webcam plugin's own way. It is used when the camera refuses the
+    address (_refusal) or when there is no address (spec.url is empty).
     """
 
     def __init__(self, spec, logger=None,
@@ -364,10 +479,12 @@ class HttpSnapshotFrameSource(FrameSource):
                  deadline_seconds=HTTP_SNAPSHOT_DEADLINE,
                  max_bytes=mjpegstream.MAX_PART_BYTES,
                  initial_backoff=HTTP_SNAPSHOT_INITIAL_BACKOFF,
-                 max_backoff=HTTP_SNAPSHOT_MAX_BACKOFF):
+                 max_backoff=HTTP_SNAPSHOT_MAX_BACKOFF, provider=None):
         """Build the source without connecting; start() launches it."""
         self._spec = spec
         self._logger = logger or logging.getLogger(__name__)
+        self._provider = provider
+        self.fallback = provider is not None and not spec.url
         self._min_interval = min_interval
         self._deadline_seconds = deadline_seconds
         self._max_bytes = max_bytes
@@ -387,6 +504,7 @@ class HttpSnapshotFrameSource(FrameSource):
 
         self._stop = threading.Event()
         self._thread = None
+        self._tick_start = None
 
     def start(self):
         """Atomically create and launch at most one poller thread."""
@@ -439,12 +557,18 @@ class HttpSnapshotFrameSource(FrameSource):
         with self._cv:
             return dict(self._counts)
 
+    def overdue(self):
+        """See FrameSource.overdue."""
+        started = self._tick_start
+        return (started is not None
+                and time.monotonic() - started > self._deadline_seconds)
+
     # ---- poller thread -------------------------------------------------
 
     def _run(self):
         """Run non-overlapping fetches, backing off after failures."""
         while not self._stop.is_set():
-            tick_start = time.monotonic()
+            tick_start = self._tick_start = time.monotonic()
             if self._try_fetch_one():
                 self._backoff = self._initial_backoff
                 elapsed = time.monotonic() - tick_start
@@ -457,6 +581,25 @@ class HttpSnapshotFrameSource(FrameSource):
                 self._backoff = _next_backoff(
                     self._backoff, self._max_backoff)
 
+    def _fetch(self):
+        """The bytes of one picture, from the address or the webcam plugin."""
+        if not self.fallback:
+            try:
+                return _fetch_snapshot_bytes(
+                    self._spec.url, self._max_bytes, self._deadline_seconds)
+            except requests.RequestException as exc:
+                refusal = _refusal(exc)
+                if refusal is None or self._provider is None:
+                    raise
+            self.fallback = True
+            self._logger.warning(
+                "The camera refuses its snapshot address (%s). Detection "
+                "gets the pictures through OctoPrint's webcam plugin "
+                "instead: %s", refusal, self._spec.identity)
+        deadline = time.monotonic() + self._deadline_seconds
+        return _read_bounded(self._provider(), self._max_bytes, deadline,
+                             self._deadline_seconds)
+
     def _try_fetch_one(self):
         """Fetch, cheaply validate, and publish one encoded frame.
 
@@ -464,8 +607,7 @@ class HttpSnapshotFrameSource(FrameSource):
         therefore retry at the normal poll rate rather than error backoff.
         """
         try:
-            raw = _fetch_snapshot_bytes(
-                self._spec.url, self._max_bytes, self._deadline_seconds)
+            raw = self._fetch()
         except Exception as exc:                          # noqa: BLE001
             with self._cv:
                 self._counts["errors"] += 1
@@ -496,6 +638,11 @@ class HttpSnapshotFrameSource(FrameSource):
 
     def _publish(self, jpeg_bytes):
         """Publish into the capacity-one slot and count unread overwrites."""
+        captured_at = time.monotonic()
+        # Before the lock: it can read settings, and the detector waits for
+        # the lock.
+        provider = self._spec.geometry_provider
+        info = provider() if callable(provider) else None
         with self._cv:
             if self._closed:
                 return
@@ -505,7 +652,7 @@ class HttpSnapshotFrameSource(FrameSource):
                 self._counts["dropped"] += 1
             self._sequence += 1
             self._latest = EncodedFrame(
-                jpeg_bytes, time.monotonic(), self._sequence)
+                jpeg_bytes, captured_at, self._sequence, info)
             self._cv.notify_all()
         if self._down:
             self._down = False
@@ -586,7 +733,8 @@ class StaticFileFrameSource(FrameSource):
                     return EncodedFrame(
                         jpeg_bytes,
                         self._captured_at(sequence, start_monotonic),
-                        sequence)
+                        sequence, (self._spec.geometry_provider()
+                                   if callable(self._spec.geometry_provider) else None))
             if stop is not None and stop.is_set():
                 return None
             remaining = deadline - time.monotonic()

@@ -1,0 +1,3017 @@
+Vulkan: int8 cooperative-matrix routes for q8ta convolutions.
+
+PiNozCam patch 2/4 (needs patch 1/4). New routes in front of the stock q8ta
+conv2d implementations; each one checks every condition before it touches
+the graph and otherwise returns to the unchanged stock code:
+
+- q8ta_conv2d_im2col_impl: one implicit-GEMM dispatch (16x16x32 signed int8
+  cooperative matrices, int32 accumulation) instead of the q8ta_im2col +
+  q8ta_conv2d_pw row tiles. Needs groups == 1, 4C1W input,
+  in_channels_per_group % 16 == 0, unpadded K, K4 <= 32767.
+- q8ta_conv2d_pw: 1x1 / stride 1 / padding 0 convolutions with a 4W4C input
+  (W % 4 == 0) or a 4C1W input, IC % 16 == 0.
+- q8ta_conv2d_general_impl: ungrouped convolutions whose input channel count
+  is not a multiple of 4 (e.g. a 3-channel 7x7 stem), with a q8ta_conv2d
+  epilogue; the input patch of a tile row is staged in shared memory.
+
+- q8ta_conv2d_pw_coopmat_fused (used by patch 3/4): the 1x1 route with a
+  q8ta_add epilogue (same-size operand, or the exact 2x nearest upsample of
+  a dequantize/quantize chain), optionally reading a 4C1W clone source.
+
+Device gate (q8ta_coopmat_device_supported): int8 16x16x32 subgroup
+cooperative matrix with int32 non-saturating accumulation, required
+subgroup size 32 with full subgroups, Vulkan memory model, enough shared
+memory. Tiles: 64- or 128-channel per workgroup by output channels and
+workgroup count, staged or per-subgroup epilogue by row-tile count (rules
+measured on Jetson Orin Nano and RTX 5090; integrated and discrete GPUs
+have separate thresholds).
+
+Outputs are bit-identical to the stock path: K4 <= 32767 keeps the
+non-saturating int32 sum equal to the saturating packed dot of the stock
+shaders, out-of-range taps read the input zero point, and every epilogue uses
+the statements of the shader it replaces (including the float -> int8
+rounding). The fused add is the one place where the driver's compiler may
+evaluate the stock shader differently: q8ta_add_buffer computes
+(qa - za) * sa + (qb - zb) * sb and a compiler may contract either product
+into an fma, which changes the result at rounding ties. The fused epilogue
+evaluates all three orders exactly (precise), and q8ta_add_epilogue_form()
+runs a small probe graph pair once per adapter (conv + q8ta_add vs. the fused
+node, on data with many ties) to pick the order that matches bit for bit;
+if none or more than one matches, adds are not fused. Measured: RTX 5090
+(driver 620.70.06) fma on operand b, Jetson Orin Nano (L4T) fma on operand a.
+There is no switch: each route is taken exactly where the device and the
+operands meet its conditions; everything else runs the stock code.
+
+Original code written for PiNozCam; nothing is derived from ncnn or other
+third-party kernels.
+
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat.glsl b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat.glsl
+new file mode 100644
+index 0000000..65a03dd
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat.glsl
+@@ -0,0 +1,864 @@
++/*
++ * Copyright (c) PiNozCam contributors.
++ * All rights reserved.
++ *
++ * This source code is licensed under the BSD-style license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++/*
++ * Int8 implicit-GEMM convolution on 16x16x32 signed int8 cooperative matrices
++ * (int32 accumulation, double-buffered shared panels, weights as int8
++ * [OC][w_row4 * 4] rows in a buffer), with four A-operand gathers, two
++ * epilogue arithmetics and an optional fused q8ta_add:
++ *
++ * GATHER 1: 4C1W input, 16-byte reads of four channel blocks of one pixel
++ *           (falls back to per-block reads when the strides do not allow
++ *           16-byte reads).
++ * GATHER 2: 4W4C input of a 1x1 / stride 1 / padding 0 convolution with
++ *           W % 4 == 0 (host checked): one item is 4 consecutive pixels x 2
++ *           channel blocks, two 16-byte reads transposed in registers into
++ *           four 8-byte shared stores.
++ * GATHER 3: per-block gather with C4g channel blocks per tap from the push
++ *           constants (C4g = 1 covers a 3-channel stem): K block k4 maps to
++ *           tap k4 / C4g and channel block k4 % C4g, any layout.
++ * GATHER 4: as 3 with one channel block per tap (C4g == 1), for tiles whose
++ *           BM pixels lie in one output row (host checked): the input rows
++ *           and columns the tile needs are staged once in shared memory
++ *           (out-of-range taps hold the zero point), and the A panels are
++ *           built from there.
++ *
++ * EPI 0: q8ta_conv2d_pw arithmetic (fma(acc + adjust, scale, bias)).
++ * EPI 1: q8ta_conv2d arithmetic (float(acc) - sums * zp, * scale, + bias),
++ *        written with the same statements as q8ta_conv2d.glsl.
++ *
++ * RESID 0: none.
++ * RESID 1: the int8 conv result c is added to an int8 tensor r of the same
++ *          size exactly as q8ta_binary (q8ta_add) does it: dequantize both
++ *          operands, a + b, quantize. Only the sum is stored.
++ * RESID 2: as 1, but r is quantize(dequantize(x)) of a 2x smaller tensor x
++ *          read at (ow / 2, oh / 2), i.e. the q8ta_dequantize ->
++ *          upsample_nearest2d (exact 2x) -> q8ta_quantize chain.
++ *
++ * Out-of-range taps read the packed input zero point like q8ta_im2col and
++ * q8ta_conv2d. The host only selects this shader when K4 <= 32767, which
++ * bounds |acc| by 32767 * 4 * 128 * 128 < 2^31, so the non-saturating
++ * cooperative sum equals the saturating packed dot of the stock shaders, and
++ * every epilogue reproduces the stock float statements: the output is
++ * bit-identical to the stock path.
++ */
++
++#version 450 core
++
++#extension GL_KHR_cooperative_matrix : require
++#extension GL_KHR_memory_scope_semantics : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_EXT_shader_explicit_arithmetic_types : require
++#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
++#extension GL_EXT_control_flow_attributes : require
++#pragma use_vulkan_memory_model
++
++#define PRECISION highp
++#define VEC4_T ${texel_load_type(DTYPE, "buffer")}
++
++${define_active_storage_type("buffer")}
++
++#define BM ${BM}
++#define BN ${BN}
++#define BK ${BK}
++#define WM ${WM}
++#define WN ${WN}
++#define N4 (BN / 4)
++#define Q (BK / 4)
++#define SP (Q + ${PAD})
++#define SG_SIZE ${SUBGROUP_SIZE}
++#define THREADS ((BM / WM) * (BN / WN) * SG_SIZE)
++#define SI (WM / 16)
++#define SJ (WN / 16)
++#define GATHER ${GATHER}
++#define EPI ${EPI}
++#define RESID ${RESID}
++#define NWARPS ((BM / WM) * (BN / WN))
++#define KG (Q / 4)
++#define STAGE ((BM + BN) * SP)
++// Epilogue: per-subgroup 256-int scratch, then the packed int8 results of
++// the whole tile in a staging area of BM rows x N4P ints (row stride padded
++// by 4 ints against bank conflicts, still 16-byte aligned).
++#define N4P (N4 + 4)
++#define STG (NWARPS * 256)
++#define EPI_INTS (STG + BM * N4P)
++#if 2 * STAGE > EPI_INTS
++#define SMEM_INTS (2 * STAGE)
++#else
++#define SMEM_INTS EPI_INTS
++#endif
++#define B_ITERS ((BN * KG + THREADS - 1) / THREADS)
++
++#if (SP % 4) != 0 || (Q % 8) != 0
++#error "SP must be a multiple of 4 and Q a multiple of 8"
++#endif
++#if GATHER == 1
++// One item: one output pixel x four consecutive K blocks.
++#define A_ITEMS ((BM * KG) / THREADS)
++#define A_COLS KG
++#define A_ROWS_PER_ITEM 1
++#elif GATHER == 2
++// One item: four consecutive output pixels x two consecutive K blocks.
++#define A_ITEMS (((BM / 4) * (Q / 2)) / THREADS)
++#define A_COLS (Q / 2)
++#define A_ROWS_PER_ITEM 4
++#else
++// One item: one output pixel x one K block.
++#define A_ITEMS ((BM * Q) / THREADS)
++#define A_COLS Q
++#define A_ROWS_PER_ITEM 1
++#endif
++#if GATHER == 4
++// Staged input patch: kernel rows x ((BM - 1) * stride + span) ints.
++#define PATCH_INTS 1024
++shared int cm_patch[PATCH_INTS];
++#endif
++#if (THREADS % A_COLS) != 0 || A_ITEMS < 1 || \
++    (A_ITEMS * THREADS) != ((BM / A_ROWS_PER_ITEM) * A_COLS)
++#error "Tile does not divide the A panel evenly"
++#endif
++
++#define AT coopmat<int8_t, gl_ScopeSubgroup, 16, 32, gl_MatrixUseA>
++#define BT coopmat<int8_t, gl_ScopeSubgroup, 32, 16, gl_MatrixUseB>
++#define CT coopmat<int, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
++
++layout(std430) buffer;
++
++#include "indexing.glslh"
++#include "common.glslh"
++
++// Every float -> int8 step below is written with the same statements as the
++// stock shader it replaces. GLSL leaves the direction in which round() breaks
++// ties to the implementation, and a different but mathematically equivalent
++// expression (e.g. a magic-number float -> int conversion) can compile to a
++// different tie rule: outputs then differ by one step whenever a value lies
++// exactly halfway between two quantization levels.
++
++// Same layout as Conv2DParams in conv2d_common.glslh / ConvolutionUtils.h.
++struct Conv2DParams {
++  ivec2 kernel_size;
++  ivec2 stride;
++  ivec2 padding;
++  ivec2 dilation;
++  int groups;
++  int out_channels_per_group;
++  int in_channels_per_group;
++  int logical_K_per_group;
++  int K_per_group;
++  int K4_per_group;
++  int logical_K;
++  int K;
++  int K4;
++};
++
++${layout_declare_tensor(B, "w", "t_packed_int8_output", "int", "buffer", is_scalar_array=True)}
++${layout_declare_tensor(B, "r", "t_packed_int8_input", "int", "buffer", is_scalar_array=True)}
++// int8 [OC][w_row4 * 4] rows as 16-byte vectors; row r starts at int r * w_row4.
++${layout_declare_tensor(B, "r", "t_packed_int8_weight", "int", "buffer", is_scalar_array=False)}
++${layout_declare_tensor(B, "r", "t_weight_sums", "int", "buffer", is_scalar_array=False)}
++${layout_declare_tensor(B, "r", "t_weight_scales", DTYPE, "buffer", is_scalar_array=False)}
++${layout_declare_tensor(B, "r", "t_bias", DTYPE, "buffer", is_scalar_array=False)}
++$if RESID > 0:
++  ${layout_declare_tensor(B, "r", "t_resid", "int", "buffer", is_scalar_array=True)}
++
++// 16-byte view of the same input binding. The line deliberately does not
++// start with "layout(set" so the codegen does not count it as a descriptor.
++layout(std430, set = 0, binding = 1) buffer restrict readonly t_in4_alias {
++  ivec4 t_in4[];
++};
++
++// 16-byte views of the output (binding 0) and residual (binding 6) bindings.
++layout(std430, set = 0, binding = 0) buffer writeonly t_out4_alias {
++  ivec4 t_out4[];
++};
++$if RESID > 0:
++  layout(std430, set = 0, binding = 6) buffer readonly t_resid4_alias {
++    ivec4 t_resid4[];
++  };
++
++${layout_declare_ubo(B, "BufferMetadata", "outp")}
++${layout_declare_ubo(B, "BufferMetadata", "inp")}
++${layout_declare_ubo(B, "Conv2DParams", "conv2d_params")}
++$if RESID > 0:
++  ${layout_declare_ubo(B, "BufferMetadata", "resp")}
++
++layout(push_constant) uniform restrict Block {
++  float input_scale;
++  int input_zp;
++  float output_inv_scale;
++  int output_zp;
++  // K blocks (4 int8 values) per output channel, ints per weight row
++  // (multiple of 4, >= K4) and channel blocks per tap.
++  int K4;
++  int w_row4;
++  int C4g;
++#if RESID > 0
++  // q8ta_add parameters: dequantization of the conv result and of the other
++  // operand, output quantization, and whether the conv result is the first
++  // operand.
++  float c_scale;
++  int c_zp;
++  float r_scale;
++  int r_zp;
++  float add_inv_scale;
++  int add_zp;
++  int conv_is_a;
++  // Float evaluation order of a + b that reproduces q8ta_add_buffer on this
++  // device (0: separate products and sum, 1: fma on operand a, 2: fma on
++  // operand b); chosen by the host probe q8ta_add_epilogue_form().
++  int add_form;
++#endif
++#if RESID == 2
++  // q8ta_dequantize of the small tensor and q8ta_quantize after the upsample.
++  float up_deq_scale;
++  int up_deq_zp;
++  float up_q_inv_scale;
++  int up_q_zp;
++#endif
++};
++
++layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
++
++${layout_declare_spec_const(C, "int", "apply_bias", "1")}
++${layout_declare_spec_const(C, "int", "activation_type", "0")}
++${layout_declare_spec_const(C, "int", "outp_layout", "CONTIG_LAYOUT_INT")}
++${layout_declare_spec_const(C, "int", "inp_layout", "CONTIG_LAYOUT_INT")}
++$if RESID > 0:
++  ${layout_declare_spec_const(C, "int", "resp_layout", "CONTIG_LAYOUT_INT")}
++
++shared ivec4 smem4[SMEM_INTS / 4];
++
++// Same addressing and bounds rule as load_packed_input in q8ta_im2col.glsl.
++int load_input(
++    const int x,
++    const int y,
++    const int z4,
++    const int nb,
++    const int in_W,
++    const int in_H,
++    const int in_Z4,
++    const int zp_packed) {
++  if (x < 0 || x >= in_W || y < 0 || y >= in_H || z4 < 0 || z4 >= in_Z4) {
++    return zp_packed;
++  }
++  if (get_outer_packed_dim_block_size(inp_layout) == 1) {
++    return t_packed_int8_input[
++        nb + y * int(inp.strides[0][1]) + x * int(inp.strides[0][0]) +
++        z4 * int(inp.strides[0][2])];
++  }
++  return t_packed_int8_input[
++      mul_4(nb + y * int(inp.strides[0][1]) + div_4(x) * int(inp.strides[0][0]) +
++            z4) + mod_4(x)];
++}
++
++// Same as compute_outp_buffer_idx in q8ta_conv2d_pw.glsl.
++int compute_outp_buffer_idx(
++    const int w_block_idx,
++    const int h_idx,
++    const int c_block_idx,
++    const int n_idx) {
++  if (get_outer_packed_dim_block_size(outp_layout) == 1) {
++    return n_idx * int(outp.strides[0][3])
++           + h_idx * int(outp.strides[0][1])
++           + mul_4(w_block_idx) * int(outp.strides[0][0])
++           + c_block_idx * int(outp.strides[0][2]);
++  }
++  return mul_4(
++      n_idx * int(outp.strides[0][3])
++      + h_idx * int(outp.strides[0][1])
++      + w_block_idx * int(outp.strides[0][0])
++      + c_block_idx * int(outp.strides[0][2]));
++}
++
++#if RESID > 0
++// int index of channel block 0 of pixel (x, y, n) of the residual tensor and
++// the int offset of channel block c4 (4C1W or 4W4C).
++int resid_pixel_idx(const int x, const int y, const int n) {
++  if (get_outer_packed_dim_block_size(resp_layout) == 1) {
++    return n * int(resp.strides[0][3]) + y * int(resp.strides[0][1]) +
++        x * int(resp.strides[0][0]);
++  }
++  return mul_4(n * int(resp.strides[0][3]) + y * int(resp.strides[0][1]) +
++               div_4(x) * int(resp.strides[0][0])) + mod_4(x);
++}
++int resid_c4_off(const int c4) {
++  if (get_outer_packed_dim_block_size(resp_layout) == 1) {
++    return c4 * int(resp.strides[0][2]);
++  }
++  return mul_4(c4 * int(resp.strides[0][2]));
++}
++#endif
++
++#if EPI == 0
++// Same float arithmetic as the q8ta_conv2d_pw epilogue.
++int pack_result(
++    const ivec4 acc,
++    const ivec4 adjust,
++    const VEC4_T scale,
++    const VEC4_T bias) {
++  vec4 x = apply_bias > 0 ? fma(vec4(acc + adjust), scale, bias)
++                          : vec4(acc + adjust) * scale;
++  if (activation_type > 0) {
++    x = max(x, vec4(0.0));
++  }
++  // q8ta_conv2d_pw: round(x * inv_scale) + zp, then clamp(ivec4(.)).
++  x = round(x * output_inv_scale) + output_zp;
++  return pack_into_int32(clamp(ivec4(x), -128, 127));
++}
++#else
++// Same statements as the q8ta_conv2d epilogue (quantize() included).
++int pack_result_conv2d(
++    const ivec4 acc,
++    const vec4 weight_sums,
++    const vec4 weight_scales,
++    const vec4 bias) {
++  vec4 facc = vec4(acc);
++  facc -= weight_sums * input_zp;
++  facc *= weight_scales * input_scale;
++  if (apply_bias > 0) {
++    facc += bias;
++  }
++  if (activation_type > 0) {
++    facc = max(facc, vec4(0.0));
++  }
++  // quantize() of q8ta_conv2d.glsl.
++  vec4 quantized = round(facc * output_inv_scale) + output_zp;
++  return pack_into_int32(clamp(ivec4(quantized), -128, 127));
++}
++#endif
++
++void main() {
++  const int W = int(outp.sizes[0][0]);
++  const int H = int(outp.sizes[0][1]);
++  const int NC4 = div_up_4(int(outp.sizes[0][2]));
++  const int M = int(outp.sizes[0][3]) * H * W;
++
++  const int m_base = int(gl_WorkGroupID.y) * BM;
++  const int n0 = int(gl_WorkGroupID.x) * N4;
++  if (m_base >= M || n0 >= NC4 || W <= 0 || H <= 0) {
++    return;
++  }
++
++  const int li = int(gl_LocalInvocationIndex);
++  const int sg = int(gl_SubgroupID);
++  const int lane = int(gl_SubgroupInvocationID);
++  const int wm = (sg / (BN / WN)) * WM;
++  const int wn = (sg % (BN / WN)) * WN;
++
++  const int in_W = int(inp.sizes[0][0]);
++  const int in_H = int(inp.sizes[0][1]);
++  const int in_Z4 = div_up_4(int(inp.sizes[0][2]));
++  const int in_n_stride = int(inp.strides[0][3]);
++  const int s_x = int(inp.strides[0][0]);
++  const int s_y = int(inp.strides[0][1]);
++
++  const int kw = conv2d_params.kernel_size.x;
++  const int dil_x = conv2d_params.dilation.x;
++  const int dil_y = conv2d_params.dilation.y;
++  const int zp_packed = pack_into_int32(ivec4(input_zp));
++
++#if GATHER == 1
++  const bool vec_ok = get_outer_packed_dim_block_size(inp_layout) == 1 &&
++      int(inp.strides[0][2]) == 1 && ((s_x | s_y | in_n_stride) & 3) == 0;
++  const bool tap_uniform = (C4g % Q) == 0;
++#endif
++
++  const int acol = li % A_COLS;
++  const int mrow0 = li / A_COLS;
++
++#if GATHER == 2
++  // 16-byte block index of (n, y, x / 4) of each 4-pixel group; -1 when the
++  // group is past M (M % 4 == 0, so a group is all in or all out).
++  int row_blk[A_ITEMS];
++  [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {
++    const int p = m_base + 4 * (mrow0 + i * (THREADS / A_COLS));
++    if (p < M) {
++      const int ow = p % W;
++      const int t = p / W;
++      const int oh = t % H;
++      const int n = t / H;
++      row_blk[i] = n * in_n_stride + oh * s_y + div_4(ow) * s_x;
++    } else {
++      row_blk[i] = -1;
++    }
++  }
++  ivec4 ar0[A_ITEMS];
++  ivec4 ar1[A_ITEMS];
++#else
++  int row_x[A_ITEMS];
++  int row_y[A_ITEMS];
++  int row_nb[A_ITEMS];
++  [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {
++    const int p = m_base + mrow0 + i * (THREADS / A_COLS);
++    if (p < M) {
++      const int ow = p % W;
++      const int t = p / W;
++      const int oh = t % H;
++      const int n = t / H;
++      row_x[i] = ow * conv2d_params.stride.x - conv2d_params.padding.x;
++      row_y[i] = oh * conv2d_params.stride.y - conv2d_params.padding.y;
++      row_nb[i] = n * in_n_stride;
++    } else {
++      row_x[i] = -0x100000;
++      row_y[i] = -0x100000;
++      row_nb[i] = 0;
++    }
++  }
++#if GATHER == 1
++  int row_base[A_ITEMS];
++  [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {
++    row_base[i] = row_x[i] < -0x10000
++        ? 0
++        : row_nb[i] + row_y[i] * s_y + row_x[i] * s_x;
++  }
++  ivec4 ar[A_ITEMS];
++#else
++  int ar[A_ITEMS];
++#endif
++#endif
++  ivec4 br[B_ITERS];
++#if GATHER == 4
++  // All BM pixels share one output row (host checked: W % BM == 0).
++  const int patch_w = (BM - 1) * conv2d_params.stride.x + (kw - 1) * dil_x + 1;
++  {
++    const int t0 = m_base / W;
++    const int ix0 = (m_base - t0 * W) * conv2d_params.stride.x -
++        conv2d_params.padding.x;
++    const int iy0 = (t0 % H) * conv2d_params.stride.y - conv2d_params.padding.y;
++    const int nb0 = (t0 / H) * in_n_stride;
++    const int kh = conv2d_params.kernel_size.y;
++    for (int t = li; t < kh * patch_w; t += THREADS) {
++      const int ky = t / patch_w;
++      const int j = t - ky * patch_w;
++      cm_patch[t] = load_input(
++          ix0 + j, iy0 + ky * dil_y, 0, nb0, in_W, in_H, in_Z4, zp_packed);
++    }
++  }
++  barrier();
++#endif
++
++  CT acc[SI][SJ];
++  [[unroll]] for (int i = 0; i < SI; ++i) {
++    [[unroll]] for (int j = 0; j < SJ; ++j) {
++      acc[i][j] = CT(0);
++    }
++  }
++
++#if GATHER == 1
++#define LOAD_A(kb)                                                        \
++  {                                                                       \
++    const int k4 = (kb) + 4 * acol;                                       \
++    if (k4 < K4) {                                                        \
++      int c4, krow;                                                       \
++      if (tap_uniform) {                                                  \
++        krow = (kb) / C4g;                                                \
++        c4 = (kb) - krow * C4g + 4 * acol;                                \
++      } else {                                                            \
++        krow = k4 / C4g;                                                  \
++        c4 = k4 - krow * C4g;                                             \
++      }                                                                   \
++      const int dx = (krow % kw) * dil_x;                                 \
++      const int dy = (krow / kw) * dil_y;                                 \
++      if (vec_ok) {                                                       \
++        const int poff = dy * s_y + dx * s_x + c4;                        \
++        [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                    \
++          const int x = row_x[i] + dx;                                    \
++          const int y = row_y[i] + dy;                                    \
++          ar[i] = (uint(x) < uint(in_W) && uint(y) < uint(in_H) &&        \
++                   c4 + 3 < in_Z4)                                        \
++              ? t_in4[(row_base[i] + poff) >> 2]                          \
++              : ivec4(zp_packed);                                         \
++        }                                                                 \
++      } else {                                                            \
++        [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                    \
++          const int x = row_x[i] + dx;                                    \
++          const int y = row_y[i] + dy;                                    \
++          ar[i] = ivec4(                                                  \
++              load_input(x, y, c4, row_nb[i], in_W, in_H, in_Z4,          \
++                         zp_packed),                                      \
++              load_input(x, y, c4 + 1, row_nb[i], in_W, in_H, in_Z4,      \
++                         zp_packed),                                      \
++              load_input(x, y, c4 + 2, row_nb[i], in_W, in_H, in_Z4,      \
++                         zp_packed),                                      \
++              load_input(x, y, c4 + 3, row_nb[i], in_W, in_H, in_Z4,      \
++                         zp_packed));                                     \
++        }                                                                 \
++      }                                                                   \
++    } else {                                                              \
++      [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                      \
++        ar[i] = ivec4(0);                                                 \
++      }                                                                   \
++    }                                                                     \
++  }
++#define STORE_A(st)                                                       \
++  {                                                                       \
++    [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                        \
++      smem4[((st) * STAGE + (mrow0 + i * (THREADS / A_COLS)) * SP +       \
++             4 * acol) >> 2] = ar[i];                                     \
++    }                                                                     \
++  }
++#elif GATHER == 2
++  // Pointwise: K block k4 is channel block k4. Two consecutive channel
++  // blocks of a 4W4C block row are two consecutive 16-byte vectors.
++#define LOAD_A(kb)                                                        \
++  {                                                                       \
++    const int c4 = (kb) + 2 * acol;                                       \
++    [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                        \
++      if (c4 < K4 && row_blk[i] >= 0) {                                   \
++        ar0[i] = t_in4[row_blk[i] + c4];                                  \
++        ar1[i] = t_in4[row_blk[i] + c4 + 1];                              \
++      } else {                                                            \
++        ar0[i] = ivec4(0);                                                \
++        ar1[i] = ivec4(0);                                                \
++      }                                                                   \
++    }                                                                     \
++  }
++  // Pixel r of the group gets (block c4, block c4 + 1) = 2 ints of its row.
++#define STORE_A(st)                                                       \
++  {                                                                       \
++    [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                        \
++      const int row = 4 * (mrow0 + i * (THREADS / A_COLS));               \
++      [[unroll]] for (int r = 0; r < 4; ++r) {                            \
++        const int off = (st) * STAGE + (row + r) * SP + 2 * acol;         \
++        if ((acol & 1) == 0) {                                            \
++          smem4[off >> 2].xy = ivec2(ar0[i][r], ar1[i][r]);               \
++        } else {                                                          \
++          smem4[off >> 2].zw = ivec2(ar0[i][r], ar1[i][r]);               \
++        }                                                                 \
++      }                                                                   \
++    }                                                                     \
++  }
++#elif GATHER == 4
++#define LOAD_A(kb)                                                        \
++  {                                                                       \
++    const int k4 = (kb) + acol;                                           \
++    if (k4 < K4) {                                                        \
++      const int ky = k4 / kw;                                             \
++      const int base = ky * patch_w + (k4 - ky * kw) * dil_x;             \
++      [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                      \
++        ar[i] = cm_patch[base + (mrow0 + i * (THREADS / A_COLS)) *           \
++                                 conv2d_params.stride.x];                 \
++      }                                                                   \
++    } else {                                                              \
++      [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                      \
++        ar[i] = 0;                                                        \
++      }                                                                   \
++    }                                                                     \
++  }
++#define STORE_A(st)                                                       \
++  {                                                                       \
++    [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                        \
++      const int off = (st) * STAGE +                                      \
++          (mrow0 + i * (THREADS / A_COLS)) * SP + acol;                   \
++      smem4[off >> 2][off & 3] = ar[i];                                   \
++    }                                                                     \
++  }
++#else
++#define LOAD_A(kb)                                                        \
++  {                                                                       \
++    const int k4 = (kb) + acol;                                           \
++    if (k4 < K4) {                                                        \
++      const int krow = k4 / C4g;                                          \
++      const int c4 = k4 - krow * C4g;                                     \
++      const int dx = (krow % kw) * dil_x;                                 \
++      const int dy = (krow / kw) * dil_y;                                 \
++      [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                      \
++        ar[i] = load_input(                                               \
++            row_x[i] + dx, row_y[i] + dy, c4, row_nb[i],                  \
++            in_W, in_H, in_Z4, zp_packed);                                \
++      }                                                                   \
++    } else {                                                              \
++      [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                      \
++        ar[i] = 0;                                                        \
++      }                                                                   \
++    }                                                                     \
++  }
++#define STORE_A(st)                                                       \
++  {                                                                       \
++    [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                        \
++      const int off = (st) * STAGE +                                      \
++          (mrow0 + i * (THREADS / A_COLS)) * SP + acol;                   \
++      smem4[off >> 2][off & 3] = ar[i];                                   \
++    }                                                                     \
++  }
++#endif
++
++  // B item t: output channel 4 * n0 + t / KG, K blocks kb + 4 * (t % KG) .. +3.
++  // Channels past OC and blocks past the weight row are zero.
++  const int OC = int(outp.sizes[0][2]);
++#define LOAD_B(kb)                                                        \
++  {                                                                       \
++    [[unroll]] for (int i = 0; i < B_ITERS; ++i) {                        \
++      const int t = li + i * THREADS;                                     \
++      const int ch = 4 * n0 + t / KG;                                     \
++      const int k = (kb) + 4 * (t % KG);                                  \
++      br[i] = (t < BN * KG && ch < OC && k < w_row4)                      \
++          ? t_packed_int8_weight[(ch * w_row4 + k) >> 2]                  \
++          : ivec4(0);                                                     \
++    }                                                                     \
++  }
++#define STORE_B(st)                                                       \
++  {                                                                       \
++    [[unroll]] for (int i = 0; i < B_ITERS; ++i) {                        \
++      const int t = li + i * THREADS;                                     \
++      if (t < BN * KG) {                                                  \
++        smem4[((st) * STAGE + BM * SP + (t / KG) * SP + 4 * (t % KG)) >>  \
++              2] = br[i];                                                 \
++      }                                                                   \
++    }                                                                     \
++  }
++
++  LOAD_A(0)
++  LOAD_B(0)
++  STORE_A(0)
++  STORE_B(0)
++  barrier();
++
++  int st = 0;
++  for (int kb = 0; kb < K4; kb += Q) {
++    const bool more = kb + Q < K4;
++    if (more) {
++      LOAD_A(kb + Q)
++      LOAD_B(kb + Q)
++    }
++    const int a_off = st * STAGE;
++    const int b_off = st * STAGE + BM * SP;
++    [[unroll]] for (int kk = 0; kk < Q; kk += 8) {
++      AT a[SI];
++      [[unroll]] for (int i = 0; i < SI; ++i) {
++        coopMatLoad(
++            a[i], smem4, (a_off + (wm + i * 16) * SP + kk) >> 2, SP / 4,
++            gl_CooperativeMatrixLayoutRowMajor);
++      }
++      [[unroll]] for (int j = 0; j < SJ; ++j) {
++        BT b;
++        coopMatLoad(
++            b, smem4, (b_off + (wn + j * 16) * SP + kk) >> 2, SP / 4,
++            gl_CooperativeMatrixLayoutColumnMajor);
++        [[unroll]] for (int i = 0; i < SI; ++i) {
++          acc[i][j] = coopMatMulAdd(a[i], b, acc[i][j]);
++        }
++      }
++    }
++    if (more) {
++      STORE_A(st ^ 1)
++      STORE_B(st ^ 1)
++    }
++    barrier();
++    st ^= 1;
++  }
++
++  // Epilogue phase 1: each subgroup drains its 16x16 accumulators through
++  // its 256-int scratch and writes the packed int8 conv results (4 channels
++  // per int) into the tile staging area: row = pixel in tile, column = local
++  // channel block.
++  const int scratch = sg * 256;
++  const int lc = lane & 3;
++  [[unroll]] for (int i = 0; i < SI; ++i) {
++    [[unroll]] for (int j = 0; j < SJ; ++j) {
++      coopMatStore(
++          acc[i][j], smem4, scratch >> 2, 4,
++          gl_CooperativeMatrixLayoutRowMajor);
++      subgroupMemoryBarrierShared();
++      subgroupBarrier();
++      const int cl = (wn + j * 16) / 4 + lc;
++      const int c4 = n0 + cl;
++      if (c4 < NC4) {
++#if EPI == 0
++        const ivec4 adjust = ivec4(-input_zp) * t_weight_sums[c4];
++        const VEC4_T scale = t_weight_scales[c4] * input_scale;
++        const VEC4_T bias = apply_bias > 0 ? t_bias[c4] : VEC4_T(0.0);
++#else
++        const vec4 weight_sums = vec4(t_weight_sums[c4]);
++        const vec4 weight_scales = vec4(t_weight_scales[c4]);
++        const vec4 bias = apply_bias > 0 ? vec4(t_bias[c4]) : vec4(0.0);
++#endif
++        [[unroll]] for (int h = 0; h < 2; ++h) {
++          const int row = wm + i * 16 + (lane >> 2) + 8 * h;
++          const ivec4 v =
++              smem4[(scratch >> 2) + ((lane >> 2) + 8 * h) * 4 + lc];
++#if EPI == 0
++          const int packed = pack_result(v, adjust, scale, bias);
++#else
++          const int packed =
++              pack_result_conv2d(v, weight_sums, weight_scales, bias);
++#endif
++          const int off = STG + row * N4P + cl;
++          smem4[off >> 2][off & 3] = packed;
++        }
++      }
++      subgroupBarrier();
++    }
++  }
++  barrier();
++
++  // Epilogue phase 2: all threads store the tile with 16-byte writes when
++  // the output layout allows it (4W4C with W % 4 == 0: 4 pixels x 1 channel
++  // block; 4C1W with contiguous channel blocks: 1 pixel x 4 channel blocks),
++  // otherwise int by int. Consecutive threads write consecutive 16 bytes.
++  const int o_s0 = int(outp.strides[0][0]);
++  const int o_s1 = int(outp.strides[0][1]);
++  const int o_s2 = int(outp.strides[0][2]);
++  const int o_s3 = int(outp.strides[0][3]);
++  const bool out_4w4c = get_outer_packed_dim_block_size(outp_layout) == 4;
++  const bool vec_w = out_4w4c && (W & 3) == 0;
++  const bool vec_c = !out_4w4c && o_s2 == 1 &&
++      ((o_s0 | o_s1 | o_s3) & 3) == 0 && (NC4 & 3) == 0;
++#if RESID == 1
++  // Residual with the same layout and strides as the output: same indices.
++  const bool res_same = resp_layout == outp_layout &&
++      ivec4(resp.strides[0]) == ivec4(outp.strides[0]) &&
++      ivec4(resp.sizes[0]) == ivec4(outp.sizes[0]);
++#endif
++  const int ow_base = m_base % W;
++  const int oh_base = (m_base / W) % H;
++  const int n_base = (m_base / W) / H;
++  for (int u = li; u < BM * N4 / 4; u += THREADS) {
++    // vec_w: unit = 4 pixels (4g .. 4g + 3, one 4W4C block) x channel block
++    // c; otherwise unit = pixel g x channel blocks 4 * cq .. 4 * cq + 3.
++    int pl;
++    int c4;
++    ivec4 v;
++    if (vec_w) {
++      const int g = u / N4;
++      const int c = u - g * N4;
++      pl = 4 * g;
++      c4 = n0 + c;
++      const int o = STG + pl * N4P + c;
++      v = ivec4(
++          smem4[o >> 2][o & 3],
++          smem4[(o + N4P) >> 2][(o + N4P) & 3],
++          smem4[(o + 2 * N4P) >> 2][(o + 2 * N4P) & 3],
++          smem4[(o + 3 * N4P) >> 2][(o + 3 * N4P) & 3]);
++    } else {
++      const int g = u / (N4 / 4);
++      const int cq = u - g * (N4 / 4);
++      pl = g;
++      c4 = n0 + 4 * cq;
++      v = smem4[(STG + g * N4P + 4 * cq) >> 2];
++    }
++    const int p = m_base + pl;
++    if (p >= M || c4 >= NC4) {
++      continue;
++    }
++    // Step from the tile origin instead of dividing (pl < BM).
++    int ow = ow_base + pl;
++    int oh = oh_base;
++    int n = n_base;
++    while (ow >= W) {
++      ow -= W;
++      if (++oh == H) {
++        oh = 0;
++        ++n;
++      }
++    }
++    // Output int index and validity of each of the 4 ints.
++    int idx[4];
++    bool ok[4];
++    if (vec_w) {
++      // ow % 4 == 0: the 4 pixels are the 4 ints of one 16-byte block.
++      const int b = mul_4(n * o_s3 + oh * o_s1 + div_4(ow) * o_s0 + c4 * o_s2);
++      [[unroll]] for (int k = 0; k < 4; ++k) {
++        idx[k] = b + k;
++        ok[k] = true;
++      }
++    } else if (out_4w4c) {
++      const int b = mul_4(n * o_s3 + oh * o_s1 + div_4(ow) * o_s0) + mod_4(ow);
++      [[unroll]] for (int k = 0; k < 4; ++k) {
++        idx[k] = b + mul_4((c4 + k) * o_s2);
++        ok[k] = c4 + k < NC4;
++      }
++    } else {
++      const int b = n * o_s3 + oh * o_s1 + ow * o_s0;
++      [[unroll]] for (int k = 0; k < 4; ++k) {
++        idx[k] = b + (c4 + k) * o_s2;
++        ok[k] = c4 + k < NC4;
++      }
++    }
++    const bool vec = vec_w || (vec_c && ok[3]);
++#if RESID > 0
++    int rpk[4];
++#if RESID == 1
++    if (res_same && vec) {
++      const ivec4 r4 = t_resid4[idx[0] >> 2];
++      rpk[0] = r4.x;
++      rpk[1] = r4.y;
++      rpk[2] = r4.z;
++      rpk[3] = r4.w;
++    } else if (res_same) {
++      [[unroll]] for (int k = 0; k < 4; ++k) {
++        rpk[k] = ok[k] ? t_resid[idx[k]] : 0;
++      }
++    } else {
++      [[unroll]] for (int k = 0; k < 4; ++k) {
++        rpk[k] = !ok[k] ? 0
++            : vec_w ? t_resid[resid_pixel_idx(ow + k, oh, n) + resid_c4_off(c4)]
++                    : t_resid[resid_pixel_idx(ow, oh, n) + resid_c4_off(c4 + k)];
++      }
++    }
++#else
++    [[unroll]] for (int k = 0; k < 4; ++k) {
++      rpk[k] = !ok[k] ? 0
++          : vec_w
++          ? t_resid[resid_pixel_idx((ow + k) >> 1, oh >> 1, n) + resid_c4_off(c4)]
++          : t_resid[resid_pixel_idx(ow >> 1, oh >> 1, n) + resid_c4_off(c4 + k)];
++    }
++#endif
++    [[unroll]] for (int k = 0; k < 4; ++k) {
++      int rr = rpk[k];
++#if RESID == 2
++      {
++        // q8ta_dequantize then q8ta_quantize, with the statements of those
++        // shaders.
++        const vec4 f = vec4(unpack_int8x4(rr) - up_deq_zp) * up_deq_scale;
++        ivec4 qv = ivec4(round(f * up_q_inv_scale)) + up_q_zp;
++        qv = clamp(qv, -128, 127);
++        rr = pack_into_int32(qv);
++      }
++#endif
++      // q8ta_add_buffer (q8ta_binary.glsl, X + Y): dequantize a and b, add,
++      // quantize. Compilers may contract one of the two products into the
++      // sum (fma), which rounds differently from a separate multiply and add
++      // when a result lies on a rounding tie. The statements below are
++      // precise and add_form selects the evaluation order that the host
++      // probe found to match q8ta_add_buffer bit for bit on this device.
++      const bool c_first = conv_is_a != 0;
++      const int packed_a = c_first ? v[k] : rr;
++      const int packed_b = c_first ? rr : v[k];
++      const float scale_a = c_first ? c_scale : r_scale;
++      const float scale_b = c_first ? r_scale : c_scale;
++      const int zp_a = c_first ? c_zp : r_zp;
++      const int zp_b = c_first ? r_zp : c_zp;
++      const vec4 xa = vec4(unpack_int8x4(packed_a) - zp_a);
++      const vec4 xb = vec4(unpack_int8x4(packed_b) - zp_b);
++      precise vec4 out_texel;
++      if (add_form == 1) {
++        precise vec4 pb = xb * scale_b;
++        out_texel = fma(xa, vec4(scale_a), pb);
++      } else if (add_form == 2) {
++        precise vec4 pa = xa * scale_a;
++        out_texel = fma(xb, vec4(scale_b), pa);
++      } else {
++        precise vec4 pa = xa * scale_a;
++        precise vec4 pb = xb * scale_b;
++        out_texel = pa + pb;
++      }
++      v[k] = quantize_and_pack(out_texel, add_inv_scale, add_zp);
++    }
++#endif
++    if (vec) {
++      t_out4[idx[0] >> 2] = v;
++    } else {
++      [[unroll]] for (int k = 0; k < 4; ++k) {
++        if (ok[k]) {
++          t_packed_int8_output[idx[k]] = v[k];
++        }
++      }
++    }
++  }
++}
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat.yaml b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat.yaml
+new file mode 100644
+index 0000000..53fa973
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat.yaml
+@@ -0,0 +1,77 @@
++# Copyright (c) PiNozCam contributors.
++# All rights reserved.
++#
++# This source code is licensed under the BSD-style license found in the
++# LICENSE file in the root directory of this source tree.
++
++# Int8 cooperative-matrix implicit GEMM, see q8ta_conv2d_coopmat.glsl.
++# Name: <base>_g<GATHER>e<EPI>r<RESID>_m<BM>n<BN>k<BK>w<WM>x<WN>.
++# The tile table in Q8taConv2dCoopmat.cpp must list the same variants.
++q8ta_conv2d_coopmat:
++  parameter_names_with_default_values:
++    DTYPE: float
++    BM: 64
++    BN: 128
++    BK: 64
++    WM: 64
++    WN: 32
++    PAD: 4
++    GATHER: 2
++    EPI: 0
++    RESID: 0
++    SUBGROUP_SIZE: 32
++  shader_variants:
++    # Pointwise convs with 4W4C input; RESID 1/2 fuse q8ta_add.
++    - NAME: q8ta_conv2d_coopmat_g2e0r0_m64n128k64w64x32
++    - NAME: q8ta_conv2d_coopmat_g2e0r0_m64n64k64w32x32
++      BN: 64
++      WM: 32
++    - NAME: q8ta_conv2d_coopmat_g2e0r1_m64n128k64w64x32
++      RESID: 1
++    - NAME: q8ta_conv2d_coopmat_g2e0r1_m64n64k64w32x32
++      RESID: 1
++      BN: 64
++      WM: 32
++    - NAME: q8ta_conv2d_coopmat_g2e0r2_m64n128k64w64x32
++      RESID: 2
++    - NAME: q8ta_conv2d_coopmat_g2e0r2_m64n64k64w32x32
++      RESID: 2
++      BN: 64
++      WM: 32
++    # 4C1W input: im2col-route convs and pointwise convs reading a clone
++    # source.
++    - NAME: q8ta_conv2d_coopmat_g1e0r0_m64n128k64w64x32
++      GATHER: 1
++    - NAME: q8ta_conv2d_coopmat_g1e0r0_m64n64k64w32x32
++      GATHER: 1
++      BN: 64
++      WM: 32
++    - NAME: q8ta_conv2d_coopmat_g1e0r1_m64n128k64w64x32
++      GATHER: 1
++      RESID: 1
++    - NAME: q8ta_conv2d_coopmat_g1e0r1_m64n64k64w32x32
++      GATHER: 1
++      RESID: 1
++      BN: 64
++      WM: 32
++    - NAME: q8ta_conv2d_coopmat_g1e0r2_m64n128k64w64x32
++      GATHER: 1
++      RESID: 2
++    - NAME: q8ta_conv2d_coopmat_g1e0r2_m64n64k64w32x32
++      GATHER: 1
++      RESID: 2
++      BN: 64
++      WM: 32
++    # Stem (input channels not a multiple of 4), q8ta_conv2d epilogue.
++    - NAME: q8ta_conv2d_coopmat_g4e1r0_m64n64k32w32x32
++      GATHER: 4
++      EPI: 1
++      BN: 64
++      BK: 32
++      WM: 32
++    - NAME: q8ta_conv2d_coopmat_g3e1r0_m64n64k32w32x32
++      GATHER: 3
++      EPI: 1
++      BN: 64
++      BK: 32
++      WM: 32
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_im2col.glsl b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_im2col.glsl
+new file mode 100644
+index 0000000..72f704e
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_im2col.glsl
+@@ -0,0 +1,458 @@
++/*
++ * Copyright (c) PiNozCam contributors.
++ * All rights reserved.
++ *
++ * This source code is licensed under the BSD-style license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++/*
++ * Int8 implicit-GEMM convolution for the q8ta im2col route (convolutions that
++ * the stock path runs as q8ta_im2col followed by q8ta_conv2d_pw), on 16x16x32
++ * signed int8 cooperative matrices with int32 accumulation.
++ *
++ * The A operand of the GEMM is gathered on the fly from the packed int8 input
++ * instead of materializing the im2col scratch tensor:
++ *
++ *   row    m  = flattened output pixel  (n * H_out + oh) * W_out + ow
++ *   column k4 = im2col K block index    (ky * kw + kx) * C4_per_group + c4
++ *
++ * Each thread reads four consecutive channel blocks of one 4C1W input pixel
++ * with one 16-byte load (in_channels_per_group % 16 == 0, host checked); the
++ * shader checks the input strides at run time and otherwise reads per block.
++ * Out-of-range taps read the packed input zero point, exactly like
++ * q8ta_im2col. The weights are the original int8 [OC][K] rows copied into a
++ * buffer (q8ta_conv2d_coopmat_pack_weights), so a 16-byte B load is already a
++ * column of the column-major B panel. Shared panels are double buffered.
++ *
++ * The host only selects this shader when K4 <= 32767, which bounds |acc| by
++ * 32767 * 4 * 128 * 128 < 2^31, so the non-saturating cooperative sum equals
++ * the saturating packed dot of q8ta_conv2d_pw. The epilogue (zero-point
++ * correction, scale, bias, ReLU, requantize, per-lane store) is the same
++ * arithmetic as q8ta_conv2d_pw, so the output is bit-identical.
++ *
++ * Preconditions (host checked, Q8taConv2dCoopmat.cpp): groups == 1,
++ * in_channels_per_group % 16 == 0, unpadded K, subgroup size 32 with full
++ * subgroups, int8 cooperative matrices and the Vulkan memory model.
++ */
++
++#version 450 core
++
++#extension GL_KHR_cooperative_matrix : require
++#extension GL_KHR_memory_scope_semantics : require
++#extension GL_KHR_shader_subgroup_basic : require
++#extension GL_EXT_shader_explicit_arithmetic_types : require
++#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
++#extension GL_EXT_control_flow_attributes : require
++#pragma use_vulkan_memory_model
++
++#define PRECISION highp
++#define VEC4_T ${texel_load_type(DTYPE, "buffer")}
++
++${define_active_storage_type("buffer")}
++
++// Workgroup tile: BM output pixels x BN output channels, BK int8 K values per
++// shared-memory panel. Each subgroup owns a WM x WN sub-tile.
++#define BM ${BM}
++#define BN ${BN}
++#define BK ${BK}
++#define WM ${WM}
++#define WN ${WN}
++#define N4 (BN / 4)
++#define Q (BK / 4)
++#define SP (Q + ${PAD})
++#define SG_SIZE ${SUBGROUP_SIZE}
++#define THREADS ((BM / WM) * (BN / WN) * SG_SIZE)
++#define SI (WM / 16)
++#define SJ (WN / 16)
++#define NWARPS ((BM / WM) * (BN / WN))
++#define KG (Q / 4)
++#define STAGE ((BM + BN) * SP)
++#if 2 * STAGE > NWARPS * 256
++#define SMEM_INTS (2 * STAGE)
++#else
++#define SMEM_INTS (NWARPS * 256)
++#endif
++// B: each item is one output channel x four consecutive K blocks.
++#define B_ITERS ((BN * KG + THREADS - 1) / THREADS)
++
++#if (SP % 4) != 0 || (Q % 8) != 0
++#error "SP must be a multiple of 4 and Q a multiple of 8"
++#endif
++// Each A item is one output pixel x four consecutive K blocks.
++#define A_ITEMS ((BM * KG) / THREADS)
++#define A_COLS KG
++#if (THREADS % KG) != 0 || ((BM * KG) % THREADS) != 0
++#error "Tile needs THREADS % KG == 0 and BM * KG % THREADS == 0"
++#endif
++
++#define AT coopmat<int8_t, gl_ScopeSubgroup, 16, 32, gl_MatrixUseA>
++#define BT coopmat<int8_t, gl_ScopeSubgroup, 32, 16, gl_MatrixUseB>
++#define CT coopmat<int, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
++
++layout(std430) buffer;
++
++#include "indexing.glslh"
++#include "common.glslh"
++
++// Same layout as Conv2DParams in ConvolutionUtils.h.
++struct Conv2DParams {
++  ivec2 kernel_size;
++  ivec2 stride;
++  ivec2 padding;
++  ivec2 dilation;
++  int groups;
++  int out_channels_per_group;
++  int in_channels_per_group;
++  int logical_K_per_group;
++  int K_per_group;
++  int K4_per_group;
++  int logical_K;
++  int K;
++  int K4;
++};
++
++${layout_declare_tensor(B, "w", "t_packed_int8_output", "int", "buffer", is_scalar_array=True)}
++${layout_declare_tensor(B, "r", "t_packed_int8_input", "int", "buffer", is_scalar_array=True)}
++// [OC][K4] ints (4 K values each) in 16-byte vectors; row r starts at r * K4.
++${layout_declare_tensor(B, "r", "t_packed_int8_weight", "int", "buffer", is_scalar_array=False)}
++${layout_declare_tensor(B, "r", "t_weight_sums", "int", "buffer", is_scalar_array=False)}
++${layout_declare_tensor(B, "r", "t_weight_scales", DTYPE, "buffer", is_scalar_array=False)}
++${layout_declare_tensor(B, "r", "t_bias", DTYPE, "buffer", is_scalar_array=False)}
++
++// 16-byte view of the same input binding. The line deliberately does not
++// start with "layout(set" so the codegen does not count it as a descriptor.
++layout(std430, set = 0, binding = 1) buffer restrict readonly t_in4_alias {
++  ivec4 t_in4[];
++};
++
++${layout_declare_ubo(B, "BufferMetadata", "outp")}
++${layout_declare_ubo(B, "BufferMetadata", "inp")}
++${layout_declare_ubo(B, "Conv2DParams", "conv2d_params")}
++
++layout(push_constant) uniform restrict Block {
++  float input_scale;
++  int input_zp;
++  float output_inv_scale;
++  int output_zp;
++};
++
++layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
++
++${layout_declare_spec_const(C, "int", "apply_bias", "1")}
++${layout_declare_spec_const(C, "int", "activation_type", "0")}
++${layout_declare_spec_const(C, "int", "outp_layout", "CONTIG_LAYOUT_INT")}
++${layout_declare_spec_const(C, "int", "inp_layout", "CONTIG_LAYOUT_INT")}
++
++
++// All shared data in 16-byte units: two (A, B) panel stages, later reused as
++// a 256-int epilogue scratch per subgroup. Offsets below are in ints.
++shared ivec4 smem4[SMEM_INTS / 4];
++
++// Same addressing and bounds rule as load_packed_input in q8ta_im2col.glsl.
++// nb is the precomputed batch offset n * strides[3].
++int load_input(
++    const int x,
++    const int y,
++    const int z4,
++    const int nb,
++    const int in_W,
++    const int in_H,
++    const int in_Z4,
++    const int zp_packed) {
++  if (x < 0 || x >= in_W || y < 0 || y >= in_H || z4 < 0 || z4 >= in_Z4) {
++    return zp_packed;
++  }
++  if (get_outer_packed_dim_block_size(inp_layout) == 1) {
++    return t_packed_int8_input[
++        nb + y * int(inp.strides[0][1]) + x * int(inp.strides[0][0]) +
++        z4 * int(inp.strides[0][2])];
++  }
++  return t_packed_int8_input[
++      mul_4(nb + y * int(inp.strides[0][1]) + div_4(x) * int(inp.strides[0][0]) +
++            z4) + mod_4(x)];
++}
++
++// Same as compute_outp_buffer_idx in q8ta_conv2d_pw.glsl.
++int compute_outp_buffer_idx(
++    const int w_block_idx,
++    const int h_idx,
++    const int c_block_idx,
++    const int n_idx) {
++  if (get_outer_packed_dim_block_size(outp_layout) == 1) {
++    return n_idx * int(outp.strides[0][3])
++           + h_idx * int(outp.strides[0][1])
++           + mul_4(w_block_idx) * int(outp.strides[0][0])
++           + c_block_idx * int(outp.strides[0][2]);
++  }
++  return mul_4(
++      n_idx * int(outp.strides[0][3])
++      + h_idx * int(outp.strides[0][1])
++      + w_block_idx * int(outp.strides[0][0])
++      + c_block_idx * int(outp.strides[0][2]));
++}
++
++// Same float arithmetic as the q8ta_conv2d_pw epilogue.
++int pack_result(
++    const ivec4 acc,
++    const ivec4 adjust,
++    const VEC4_T scale,
++    const VEC4_T bias) {
++  vec4 x = apply_bias > 0 ? fma(vec4(acc + adjust), scale, bias)
++                          : vec4(acc + adjust) * scale;
++  if (activation_type > 0) {
++    x = max(x, vec4(0.0));
++  }
++  x = round(x * output_inv_scale) + output_zp;
++  return pack_into_int32(clamp(ivec4(x), -128, 127));
++}
++
++void main() {
++  const int W = int(outp.sizes[0][0]);
++  const int H = int(outp.sizes[0][1]);
++  const int NC4 = div_up_4(int(outp.sizes[0][2]));
++  const int M = int(outp.sizes[0][3]) * H * W;
++
++  const int m_base = int(gl_WorkGroupID.y) * BM;
++  const int n0 = int(gl_WorkGroupID.x) * N4;
++  if (m_base >= M || n0 >= NC4 || W <= 0 || H <= 0) {
++    return;
++  }
++
++  const int li = int(gl_LocalInvocationIndex);
++  const int sg = int(gl_SubgroupID);
++  const int lane = int(gl_SubgroupInvocationID);
++  const int wm = (sg / (BN / WN)) * WM;
++  const int wn = (sg % (BN / WN)) * WN;
++
++  const int in_W = int(inp.sizes[0][0]);
++  const int in_H = int(inp.sizes[0][1]);
++  const int in_Z4 = div_up_4(int(inp.sizes[0][2]));
++  const int in_n_stride = int(inp.strides[0][3]);
++
++  const int kw = conv2d_params.kernel_size.x;
++  const int C4g = div_4(conv2d_params.in_channels_per_group);
++  const int K4 = conv2d_params.K4_per_group;
++  const int dil_x = conv2d_params.dilation.x;
++  const int dil_y = conv2d_params.dilation.y;
++  const int zp_packed = pack_into_int32(ivec4(input_zp));
++
++  // 16-byte loads need channel blocks contiguous within a pixel and 16-byte
++  // aligned pixel, row and batch offsets; otherwise gather per block.
++  const int s_x = int(inp.strides[0][0]);
++  const int s_y = int(inp.strides[0][1]);
++  const bool vec_ok = get_outer_packed_dim_block_size(inp_layout) == 1 &&
++      int(inp.strides[0][2]) == 1 && ((s_x | s_y | in_n_stride) & 3) == 0;
++  // With C4g % Q == 0 a K panel never straddles two taps, so the tap and the
++  // address offset are uniform per panel.
++  const bool tap_uniform = (C4g % Q) == 0;
++
++  // Every A item of this thread shares the same K column (group).
++  const int acol = li % A_COLS;
++  const int mrow0 = li / A_COLS;
++
++  int row_x[A_ITEMS];
++  int row_y[A_ITEMS];
++  int row_nb[A_ITEMS];
++  [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {
++    const int p = m_base + mrow0 + i * (THREADS / A_COLS);
++    if (p < M) {
++      const int ow = p % W;
++      const int t = p / W;
++      const int oh = t % H;
++      const int n = t / H;
++      row_x[i] = ow * conv2d_params.stride.x - conv2d_params.padding.x;
++      row_y[i] = oh * conv2d_params.stride.y - conv2d_params.padding.y;
++      row_nb[i] = n * in_n_stride;
++    } else {
++      // Out of range for any tap: reads the zero point, never stored.
++      row_x[i] = -0x100000;
++      row_y[i] = -0x100000;
++      row_nb[i] = 0;
++    }
++  }
++  // Element offset of each row's receptive-field origin (vec_ok path).
++  int row_base[A_ITEMS];
++  [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {
++    row_base[i] = row_x[i] < -0x10000
++        ? 0
++        : row_nb[i] + row_y[i] * s_y + row_x[i] * s_x;
++  }
++  ivec4 ar[A_ITEMS];
++  ivec4 br[B_ITERS];
++
++  CT acc[SI][SJ];
++  [[unroll]] for (int i = 0; i < SI; ++i) {
++    [[unroll]] for (int j = 0; j < SJ; ++j) {
++      acc[i][j] = CT(0);
++    }
++  }
++
++#define LOAD_A(kb)                                                        \
++  {                                                                       \
++    const int k4 = (kb) + 4 * acol;                                       \
++    if (k4 < K4) {                                                        \
++      /* C4g % 4 == 0: the four K blocks share one tap. */                \
++      int c4, krow;                                                       \
++      if (tap_uniform) {                                                  \
++        krow = (kb) / C4g;                                                \
++        c4 = (kb) - krow * C4g + 4 * acol;                                \
++      } else {                                                            \
++        krow = k4 / C4g;                                                  \
++        c4 = k4 - krow * C4g;                                             \
++      }                                                                   \
++      const int dx = (krow % kw) * dil_x;                                 \
++      const int dy = (krow / kw) * dil_y;                                 \
++      if (vec_ok) {                                                       \
++        const int poff = dy * s_y + dx * s_x + c4;                        \
++        [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                    \
++          const int x = row_x[i] + dx;                                    \
++          const int y = row_y[i] + dy;                                    \
++          ar[i] = (uint(x) < uint(in_W) && uint(y) < uint(in_H) &&        \
++                   c4 + 3 < in_Z4)                                        \
++              ? t_in4[(row_base[i] + poff) >> 2]                          \
++              : ivec4(zp_packed);                                         \
++        }                                                                 \
++      } else {                                                            \
++        [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                    \
++          const int x = row_x[i] + dx;                                    \
++          const int y = row_y[i] + dy;                                    \
++          ar[i] = ivec4(                                                  \
++              load_input(x, y, c4, row_nb[i], in_W, in_H, in_Z4,          \
++                         zp_packed),                                      \
++              load_input(x, y, c4 + 1, row_nb[i], in_W, in_H, in_Z4,      \
++                         zp_packed),                                      \
++              load_input(x, y, c4 + 2, row_nb[i], in_W, in_H, in_Z4,      \
++                         zp_packed),                                      \
++              load_input(x, y, c4 + 3, row_nb[i], in_W, in_H, in_Z4,      \
++                         zp_packed));                                     \
++        }                                                                 \
++      }                                                                   \
++    } else {                                                              \
++      [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                      \
++        ar[i] = ivec4(0);                                                 \
++      }                                                                   \
++    }                                                                     \
++  }
++#define STORE_A(st)                                                       \
++  {                                                                       \
++    [[unroll]] for (int i = 0; i < A_ITEMS; ++i) {                        \
++      smem4[((st) * STAGE + (mrow0 + i * (THREADS / A_COLS)) * SP +       \
++             4 * acol) >> 2] = ar[i];                                     \
++    }                                                                     \
++  }
++
++  // B item t: output channel 4 * n0 + t / KG, K blocks kb + 4 * (t % KG) .. +3.
++  // Channels past OC and K blocks past K4 are zero, like the padded texels
++  // of the original packed weights.
++  const int OC = int(outp.sizes[0][2]);
++#define LOAD_B(kb)                                                        \
++  {                                                                       \
++    [[unroll]] for (int i = 0; i < B_ITERS; ++i) {                        \
++      const int t = li + i * THREADS;                                     \
++      const int ch = 4 * n0 + t / KG;                                     \
++      const int k = (kb) + 4 * (t % KG);                                  \
++      br[i] = (t < BN * KG && ch < OC && k < K4)                          \
++          ? t_packed_int8_weight[(ch * K4 + k) >> 2]                      \
++          : ivec4(0);                                                     \
++    }                                                                     \
++  }
++  // Column-major B panel: output channel c holds its K values contiguously.
++#define STORE_B(st)                                                       \
++  {                                                                       \
++    [[unroll]] for (int i = 0; i < B_ITERS; ++i) {                        \
++      const int t = li + i * THREADS;                                     \
++      if (t < BN * KG) {                                                  \
++        smem4[((st) * STAGE + BM * SP + (t / KG) * SP + 4 * (t % KG)) >>  \
++              2] = br[i];                                                 \
++      }                                                                   \
++    }                                                                     \
++  }
++
++  LOAD_A(0)
++  LOAD_B(0)
++  STORE_A(0)
++  STORE_B(0)
++  barrier();
++
++  int st = 0;
++  for (int kb = 0; kb < K4; kb += Q) {
++    const bool more = kb + Q < K4;
++    // Issue the next panel's global loads before the MMAs of this one.
++    if (more) {
++      LOAD_A(kb + Q)
++      LOAD_B(kb + Q)
++    }
++    const int a_off = st * STAGE;
++    const int b_off = st * STAGE + BM * SP;
++    [[unroll]] for (int kk = 0; kk < Q; kk += 8) {
++      AT a[SI];
++      [[unroll]] for (int i = 0; i < SI; ++i) {
++        coopMatLoad(
++            a[i], smem4, (a_off + (wm + i * 16) * SP + kk) >> 2, SP / 4,
++            gl_CooperativeMatrixLayoutRowMajor);
++      }
++      [[unroll]] for (int j = 0; j < SJ; ++j) {
++        BT b;
++        coopMatLoad(
++            b, smem4, (b_off + (wn + j * 16) * SP + kk) >> 2, SP / 4,
++            gl_CooperativeMatrixLayoutColumnMajor);
++        [[unroll]] for (int i = 0; i < SI; ++i) {
++          acc[i][j] = coopMatMulAdd(a[i], b, acc[i][j]);
++        }
++      }
++    }
++    // The other stage was last read before the previous barrier.
++    if (more) {
++      STORE_A(st ^ 1)
++      STORE_B(st ^ 1)
++    }
++    barrier();
++    st ^= 1;
++  }
++
++  // Epilogue: each subgroup drains its 16x16 accumulators one at a time
++  // through a private 256-int scratch (the panels are no longer read).
++  const int scratch = sg * 256;
++  const int lane_stride = get_outer_packed_dim_block_size(outp_layout) == 1
++      ? int(outp.strides[0][0])
++      : 1;
++  const int lc = lane & 3;
++  [[unroll]] for (int i = 0; i < SI; ++i) {
++    int pos[2];
++    bool ok[2];
++    [[unroll]] for (int h = 0; h < 2; ++h) {
++      const int p = m_base + wm + i * 16 + (lane >> 2) + 8 * h;
++      ok[h] = p < M;
++      const int ow = p % W;
++      const int r = p / W;
++      pos[h] = compute_outp_buffer_idx(div_4(ow), r % H, 0, r / H) +
++          mod_4(ow) * lane_stride;
++    }
++    [[unroll]] for (int j = 0; j < SJ; ++j) {
++      coopMatStore(
++          acc[i][j], smem4, scratch >> 2, 4,
++          gl_CooperativeMatrixLayoutRowMajor);
++      subgroupMemoryBarrierShared();
++      subgroupBarrier();
++      const int c4 = n0 + (wn + j * 16) / 4 + lc;
++      if (c4 < NC4) {
++        const ivec4 adjust = ivec4(-input_zp) * t_weight_sums[c4];
++        const VEC4_T scale = t_weight_scales[c4] * input_scale;
++        const VEC4_T bias = apply_bias > 0 ? t_bias[c4] : VEC4_T(0.0);
++        const int c_off = get_outer_packed_dim_block_size(outp_layout) == 1
++            ? c4 * int(outp.strides[0][2])
++            : mul_4(c4 * int(outp.strides[0][2]));
++        [[unroll]] for (int h = 0; h < 2; ++h) {
++          if (ok[h]) {
++            const ivec4 v =
++                smem4[(scratch >> 2) + ((lane >> 2) + 8 * h) * 4 + lc];
++            t_packed_int8_output[pos[h] + c_off] =
++                pack_result(v, adjust, scale, bias);
++          }
++        }
++      }
++      subgroupBarrier();
++    }
++  }
++}
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_im2col.yaml b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_im2col.yaml
+new file mode 100644
+index 0000000..cbc894d
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_im2col.yaml
+@@ -0,0 +1,23 @@
++# Copyright (c) PiNozCam contributors.
++# All rights reserved.
++#
++# This source code is licensed under the BSD-style license found in the
++# LICENSE file in the root directory of this source tree.
++
++# Int8 cooperative-matrix implicit GEMM for the q8ta im2col route, see
++# q8ta_conv2d_coopmat_im2col.glsl. Name: <base>_m<BM>n<BN>k<BK>w<WM>x<WN>.
++# The tile table in Q8taConv2dCoopmat.cpp must list the same variants.
++q8ta_conv2d_coopmat_im2col:
++  parameter_names_with_default_values:
++    DTYPE: float
++    BM: 64
++    BN: 64
++    BK: 64
++    WM: 32
++    WN: 32
++    PAD: 4
++    SUBGROUP_SIZE: 32
++  shader_variants:
++    # Used for small 64-channel convolutions (few row tiles), where the
++    # per-subgroup epilogue is faster than the staged one.
++    - NAME: q8ta_conv2d_coopmat_im2col_m64n64k64w32x32
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_pack_weights.glsl b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_pack_weights.glsl
+new file mode 100644
+index 0000000..fad5421
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_pack_weights.glsl
+@@ -0,0 +1,37 @@
++/*
++ * Copyright (c) PiNozCam contributors.
++ * All rights reserved.
++ *
++ * This source code is licensed under the BSD-style license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++/*
++ * Copies the int8 [OC][K] convolution weights (K in im2col order, K % 16 == 0)
++ * into a GPU buffer read by the q8ta_conv2d_coopmat shaders. The layout is
++ * unchanged; each invocation moves 16 bytes.
++ */
++
++#version 450 core
++
++#define PRECISION highp
++
++${define_active_storage_type("buffer")}
++
++layout(std430) buffer;
++
++${layout_declare_tensor(B, "w", "t_packed_int8_weight", "int", "buffer", is_scalar_array=False)}
++${layout_declare_tensor(B, "r", "t_int8_weight", "int", "buffer", is_scalar_array=False)}
++
++layout(push_constant) uniform restrict Block {
++  int num_vec4;
++};
++
++layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
++
++void main() {
++  const int i = int(gl_GlobalInvocationID.x);
++  if (i < num_vec4) {
++    t_packed_int8_weight[i] = t_int8_weight[i];
++  }
++}
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_pack_weights.yaml b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_pack_weights.yaml
+new file mode 100644
+index 0000000..918e408
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_pack_weights.yaml
+@@ -0,0 +1,11 @@
++# Copyright (c) PiNozCam contributors.
++# All rights reserved.
++#
++# This source code is licensed under the BSD-style license found in the
++# LICENSE file in the root directory of this source tree.
++
++q8ta_conv2d_coopmat_pack_weights:
++  parameter_names_with_default_values:
++    DTYPE: float
++  shader_variants:
++    - NAME: q8ta_conv2d_coopmat_pack_weights
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_pack_weights_c4.glsl b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_pack_weights_c4.glsl
+new file mode 100644
+index 0000000..3e59ec0
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_pack_weights_c4.glsl
+@@ -0,0 +1,55 @@
++/*
++ * Copyright (c) PiNozCam contributors.
++ * All rights reserved.
++ *
++ * This source code is licensed under the BSD-style license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++/*
++ * Repacks q8ta_conv2d weights, int8 [OC][krow] with K order (tap, channel)
++ * and krow = align_up_4(taps * IC), into int8 [OC][w_row4 * 4] rows with K
++ * order (tap, channel block of 4) for q8ta_conv2d_coopmat. Channels >= IC and
++ * K blocks >= K4 are zero, like the padded lanes of pack_q8_conv2d_weights.
++ * One invocation writes one int (4 channels of one tap).
++ */
++
++#version 450 core
++
++#define PRECISION highp
++
++${define_active_storage_type("buffer")}
++
++layout(std430) buffer;
++
++${layout_declare_tensor(B, "w", "t_packed", "int", "buffer", is_scalar_array=True)}
++${layout_declare_tensor(B, "r", "t_int8_weight", "int", "buffer", is_scalar_array=True)}
++
++layout(push_constant) uniform restrict Block {
++  ivec4 dims; // OC, IC, C4g, K4
++  ivec2 rows; // w_row4, krow
++};
++
++layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
++
++void main() {
++  const int k4 = int(gl_GlobalInvocationID.x);
++  const int oc = int(gl_GlobalInvocationID.y);
++  if (k4 >= rows.x || oc >= dims.x) {
++    return;
++  }
++  int packed = 0;
++  if (k4 < dims.w) {
++    const int tap = k4 / dims.z;
++    const int c4 = k4 - tap * dims.z;
++    for (int j = 0; j < 4; ++j) {
++      const int ic = c4 * 4 + j;
++      if (ic < dims.y) {
++        const int b = oc * rows.y + tap * dims.y + ic;
++        const int byte_val = (t_int8_weight[b >> 2] >> (8 * (b & 3))) & 0xFF;
++        packed |= byte_val << (8 * j);
++      }
++    }
++  }
++  t_packed[oc * rows.x + k4] = packed;
++}
+diff --git a/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_pack_weights_c4.yaml b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_pack_weights_c4.yaml
+new file mode 100644
+index 0000000..e9ee74c
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/glsl/convolution/conv2d/q8ta/coopmat/q8ta_conv2d_coopmat_pack_weights_c4.yaml
+@@ -0,0 +1,11 @@
++# Copyright (c) PiNozCam contributors.
++# All rights reserved.
++#
++# This source code is licensed under the BSD-style license found in the
++# LICENSE file in the root directory of this source tree.
++
++q8ta_conv2d_coopmat_pack_weights_c4:
++  parameter_names_with_default_values:
++    DTYPE: float
++  shader_variants:
++    - NAME: q8ta_conv2d_coopmat_pack_weights_c4
+diff --git a/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dDirect.cpp b/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dDirect.cpp
+index d1a3edb..704f258 100644
+--- a/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dDirect.cpp
++++ b/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dDirect.cpp
+@@ -14,6 +14,7 @@
+ #include <executorch/backends/vulkan/runtime/graph/ops/impl/Staging.h>
+ #include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/ConvolutionUtils.h>
+ #include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dCommon.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.h>
+ #include <executorch/backends/vulkan/runtime/graph/ops/impl/utils/KernelUtils.h>
+ #include <executorch/backends/vulkan/runtime/graph/ops/utils/ShaderNameUtils.h>
+ 
+@@ -377,6 +378,12 @@ void add_q8ta_conv2d_node(
+ void q8ta_conv2d_general_impl(
+     ComputeGraph& graph,
+     const std::vector<ValueRef>& args) {
++  // Int8 cooperative-matrix implicit GEMM for ungrouped convolutions whose
++  // input channel count is not a multiple of 4 (e.g. a 3-channel stem); false
++  // keeps the stock direct shader.
++  if (q8ta_conv2d_stem_coopmat(graph, args)) {
++    return;
++  }
+   int32_t idx = 0;
+   const ValueRef packed_int8_input = args.at(idx++);
+   const ValueRef input_scale = args.at(idx++);
+diff --git a/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dPW.cpp b/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dPW.cpp
+index d4bb4db..6c23707 100644
+--- a/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dPW.cpp
++++ b/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dPW.cpp
+@@ -9,6 +9,7 @@
+ #include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dPW.h>
+ 
+ #include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dCommon.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.h>
+ 
+ #include <executorch/backends/vulkan/runtime/graph/ops/OperatorRegistry.h>
+ #include <executorch/backends/vulkan/runtime/graph/ops/impl/Common.h>
+@@ -551,6 +552,10 @@ void q8ta_conv2d_pw_impl(
+ }
+ 
+ void q8ta_conv2d_pw(ComputeGraph& graph, const std::vector<ValueRef>& args) {
++  // Int8 cooperative-matrix implicit GEMM; false keeps the stock shader.
++  if (q8ta_conv2d_pw_coopmat(graph, args)) {
++    return;
++  }
+   const vkapi::Adapter* const adapter = graph.context()->adapter_ptr();
+   const ValueRef weight_data = args.at(3);
+   const int64_t k_per_group = graph.size_at<int64_t>(-1, weight_data);
+diff --git a/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.cpp b/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.cpp
+new file mode 100644
+index 0000000..cb19e2a
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.cpp
+@@ -0,0 +1,1218 @@
++/*
++ * Copyright (c) PiNozCam contributors.
++ * All rights reserved.
++ *
++ * This source code is licensed under the BSD-style license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.h>
++
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dCommon.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dPW.h>
++
++#include <executorch/backends/vulkan/runtime/graph/ops/OperatorRegistry.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/Common.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/Q8taQuantizeDequantize.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/Staging.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/ConvolutionUtils.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/utils/KernelUtils.h>
++
++#include <algorithm>
++#include <cstring>
++#include <exception>
++#include <limits>
++#include <map>
++#include <mutex>
++
++namespace vkcompute {
++
++namespace {
++
++//
++// Tiles
++//
++
++// One shader variant of q8ta_conv2d_coopmat.yaml or
++// q8ta_conv2d_coopmat_im2col.yaml; the names must match the yaml.
++struct Tile final {
++  std::string name;
++  uint32_t bm; // output pixels per workgroup
++  uint32_t bn; // output channels per workgroup
++  uint32_t bk; // int8 K values per shared-memory panel
++  uint32_t wm; // output pixels per subgroup
++  uint32_t wn; // output channels per subgroup
++  int gather; // q8ta_conv2d_coopmat GATHER (0: im2col shader)
++  int resid; // q8ta_conv2d_coopmat RESID
++
++  uint32_t warps() const {
++    return (bm / wm) * (bn / wn);
++  }
++
++  uint32_t threads() const {
++    return warps() * 32u;
++  }
++
++  // Must match SMEM_INTS (and the GATHER 4 patch) of the shaders.
++  uint32_t shared_bytes() const {
++    const uint32_t stage = (bm + bn) * (bk / 4u + 4u);
++    uint32_t ints = 2u * stage;
++    if (gather == 0) {
++      ints = std::max(ints, warps() * 256u);
++    } else {
++      ints = std::max(ints, warps() * 256u + bm * (bn / 4u + 4u));
++      if (gather == 4) {
++        ints += 1024u;
++      }
++    }
++    return 4u * ints;
++  }
++};
++
++
++constexpr const char* kLargeTile = "m64n128k64w64x32";
++constexpr const char* kSmallTile = "m64n64k64w32x32";
++constexpr const char* kStemTile = "m64n64k32w32x32";
++
++const std::vector<Tile>& all_tiles() {
++  static const std::vector<Tile> tiles = [] {
++    std::vector<Tile> t;
++    t.push_back(
++        {"q8ta_conv2d_coopmat_im2col_m64n64k64w32x32", 64, 64, 64, 32, 32, 0,
++         0});
++    for (int g = 1; g <= 2; ++g) {
++      for (int r = 0; r <= 2; ++r) {
++        const std::string base = "q8ta_conv2d_coopmat_g" + std::to_string(g) +
++            "e0r" + std::to_string(r) + "_";
++        t.push_back({base + kLargeTile, 64, 128, 64, 64, 32, g, r});
++        t.push_back({base + kSmallTile, 64, 64, 64, 32, 32, g, r});
++      }
++    }
++    t.push_back(
++        {std::string("q8ta_conv2d_coopmat_g4e1r0_") + kStemTile, 64, 64, 32,
++         32, 32, 4, 0});
++    t.push_back(
++        {std::string("q8ta_conv2d_coopmat_g3e1r0_") + kStemTile, 64, 64, 32,
++         32, 32, 3, 0});
++    return t;
++  }();
++  return tiles;
++}
++
++const Tile* find_tile(const std::string& name) {
++  for (const Tile& tile : all_tiles()) {
++    if (tile.name == name) {
++      return &tile;
++    }
++  }
++  return nullptr;
++}
++
++const Tile* coopmat_tile(const int gather, const int resid, const bool small) {
++  return find_tile(
++      "q8ta_conv2d_coopmat_g" + std::to_string(gather) + "e0r" +
++      std::to_string(resid) + "_" + (small ? kSmallTile : kLargeTile));
++}
++
++// Per-device tile rules. The numbers were measured on the A720 detector
++// convolutions: the integrated row on a Jetson Orin Nano (8 SMs), the
++// discrete row on an RTX 5090 (170 SMs; a 128-channel tile pays off there
++// only from about 1.5 waves of workgroups on, 4.62 -> 4.25 ms per frame).
++struct Tuning final {
++  // A 128-channel tile is used only when it launches at least this many
++  // workgroups; otherwise 64-channel tiles keep more SMs busy.
++  int64_t min_large_tile_workgroups;
++  // im2col-route convolutions on a 64-channel tile use the staged epilogue
++  // (q8ta_conv2d_coopmat GATHER 1) from this many row tiles on; smaller ones
++  // keep the per-subgroup epilogue of q8ta_conv2d_coopmat_im2col.
++  int64_t min_staged_epilogue_row_tiles;
++};
++
++Tuning tuning_for(const vkapi::Adapter& adapter) {
++  if (adapter.is_integrated_gpu()) {
++    return {32, 512};
++  }
++  return {256, 512};
++}
++
++// 64-channel tile when a 128-channel tile would mostly compute padding or
++// launch too few workgroups.
++bool prefer_small_tile(
++    const vkapi::Adapter& adapter,
++    const int64_t M,
++    const int64_t OC) {
++  const int64_t wg_large =
++      utils::div_up<int64_t>(M, 64) * utils::div_up<int64_t>(OC, 128);
++  return OC <= 64 || wg_large < tuning_for(adapter).min_large_tile_workgroups;
++}
++
++//
++// Tensor checks
++//
++
++bool is_q8ta_buffer(ComputeGraph& graph, const ValueRef ref) {
++  return graph.val_is_tensor(ref) && graph.dtype_of(ref) == vkapi::kInt8x4 &&
++      graph.storage_type_of(ref) == utils::kBuffer &&
++      graph.sizes_of(ref).size() == 4 &&
++      q8ta_conv2d_check_packed_dim_info(graph.packed_dim_info_of(ref));
++}
++
++bool is_4w4c(ComputeGraph& graph, const ValueRef ref) {
++  return is_q8ta_buffer(graph, ref) &&
++      graph.packed_dim_info_of(ref).outer_packed_dim_block_size == 4;
++}
++
++bool is_4c1w(ComputeGraph& graph, const ValueRef ref) {
++  return is_q8ta_buffer(graph, ref) &&
++      graph.packed_dim_info_of(ref).outer_packed_dim_block_size == 1;
++}
++
++bool int_pair_is(
++    ComputeGraph& graph,
++    const ValueRef ref,
++    const int64_t a,
++    const int64_t b) {
++  if (!graph.val_is_int_list(ref)) {
++    return false;
++  }
++  const auto l = graph.get_int_list(ref);
++  return l->size() == 2 && l->at(0) == a && l->at(1) == b;
++}
++
++bool is_pair(ComputeGraph& graph, const ValueRef ref) {
++  return graph.val_is_int_list(ref) && graph.get_int_list(ref)->size() == 2;
++}
++
++// Output pixel count and row-tile bounds of a dispatch.
++bool output_fits(
++    vkapi::Adapter& adapter,
++    const int64_t M,
++    const Tile& tile) {
++  return M > 0 && M <= std::numeric_limits<int32_t>::max() / 2 &&
++      utils::div_up<int64_t>(M, tile.bm) <=
++      static_cast<int64_t>(adapter.max_compute_workgroup_count()[1]);
++}
++
++//
++// Dispatch
++//
++
++GlobalWorkGrid pick_coopmat_gwg(
++    ComputeGraph* graph,
++    const vkapi::ShaderInfo& shader,
++    const std::vector<ArgGroup>& args,
++    const std::vector<ValueRef>& resize_args) {
++  (void)resize_args;
++  VK_CHECK_COND(graph != nullptr);
++  const Tile* tile = find_tile(shader.kernel_name);
++  VK_CHECK_COND(tile != nullptr);
++  const ValueRef output = args.at(0).refs.at(0);
++  const uint64_t W = graph->size_at<uint32_t>(-1, output);
++  const uint64_t H = graph->size_at<uint32_t>(-2, output);
++  const uint32_t C = graph->size_at<uint32_t>(-3, output);
++  const uint64_t N = graph->size_at<uint32_t>(-4, output);
++  const uint64_t M = N * H * W;
++  const uint64_t m_tiles = utils::div_up<uint64_t>(M, tile->bm);
++  VK_CHECK_COND(
++      m_tiles <=
++          graph->context()->adapter_ptr()->max_compute_workgroup_count()[1],
++      "q8ta_conv2d_coopmat: output grew past the workgroup count limit");
++  const uint32_t n_tiles = utils::div_up(utils::div_up_4(C), tile->bn / 4u);
++  // The x extent counts invocations; the dispatch divides it by the local
++  // size, so x workgroups = n_tiles.
++  return GlobalWorkGrid(
++      {n_tiles * tile->threads(), utils::safe_downcast<uint32_t>(m_tiles), 1u},
++      kTiledWorkGrid,
++      LocalWorkGroup(tile->threads(), 1u, 1u));
++}
++
++LocalWorkGroup pick_coopmat_lwg(
++    ComputeGraph* graph,
++    const vkapi::ShaderInfo& shader,
++    const GlobalWorkGrid& gwg,
++    const std::vector<ArgGroup>& args,
++    const std::vector<ValueRef>& resize_args) {
++  (void)graph;
++  (void)gwg;
++  (void)args;
++  (void)resize_args;
++  const Tile* tile = find_tile(shader.kernel_name);
++  VK_CHECK_COND(tile != nullptr);
++  return LocalWorkGroup(tile->threads(), 1u, 1u);
++}
++
++// resize_args = { conv_input, kernel_size, stride, padding, dilation }
++void resize_coopmat_node(
++    ComputeGraph* graph,
++    const std::vector<ArgGroup>& args,
++    const std::vector<ValueRef>& resize_args) {
++  const ValueRef out = args.at(0).refs.at(0);
++  const ValueRef conv_input = resize_args.at(0);
++  const std::vector<int64_t> in_sizes = graph->sizes_of(conv_input);
++  const std::vector<int64_t> out_hw = calc_out_sizes_hw(
++      *graph,
++      in_sizes,
++      resize_args.at(1),
++      /*kernel_size_only=*/true,
++      {resize_args.at(2),
++       resize_args.at(3),
++       resize_args.at(4),
++       resize_args.at(4)},
++      /*transposed=*/false);
++  std::vector<int64_t> new_sizes = graph->sizes_of(out);
++  const size_t ndim = new_sizes.size();
++  new_sizes.at(ndim - 4) = utils::val_at(-4, in_sizes);
++  new_sizes.at(ndim - 2) = out_hw.at(0);
++  new_sizes.at(ndim - 1) = out_hw.at(1);
++  graph->virtual_resize(out, new_sizes);
++}
++
++//
++// Weight prepacking
++//
++
++// Copies the int8 [OC][K] weight rows (K % 16 == 0) into an int buffer.
++ValueRef prepack_weight_rows(ComputeGraph& graph, const ValueRef weight_data) {
++  const std::vector<int64_t> w = graph.sizes_of(weight_data);
++  const int64_t OC = w.at(0);
++  const int64_t K = w.at(1);
++  const ValueRef packed_weight = graph.add_tensor(
++      {OC, K / 4}, vkapi::kInt, utils::kBuffer, utils::kWidthPacked);
++  const int32_t num_vec4 = utils::safe_downcast<int32_t>(OC * K / 16);
++  const GlobalWorkGrid gwg(
++      {utils::safe_downcast<uint32_t>(num_vec4), 1u, 1u}, kTiledWorkGrid);
++  graph.prepack_nodes().emplace_back(new PrepackNode(
++      graph,
++      VK_KERNEL_FROM_STR("q8ta_conv2d_coopmat_pack_weights"),
++      gwg,
++      graph.create_lwg(gwg),
++      weight_data,
++      packed_weight,
++      {},
++      {},
++      {PushConstantDataInfo(&num_vec4, sizeof(num_vec4))}));
++  return packed_weight;
++}
++
++// int8 [OC][w_row4 * 4] rows in K order (tap, channel block) from the
++// q8ta_conv2d weight layout [OC][align_up_4(KH * KW * IC)] (K order tap,
++// channel); zero for channels >= IC and blocks >= K4.
++ValueRef prepack_weight_c4(
++    ComputeGraph& graph,
++    const ValueRef weight_data,
++    const int32_t OC,
++    const int32_t IC,
++    const int32_t C4g,
++    const int32_t K4,
++    const int32_t w_row4) {
++  const int32_t krow =
++      utils::safe_downcast<int32_t>(graph.sizes_of(weight_data).at(1));
++  const ValueRef packed = graph.add_tensor(
++      {OC, w_row4}, vkapi::kInt, utils::kBuffer, utils::kWidthPacked);
++  const utils::ivec4 dims = {OC, IC, C4g, K4};
++  const utils::ivec2 rows = {w_row4, krow};
++  const GlobalWorkGrid gwg(
++      {utils::safe_downcast<uint32_t>(w_row4),
++       utils::safe_downcast<uint32_t>(OC),
++       1u},
++      kTiledWorkGrid);
++  graph.prepack_nodes().emplace_back(new PrepackNode(
++      graph,
++      VK_KERNEL_FROM_STR("q8ta_conv2d_coopmat_pack_weights_c4"),
++      gwg,
++      graph.create_lwg(gwg),
++      weight_data,
++      packed,
++      {},
++      {},
++      {PushConstantDataInfo(&dims, sizeof(dims)),
++       PushConstantDataInfo(&rows, sizeof(rows))}));
++  return packed;
++}
++
++// Weight sums, scales and bias as prepacked by the stock q8ta convolutions.
++struct EpilogueTensors final {
++  ValueRef sums;
++  ValueRef scales;
++  ValueRef bias;
++};
++
++EpilogueTensors prepack_epilogue(
++    ComputeGraph& graph,
++    const ValueRef weight_sums_data,
++    const ValueRef weight_scales_data,
++    const ValueRef bias_data) {
++  EpilogueTensors t;
++  t.sums = prepack_standard(
++      graph, weight_sums_data, utils::kBuffer, utils::kWidthPacked);
++  t.scales = prepack_standard(
++      graph, weight_scales_data, utils::kBuffer, utils::kWidthPacked);
++  // Dummy tensor for the bias binding when there is no bias, as in the stock
++  // q8ta convolutions.
++  TmpTensor dummy_bias(
++      &graph,
++      {},
++      graph.dtype_of(weight_scales_data),
++      utils::kBuffer,
++      utils::kWidthPacked);
++  t.bias = dummy_bias.vref;
++  if (graph.val_is_not_none(bias_data)) {
++    t.bias =
++        prepack_standard(graph, bias_data, utils::kBuffer, utils::kWidthPacked);
++  }
++  return t;
++}
++
++// Fused q8ta_add epilogue parameters (mode 0: no add).
++struct FusedAdd final {
++  int mode = 0; // 1: same-size tensor, 2: exact 2x nearest upsample of q(dq(x))
++  ValueRef resid = kDummyValueRef;
++  ValueRef out = kDummyValueRef;
++  int32_t conv_is_a = 1;
++  float c_scale = 1.0f;
++  int32_t c_zp = 0;
++  float r_scale = 1.0f;
++  int32_t r_zp = 0;
++  float add_inv_scale = 1.0f;
++  int32_t add_zp = 0;
++  int32_t add_form = -1; // see q8ta_add_epilogue_form()
++  float up_deq_scale = 1.0f;
++  int32_t up_deq_zp = 0;
++  float up_q_inv_scale = 1.0f;
++  int32_t up_q_zp = 0;
++};
++
++// Arguments shared by every conv node.
++struct ConvScalars final {
++  ValueRef input_scale;
++  ValueRef input_zp;
++  ValueRef output_scale;
++  ValueRef output_zp;
++  ValueRef bias_data;
++  uint32_t activation_type;
++  ValueRef kernel_size;
++  ValueRef stride;
++  ValueRef padding;
++  ValueRef dilation;
++};
++
++// q8ta_conv2d_coopmat_im2col node (K blocks and channel blocks come from the
++// Conv2DParams UBO).
++void add_im2col_shader_node(
++    ComputeGraph& graph,
++    const Tile& tile,
++    const Conv2DParams& conv_params,
++    const ValueRef input,
++    const ValueRef packed_weight,
++    const EpilogueTensors& epi,
++    const ConvScalars& s,
++    const ValueRef output) {
++  // Same scalar preparation as add_q8ta_conv2d_pw_node.
++  float input_scale_val = graph.extract_scalar<float>(s.input_scale);
++  int32_t input_zp_val = graph.extract_scalar<int32_t>(s.input_zp);
++  float output_inv_scale_val =
++      1.0f / graph.extract_scalar<float>(s.output_scale);
++  int32_t output_zp_val = graph.extract_scalar<int32_t>(s.output_zp);
++  const uint32_t apply_bias = graph.val_is_none(s.bias_data) ? 0u : 1u;
++
++  graph.execute_nodes().emplace_back(new DynamicDispatchNode(
++      graph,
++      VK_KERNEL_FROM_STR(tile.name),
++      pick_coopmat_gwg,
++      pick_coopmat_lwg,
++      {{output, vkapi::kWrite},
++       {{input, packed_weight, epi.sums, epi.scales, epi.bias},
++        vkapi::kRead}},
++      {graph.buffer_meta_ubo(output),
++       graph.buffer_meta_ubo(input),
++       graph.create_params_buffer(conv_params)},
++      {PushConstantDataInfo(&input_scale_val, sizeof(input_scale_val)),
++       PushConstantDataInfo(&input_zp_val, sizeof(input_zp_val)),
++       PushConstantDataInfo(
++           &output_inv_scale_val, sizeof(output_inv_scale_val)),
++       PushConstantDataInfo(&output_zp_val, sizeof(output_zp_val))},
++      {apply_bias,
++       s.activation_type,
++       graph.hashed_layout_of(output),
++       graph.hashed_layout_of(input)},
++      {input, s.kernel_size, s.stride, s.padding, s.dilation},
++      resize_coopmat_node));
++}
++
++// q8ta_conv2d_coopmat node.
++void add_coopmat_shader_node(
++    ComputeGraph& graph,
++    const Tile& tile,
++    const Conv2DParams& conv_params,
++    const ValueRef input,
++    const ValueRef packed_weight,
++    const EpilogueTensors& epi,
++    const ConvScalars& s,
++    const ValueRef conv_output,
++    const int32_t K4,
++    const int32_t w_row4,
++    const int32_t C4g,
++    const FusedAdd& add) {
++  float input_scale_val = graph.extract_scalar<float>(s.input_scale);
++  int32_t input_zp_val = graph.extract_scalar<int32_t>(s.input_zp);
++  float output_inv_scale_val =
++      1.0f / graph.extract_scalar<float>(s.output_scale);
++  int32_t output_zp_val = graph.extract_scalar<int32_t>(s.output_zp);
++  const uint32_t apply_bias = graph.val_is_none(s.bias_data) ? 0u : 1u;
++  int32_t k4 = K4;
++  int32_t wr = w_row4;
++  int32_t c4g = C4g;
++
++  std::vector<PushConstantDataInfo> push_constants = {
++      PushConstantDataInfo(&input_scale_val, sizeof(input_scale_val)),
++      PushConstantDataInfo(&input_zp_val, sizeof(input_zp_val)),
++      PushConstantDataInfo(&output_inv_scale_val, sizeof(output_inv_scale_val)),
++      PushConstantDataInfo(&output_zp_val, sizeof(output_zp_val)),
++      PushConstantDataInfo(&k4, sizeof(k4)),
++      PushConstantDataInfo(&wr, sizeof(wr)),
++      PushConstantDataInfo(&c4g, sizeof(c4g)),
++  };
++  if (add.mode > 0) {
++    push_constants.emplace_back(&add.c_scale, sizeof(float));
++    push_constants.emplace_back(&add.c_zp, sizeof(int32_t));
++    push_constants.emplace_back(&add.r_scale, sizeof(float));
++    push_constants.emplace_back(&add.r_zp, sizeof(int32_t));
++    push_constants.emplace_back(&add.add_inv_scale, sizeof(float));
++    push_constants.emplace_back(&add.add_zp, sizeof(int32_t));
++    push_constants.emplace_back(&add.conv_is_a, sizeof(int32_t));
++    push_constants.emplace_back(&add.add_form, sizeof(int32_t));
++  }
++  if (add.mode == 2) {
++    push_constants.emplace_back(&add.up_deq_scale, sizeof(float));
++    push_constants.emplace_back(&add.up_deq_zp, sizeof(int32_t));
++    push_constants.emplace_back(&add.up_q_inv_scale, sizeof(float));
++    push_constants.emplace_back(&add.up_q_zp, sizeof(int32_t));
++  }
++
++  const ValueRef out = add.mode > 0 ? add.out : conv_output;
++  vkapi::ParamsBindList param_buffers = {
++      graph.buffer_meta_ubo(out),
++      graph.buffer_meta_ubo(input),
++      graph.create_params_buffer(conv_params)};
++  vkapi::SpecVarList spec_constants = {
++      apply_bias,
++      s.activation_type,
++      graph.hashed_layout_of(out),
++      graph.hashed_layout_of(input),
++  };
++  std::vector<ValueRef> reads = {
++      input, packed_weight, epi.sums, epi.scales, epi.bias};
++  if (add.mode > 0) {
++    param_buffers.append(graph.buffer_meta_ubo(add.resid));
++    spec_constants.append(graph.hashed_layout_of(add.resid));
++    reads.push_back(add.resid);
++  }
++  graph.execute_nodes().emplace_back(new DynamicDispatchNode(
++      graph,
++      VK_KERNEL_FROM_STR(tile.name),
++      pick_coopmat_gwg,
++      pick_coopmat_lwg,
++      {{out, vkapi::kWrite}, {reads, vkapi::kRead}},
++      param_buffers,
++      push_constants,
++      spec_constants,
++      {input, s.kernel_size, s.stride, s.padding, s.dilation},
++      resize_coopmat_node));
++}
++
++// Standard q8ta conv argument list:
++// { input, input_scale, input_zp, weight, weight_sums, weight_scales,
++//   output_scale, output_zp, bias, kernel_size, stride, padding, dilation,
++//   groups, activation, output }
++ConvScalars conv_scalars(ComputeGraph& graph, const std::vector<ValueRef>& a) {
++  return {
++      a.at(1),
++      a.at(2),
++      a.at(6),
++      a.at(7),
++      a.at(8),
++      static_cast<uint32_t>(
++          activation_type_from_string(graph.extract_string(a.at(14)))),
++      a.at(9),
++      a.at(10),
++      a.at(11),
++      a.at(12)};
++}
++
++bool conv_args_ok(ComputeGraph& graph, const std::vector<ValueRef>& a) {
++  return a.size() == 16 && graph.val_is_tref(a.at(3)) &&
++      graph.dtype_of(a.at(3)) == vkapi::kChar &&
++      graph.sizes_of(a.at(3)).size() == 2 && graph.val_is_string(a.at(14)) &&
++      graph.val_is_int(a.at(13)) && is_pair(graph, a.at(9)) &&
++      is_pair(graph, a.at(10)) && is_pair(graph, a.at(11)) &&
++      is_pair(graph, a.at(12));
++}
++
++const char* route_result(const char* reason, const Tile* tile) {
++  return reason == nullptr ? tile->name.c_str() : reason;
++}
++
++//
++// Pointwise route (shared by the q8ta_conv2d_pw hook and the fusion builder)
++//
++
++bool pw_route(
++    ComputeGraph& graph,
++    const std::vector<ValueRef>& args,
++    const ValueRef input_override,
++    const FusedAdd& add,
++    const char** reason) {
++  if (!conv_args_ok(graph, args)) {
++    *reason = "argument types";
++    return false;
++  }
++  const ValueRef pw_input = args.at(0);
++  const ValueRef input =
++      input_override != kDummyValueRef ? input_override : pw_input;
++  const ValueRef weight_data = args.at(3);
++  const ValueRef groups = args.at(13);
++  const ValueRef output = args.at(15);
++
++  vkapi::Adapter& adapter = *graph.context()->adapter_ptr();
++  int gather = 0;
++  if (is_4w4c(graph, input)) {
++    gather = 2;
++  } else if (is_4c1w(graph, input)) {
++    gather = 1;
++  } else {
++    *reason = "input layout";
++    return false;
++  }
++  if (!is_q8ta_buffer(graph, output) || !is_q8ta_buffer(graph, pw_input)) {
++    *reason = "output layout";
++    return false;
++  }
++  const std::vector<int64_t> in_sizes = graph.sizes_of(input);
++  const std::vector<int64_t> out_sizes = graph.sizes_of(output);
++  if (in_sizes != graph.sizes_of(pw_input)) {
++    *reason = "input override sizes";
++    return false;
++  }
++  const int64_t N = in_sizes[0], IC = in_sizes[1], H = in_sizes[2],
++                W = in_sizes[3];
++  const int64_t OC = out_sizes[1];
++  if (out_sizes[0] != N || out_sizes[2] != H || out_sizes[3] != W) {
++    *reason = "output sizes";
++    return false;
++  }
++  if (graph.get_int(groups) != 1 ||
++      !int_pair_is(graph, args.at(9), 1, 1) ||
++      !int_pair_is(graph, args.at(10), 1, 1) ||
++      !int_pair_is(graph, args.at(11), 0, 0)) {
++    *reason = "not a plain 1x1 conv";
++    return false;
++  }
++  const std::vector<int64_t> w = graph.sizes_of(weight_data);
++  if (w[0] != OC || w[1] != IC || IC % 16 != 0 || IC / 4 > 32767 ||
++      OC * IC / 16 > std::numeric_limits<int32_t>::max()) {
++    // IC % 16: 16-byte weight row reads. IC / 4 <= 32767 bounds |acc| by
++    // 32767 * 4 * 128 * 128 < 2^31, so the non-saturating cooperative sum
++    // equals the saturating packed dot of q8ta_conv2d_pw.
++    *reason = "weight shape";
++    return false;
++  }
++  if (can_use_unsigned_pw_dot(adapter, IC)) {
++    *reason = "unsigned dot path";
++    return false;
++  }
++  if (gather == 2 && W % 4 != 0) {
++    *reason = "W % 4 != 0";
++    return false;
++  }
++  const int64_t M = N * H * W;
++  // 64-channel tiles also for fused adds and K <= 128 (epilogue-bound
++  // convolutions).
++  const bool small =
++      add.mode > 0 || IC <= 128 || prefer_small_tile(adapter, M, OC);
++  const Tile* tile = coopmat_tile(gather, add.mode, small);
++  if (tile == nullptr) {
++    *reason = "no tile";
++    return false;
++  }
++  if (!output_fits(adapter, M, *tile)) {
++    *reason = "output size";
++    return false;
++  }
++  if (!q8ta_coopmat_device_supported(adapter, tile->shared_bytes(), reason)) {
++    return false;
++  }
++  if (add.mode > 0) {
++    if (add.add_form < 0 || add.add_form > 2) {
++      *reason = "add form";
++      return false;
++    }
++    if (!is_q8ta_buffer(graph, add.resid) || !is_q8ta_buffer(graph, add.out) ||
++        graph.sizes_of(add.out) != out_sizes) {
++      *reason = "add operands";
++      return false;
++    }
++    const std::vector<int64_t> r = graph.sizes_of(add.resid);
++    const bool same = add.mode == 1 && r == out_sizes;
++    const bool up = add.mode == 2 && r[0] == N && r[1] == OC &&
++        2 * r[2] == H && 2 * r[3] == W;
++    if (!same && !up) {
++      *reason = "add operand sizes";
++      return false;
++    }
++  }
++
++  // Build (no early returns below).
++  const ConvScalars s = conv_scalars(graph, args);
++  const ValueRef packed_weight = prepack_weight_rows(graph, weight_data);
++  const EpilogueTensors epi =
++      prepack_epilogue(graph, args.at(4), args.at(5), args.at(8));
++  const Conv2DParams conv_params = create_conv2d_params(
++      graph,
++      input,
++      output,
++      s.kernel_size,
++      s.stride,
++      s.padding,
++      s.dilation,
++      groups);
++  const int32_t K4 = utils::safe_downcast<int32_t>(IC / 4);
++  add_coopmat_shader_node(
++      graph,
++      *tile,
++      conv_params,
++      input,
++      packed_weight,
++      epi,
++      s,
++      output,
++      K4,
++      K4,
++      K4,
++      add);
++  return true;
++}
++
++} // namespace
++
++//
++// Public entry points
++//
++
++bool q8ta_coopmat_device_supported(
++    vkapi::Adapter& adapter,
++    const uint32_t shared_bytes,
++    const char** reason) {
++  const char* why = nullptr;
++  if (!adapter.supports_cooperative_matrix() ||
++      !adapter.supports_int8_cooperative_matrix()) {
++    why = "no int8 cooperative matrix";
++  } else if (
++      !adapter.supports_required_subgroup_size_for_compute() ||
++      adapter.min_subgroup_size() > 32u || adapter.max_subgroup_size() < 32u ||
++      !adapter.supports_compute_full_subgroups()) {
++    why = "subgroup size 32 with full subgroups not available";
++  } else if (!adapter.supports_vulkan_memory_model()) {
++    why = "no Vulkan memory model";
++  } else if (
++      adapter.max_compute_shared_memory_size() < shared_bytes ||
++      adapter.max_compute_workgroup_invocations() < 128u ||
++      adapter.max_compute_workgroup_size()[0] < 128u) {
++    why = "shared memory or workgroup size";
++  } else {
++    bool has_shape = false;
++#ifdef VK_KHR_cooperative_matrix
++    for (const VkCooperativeMatrixPropertiesKHR& p :
++         adapter.cooperative_matrix_properties()) {
++      if (p.MSize == 16 && p.NSize == 16 && p.KSize == 32 &&
++          p.AType == VK_COMPONENT_TYPE_SINT8_KHR &&
++          p.BType == VK_COMPONENT_TYPE_SINT8_KHR &&
++          p.CType == VK_COMPONENT_TYPE_SINT32_KHR &&
++          p.ResultType == VK_COMPONENT_TYPE_SINT32_KHR &&
++          p.saturatingAccumulation == VK_FALSE &&
++          p.scope == VK_SCOPE_SUBGROUP_KHR) {
++        has_shape = true;
++      }
++    }
++#endif /* VK_KHR_cooperative_matrix */
++    if (!has_shape) {
++      why = "no int8 16x16x32 subgroup shape";
++    }
++  }
++  if (reason != nullptr) {
++    *reason = why;
++  }
++  return why == nullptr;
++}
++
++bool q8ta_coopmat_available(ComputeGraph& graph) {
++  const Tile* tile = coopmat_tile(2, 0, /*small=*/true);
++  return tile != nullptr &&
++      q8ta_coopmat_device_supported(
++             *graph.context()->adapter_ptr(), tile->shared_bytes());
++}
++
++bool q8ta_conv2d_im2col_coopmat(
++    ComputeGraph& graph,
++    const bool use_unsigned_dot,
++    const std::vector<ValueRef>& args) {
++  vkapi::Adapter& adapter = *graph.context()->adapter_ptr();
++  const char* reason = nullptr;
++  const Tile* tile = nullptr;
++  Conv2DParams p{};
++  int64_t M = 0;
++  if (!conv_args_ok(graph, args)) {
++    reason = "argument types";
++  } else if (use_unsigned_dot) {
++    reason = "unsigned dot path";
++  } else if (!is_4c1w(graph, args.at(0)) || !is_q8ta_buffer(graph, args.at(15))) {
++    reason = "layout";
++  } else {
++    p = create_conv2d_params(
++        graph,
++        args.at(0),
++        args.at(15),
++        args.at(9),
++        args.at(10),
++        args.at(11),
++        args.at(12),
++        args.at(13));
++    const std::vector<int64_t> out_sizes = graph.sizes_of(args.at(15));
++    const std::vector<int64_t> w = graph.sizes_of(args.at(3));
++    M = out_sizes[0] * out_sizes[2] * out_sizes[3];
++    const int64_t OC = out_sizes[1];
++    if (p.groups != 1) {
++      reason = "groups != 1";
++    } else if (p.in_channels_per_group % 16 != 0) {
++      reason = "in_channels_per_group % 16 != 0";
++    } else if (
++        p.K_per_group != p.logical_K_per_group ||
++        p.K4_per_group * 4 != p.K_per_group) {
++      reason = "padded K";
++    } else if (p.K4_per_group <= 0 || p.K4_per_group > 32767) {
++      // Bounds |acc| by 32767 * 4 * 128 * 128 < 2^31 so the non-saturating
++      // cooperative sum equals the saturating packed dot.
++      reason = "K4 outside (0, 32767]";
++    } else if (
++        w[0] != OC || w[1] != p.K_per_group || w[1] % 16 != 0 ||
++        w[0] * w[1] / 16 > std::numeric_limits<int32_t>::max()) {
++      reason = "weight shape";
++    } else {
++      const bool small = prefer_small_tile(adapter, M, OC);
++      if (!small) {
++        tile = coopmat_tile(1, 0, false);
++      } else if (
++          utils::div_up<int64_t>(M, 64) >=
++          tuning_for(adapter).min_staged_epilogue_row_tiles) {
++        tile = coopmat_tile(1, 0, true);
++      } else {
++        tile = find_tile("q8ta_conv2d_coopmat_im2col_m64n64k64w32x32");
++      }
++      if (tile == nullptr) {
++        reason = "no tile";
++      } else if (!output_fits(adapter, M, *tile)) {
++        reason = "output size";
++      } else {
++        q8ta_coopmat_device_supported(adapter, tile->shared_bytes(), &reason);
++      }
++    }
++  }
++  if (reason != nullptr) {
++    return false;
++  }
++
++  const ConvScalars s = conv_scalars(graph, args);
++  const ValueRef packed_weight = prepack_weight_rows(graph, args.at(3));
++  const EpilogueTensors epi =
++      prepack_epilogue(graph, args.at(4), args.at(5), args.at(8));
++  if (tile->gather == 0) {
++    add_im2col_shader_node(
++        graph, *tile, p, args.at(0), packed_weight, epi, s, args.at(15));
++  } else {
++    add_coopmat_shader_node(
++        graph,
++        *tile,
++        p,
++        args.at(0),
++        packed_weight,
++        epi,
++        s,
++        args.at(15),
++        p.K4_per_group,
++        p.K4_per_group,
++        p.in_channels_per_group / 4,
++        FusedAdd{});
++  }
++  return true;
++}
++
++bool q8ta_conv2d_pw_coopmat(
++    ComputeGraph& graph,
++    const std::vector<ValueRef>& args) {
++  const char* reason = nullptr;
++  return pw_route(graph, args, kDummyValueRef, FusedAdd{}, &reason);
++}
++
++namespace {
++
++bool pw_coopmat_fused_impl(
++    ComputeGraph& graph,
++    const std::vector<ValueRef>& pw_args,
++    const ValueRef input_override,
++    const std::vector<ValueRef>* add_args,
++    const std::vector<ValueRef>* deq_args,
++    const std::vector<ValueRef>* up_args,
++    const std::vector<ValueRef>* q_args,
++    const int add_form) {
++  const char* reason = nullptr;
++  FusedAdd add;
++  if (pw_args.size() != 16) {
++    reason = "pw args";
++  } else if (add_args != nullptr) {
++    // q8ta_add args: { a, b, a_scale, a_zp, b_scale, b_zp, out_scale, out_zp,
++    //                  alpha, out }
++    const ValueRef c = pw_args.at(15);
++    const std::vector<ValueRef>& a = *add_args;
++    if (a.size() != 10 || (a[0] != c && a[1] != c) || a[0] == a[1]) {
++      reason = "add operands";
++    } else if (
++        is_valid(a[8]) && !graph.val_is_string(a[8]) &&
++        !graph.val_is_none(a[8]) && graph.extract_scalar<float>(a[8]) != 1.0f) {
++      // q8ta_add in ExecuTorch 1.6 computes a + b; fuse only alpha == 1.
++      reason = "alpha != 1";
++    } else {
++      add.conv_is_a = a[0] == c ? 1 : 0;
++      const ValueRef other = add.conv_is_a ? a[1] : a[0];
++      add.c_scale = graph.extract_scalar<float>(add.conv_is_a ? a[2] : a[4]);
++      add.c_zp = graph.extract_scalar<int32_t>(add.conv_is_a ? a[3] : a[5]);
++      add.r_scale = graph.extract_scalar<float>(add.conv_is_a ? a[4] : a[2]);
++      add.r_zp = graph.extract_scalar<int32_t>(add.conv_is_a ? a[5] : a[3]);
++      add.add_inv_scale = 1.0f / graph.extract_scalar<float>(a[6]);
++      add.add_zp = graph.extract_scalar<int32_t>(a[7]);
++      add.out = a[9];
++      if (deq_args == nullptr) {
++        add.mode = 1;
++        add.resid = other;
++      } else {
++        // dequantize(x) -> f ; upsample_nearest2d(f) -> g ; quantize(g) -> other
++        const std::vector<ValueRef>& d = *deq_args;
++        const std::vector<ValueRef>& u = *up_args;
++        const std::vector<ValueRef>& q = *q_args;
++        const bool chain = d.size() == 8 && u.size() == 4 && q.size() == 7 &&
++            u[0] == d.back() && q[0] == u.back() && q.back() == other &&
++            graph.val_is_tensor(d.back()) && graph.val_is_tensor(u.back()) &&
++            graph.dtype_of(d.back()) == vkapi::kFloat &&
++            graph.dtype_of(u.back()) == vkapi::kFloat &&
++            graph.val_is_int(d[3]) && graph.get_int(d[3]) == -128 &&
++            graph.val_is_int(d[4]) && graph.get_int(d[4]) == 127 &&
++            graph.val_is_int(q[3]) && graph.get_int(q[3]) == -128 &&
++            graph.val_is_int(q[4]) && graph.get_int(q[4]) == 127 &&
++            graph.val_is_none(u[1]);
++        if (!chain) {
++          reason = "upsample chain";
++        } else {
++          add.mode = 2;
++          add.resid = d[0];
++          add.up_deq_scale = graph.extract_scalar<float>(d[1]);
++          add.up_deq_zp = graph.extract_scalar<int32_t>(d[2]);
++          add.up_q_inv_scale = 1.0f / graph.extract_scalar<float>(q[1]);
++          add.up_q_zp = graph.extract_scalar<int32_t>(q[2]);
++        }
++      }
++    }
++  }
++  if (reason == nullptr && add.mode > 0) {
++    // add_form < 0: use the form the probe found for this device.
++    add.add_form =
++        add_form >= 0 ? add_form : q8ta_add_epilogue_form(graph);
++    if (add.add_form < 0) {
++      reason = "no bit-exact add form on this device";
++    }
++  }
++  bool ok = false;
++  if (reason == nullptr) {
++    ok = pw_route(graph, pw_args, input_override, add, &reason);
++  }
++  return ok;
++}
++
++uint32_t probe_next(uint32_t& state) {
++  state = state * 1664525u + 1013904223u;
++  return state >> 8;
++}
++
++// One probe graph: a 1x1 conv (64 -> 64 channels, 16x32 pixels) and a
++// q8ta_add with the residual, on data where many sums land on a rounding tie
++// of the output quantization (decimal scales, as in the tests). form < 0
++// builds the stock nodes, otherwise the fused route with that add form.
++// Returns the dequantized sum, or an empty vector if the route was not built.
++std::vector<float> run_add_probe(vkapi::Adapter* adapter, const int form) {
++  constexpr int64_t IC = 64, OC = 64, H = 16, W = 32;
++  uint32_t seed = 20261223u;
++  std::vector<int8_t> w(OC * IC);
++  std::vector<int32_t> sums(OC, 0);
++  std::vector<float> scales(OC, 0.002f);
++  std::vector<float> bias(OC);
++  for (int64_t o = 0; o < OC; ++o) {
++    for (int64_t k = 0; k < IC; ++k) {
++      const int v = static_cast<int>(probe_next(seed) % 255u) - 127;
++      w[o * IC + k] = static_cast<int8_t>(v);
++      sums[o] += v;
++    }
++    bias[o] = 0.025f * static_cast<float>(o % 7 - 3);
++  }
++  std::vector<float> xc(IC * H * W);
++  std::vector<float> xr(OC * H * W);
++  for (float& v : xc) {
++    v = -2.7f + 5.1f * static_cast<float>(probe_next(seed) % 65536u) / 65536.0f;
++  }
++  for (float& v : xr) {
++    v = -3.0f + 6.0f * static_cast<float>(probe_next(seed) % 65536u) / 65536.0f;
++  }
++
++  GraphConfig config;
++  config.external_adapter = adapter;
++  ComputeGraph g(config);
++  const IOValueRef in_c = g.add_input_tensor(
++      {1, IC, H, W}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  const IOValueRef in_r = g.add_input_tensor(
++      {1, OC, H, W}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  const ValueRef q_in = g.add_tensor(
++      {1, IC, H, W}, vkapi::kInt8x4, utils::kBuffer, utils::kPackedInt8_4W4C);
++  const ValueRef q_conv = g.add_tensor(
++      {1, OC, H, W}, vkapi::kInt8x4, utils::kBuffer, utils::kPackedInt8_4C1W);
++  const ValueRef q_r = g.add_tensor(
++      {1, OC, H, W}, vkapi::kInt8x4, utils::kBuffer, utils::kPackedInt8_4C1W);
++  const ValueRef q_out = g.add_tensor(
++      {1, OC, H, W}, vkapi::kInt8x4, utils::kBuffer, utils::kPackedInt8_4C1W);
++  const ValueRef fp_out = g.add_tensor(
++      {1, OC, H, W}, vkapi::kFloat, utils::kTexture3D, utils::kChannelsPacked);
++  const ValueRef in_scale = g.add_scalar<double>(0.02);
++  const ValueRef in_zp = g.add_scalar<int64_t>(3);
++  const ValueRef r_scale = g.add_scalar<double>(0.03);
++  const ValueRef r_zp = g.add_scalar<int64_t>(-7);
++  const std::vector<ValueRef> pw = {
++      q_in,
++      in_scale,
++      in_zp,
++      g.add_tensorref({OC, IC}, vkapi::kChar, w.data()),
++      g.add_tensorref({OC}, vkapi::kInt, sums.data()),
++      g.add_tensorref({OC}, vkapi::kFloat, scales.data()),
++      g.add_scalar<double>(0.05),
++      g.add_scalar<int64_t>(-5),
++      g.add_tensorref({OC}, vkapi::kFloat, bias.data()),
++      g.add_scalar_list<int64_t>({1, 1}),
++      g.add_scalar_list<int64_t>({1, 1}),
++      g.add_scalar_list<int64_t>({0, 0}),
++      g.add_scalar_list<int64_t>({1, 1}),
++      g.add_scalar<int64_t>(1),
++      g.add_string("none"),
++      q_conv};
++  const std::vector<ValueRef> add = {
++      q_conv,
++      q_r,
++      pw[6],
++      pw[7],
++      r_scale,
++      r_zp,
++      g.add_scalar<double>(0.06),
++      g.add_scalar<int64_t>(2),
++      g.add_scalar<double>(1.0),
++      q_out};
++  add_q8ta_quantize_node(g, in_c.value, in_scale, in_zp, q_in);
++  add_q8ta_quantize_node(g, in_r.value, r_scale, r_zp, q_r);
++  if (form < 0) {
++    VK_GET_OP_FN("et_vk.q8ta_conv2d_pw.default")(g, pw);
++    VK_GET_OP_FN("et_vk.q8ta_add.default")(g, add);
++  } else if (!pw_coopmat_fused_impl(
++                 g, pw, kDummyValueRef, &add, nullptr, nullptr, nullptr, form)) {
++    return {};
++  }
++  add_q8ta_dequantize_node(g, q_out, add[6], add[7], fp_out);
++  const ValueRef staging_out = g.set_output_tensor(fp_out);
++  g.prepare();
++  g.prepack();
++  g.maybe_cast_and_copy_into_staging(
++      in_c.staging, xc.data(), xc.size(), vkapi::kFloat);
++  g.maybe_cast_and_copy_into_staging(
++      in_r.staging, xr.data(), xr.size(), vkapi::kFloat);
++  g.execute();
++  std::vector<float> out(g.numel_of(fp_out));
++  g.maybe_cast_and_copy_from_staging(
++      staging_out, out.data(), out.size(), vkapi::kFloat);
++  return out;
++}
++
++size_t count_bit_differences(
++    const std::vector<float>& a,
++    const std::vector<float>& b) {
++  if (a.size() != b.size() || a.empty()) {
++    return std::numeric_limits<size_t>::max();
++  }
++  size_t n = 0;
++  for (size_t i = 0; i < a.size(); ++i) {
++    n += std::memcmp(&a[i], &b[i], sizeof(float)) != 0 ? 1 : 0;
++  }
++  return n;
++}
++
++} // namespace
++
++int q8ta_add_epilogue_form(ComputeGraph& graph) {
++  // A device without the routes (or a test that hides them) gets no add
++  // fusion. Not cached, so the probe still runs once the routes are usable.
++  if (!q8ta_coopmat_available(graph)) {
++    return -1;
++  }
++  vkapi::Adapter* adapter = graph.context()->adapter_ptr();
++  static std::mutex mutex;
++  static std::map<const vkapi::Adapter*, int> forms;
++  std::lock_guard<std::mutex> lock(mutex);
++  const auto it = forms.find(adapter);
++  if (it != forms.end()) {
++    return it->second;
++  }
++  int form = -1;
++  try {
++    const std::vector<float> stock = run_add_probe(adapter, -1);
++    int matches = 0;
++    for (int f = 0; f < 3; ++f) {
++      if (count_bit_differences(stock, run_add_probe(adapter, f)) == 0) {
++        form = f;
++        ++matches;
++      }
++    }
++    // The probe data must tell the forms apart; otherwise do not fuse.
++    if (matches != 1) {
++      form = -1;
++    }
++  } catch (const std::exception&) {
++    // A probe that cannot run on this device: no add fusion.
++    form = -1;
++  }
++  forms[adapter] = form;
++  return form;
++}
++
++bool q8ta_conv2d_pw_coopmat_fused(
++    ComputeGraph& graph,
++    const std::vector<ValueRef>& pw_args,
++    const ValueRef input_override,
++    const std::vector<ValueRef>* add_args,
++    const std::vector<ValueRef>* deq_args,
++    const std::vector<ValueRef>* up_args,
++    const std::vector<ValueRef>* q_args) {
++  return pw_coopmat_fused_impl(
++      graph,
++      pw_args,
++      input_override,
++      add_args,
++      deq_args,
++      up_args,
++      q_args,
++      -1);
++}
++
++bool q8ta_conv2d_stem_coopmat(
++    ComputeGraph& graph,
++    const std::vector<ValueRef>& args) {
++  vkapi::Adapter& adapter = *graph.context()->adapter_ptr();
++  const char* reason = nullptr;
++  const Tile* tile = nullptr;
++  int64_t IC = 0, OC = 0, KH = 0, KW = 0, M = 0;
++  if (!conv_args_ok(graph, args)) {
++    reason = "argument types";
++  } else if (
++      !is_q8ta_buffer(graph, args.at(0)) ||
++      !is_q8ta_buffer(graph, args.at(15))) {
++    reason = "layout";
++  } else if (graph.get_int(args.at(13)) != 1) {
++    reason = "groups != 1";
++  } else {
++    const std::vector<int64_t> in_sizes = graph.sizes_of(args.at(0));
++    const std::vector<int64_t> out_sizes = graph.sizes_of(args.at(15));
++    const std::vector<int64_t> w = graph.sizes_of(args.at(3));
++    const auto ks = graph.get_int_list(args.at(9));
++    const auto st = graph.get_int_list(args.at(10));
++    const auto dl = graph.get_int_list(args.at(12));
++    IC = in_sizes[1];
++    OC = out_sizes[1];
++    KH = ks->at(0);
++    KW = ks->at(1);
++    M = out_sizes[0] * out_sizes[2] * out_sizes[3];
++    const int64_t C4g = utils::div_up_4(IC);
++    const int64_t K4 = KH * KW * C4g;
++    if (IC <= 0 || IC % 4 == 0) {
++      reason = "in channels a multiple of 4 (im2col route)";
++    } else if (
++        w[0] != OC || w[1] != utils::align_up_4(KH * KW * IC) ||
++        OC * utils::align_up_4(K4) > std::numeric_limits<int32_t>::max()) {
++      reason = "weight shape";
++    } else if (K4 <= 0 || K4 > 32767) {
++      reason = "K4 outside (0, 32767]";
++    } else {
++      // Staged-patch gather (4) when one channel block per tap, the tile's
++      // pixels share an output row and the input patch fits; otherwise the
++      // per-block gather (3).
++      const Tile* staged =
++          find_tile(std::string("q8ta_conv2d_coopmat_g4e1r0_") + kStemTile);
++      const int64_t sx = st->at(1);
++      const int64_t dx = dl->at(1);
++      const int64_t patch_w = (staged->bm - 1) * sx + (KW - 1) * dx + 1;
++      const bool use_staged = IC <= 4 && out_sizes[3] % staged->bm == 0 &&
++          sx > 0 && dx > 0 && KH * patch_w <= 1024;
++      tile = use_staged
++          ? staged
++          : find_tile(std::string("q8ta_conv2d_coopmat_g3e1r0_") + kStemTile);
++      if (tile == nullptr) {
++        reason = "no tile";
++      } else if (!output_fits(adapter, M, *tile)) {
++        reason = "output size";
++      } else {
++        q8ta_coopmat_device_supported(adapter, tile->shared_bytes(), &reason);
++      }
++    }
++  }
++  if (reason != nullptr) {
++    return false;
++  }
++
++  const int32_t C4g = utils::safe_downcast<int32_t>(utils::div_up_4(IC));
++  const int32_t K4 = utils::safe_downcast<int32_t>(KH * KW) * C4g;
++  const int32_t w_row4 = utils::align_up_4(K4);
++  const ConvScalars s = conv_scalars(graph, args);
++  const ValueRef packed_weight = prepack_weight_c4(
++      graph,
++      args.at(3),
++      utils::safe_downcast<int32_t>(OC),
++      utils::safe_downcast<int32_t>(IC),
++      C4g,
++      K4,
++      w_row4);
++  const EpilogueTensors epi =
++      prepack_epilogue(graph, args.at(4), args.at(5), args.at(8));
++  const Conv2DParams conv_params = create_conv2d_params(
++      graph,
++      args.at(0),
++      args.at(15),
++      s.kernel_size,
++      s.stride,
++      s.padding,
++      s.dilation,
++      args.at(13));
++  add_coopmat_shader_node(
++      graph,
++      *tile,
++      conv_params,
++      args.at(0),
++      packed_weight,
++      epi,
++      s,
++      args.at(15),
++      K4,
++      w_row4,
++      C4g,
++      FusedAdd{});
++  return true;
++}
++
++} // namespace vkcompute
+diff --git a/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.h b/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.h
+new file mode 100644
+index 0000000..3877629
+--- /dev/null
++++ b/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.h
+@@ -0,0 +1,82 @@
++/*
++ * Copyright (c) PiNozCam contributors.
++ * All rights reserved.
++ *
++ * This source code is licensed under the BSD-style license found in the
++ * LICENSE file in the root directory of this source tree.
++ */
++
++#pragma once
++
++// Int8 cooperative-matrix routes for the q8ta convolutions: implicit GEMM for
++// the im2col route, pointwise (1x1) convolutions and the stem (input channels
++// not a multiple of 4), plus the fused pointwise + q8ta_add builder used by
++// the load-time fusion pass. Every route reproduces the stock arithmetic, so
++// outputs are bit-identical to the stock path; every entry point checks all
++// of its conditions before it touches the graph and returns false to keep the
++// stock path unchanged. There is no switch: the routes are taken exactly
++// where the device and the operands meet their conditions.
++
++#include <executorch/backends/vulkan/runtime/graph/ComputeGraph.h>
++
++#include <string>
++
++namespace vkcompute {
++
++// Device requirements shared by all q8ta_conv2d_coopmat shaders: signed int8
++// 16x16x32 subgroup-scope cooperative matrices with int32 accumulation, a
++// required subgroup size of 32 with full subgroups, the Vulkan memory model,
++// and shared_bytes of shared memory. On failure *reason (if given) is set.
++bool q8ta_coopmat_device_supported(
++    vkapi::Adapter& adapter,
++    uint32_t shared_bytes,
++    const char** reason = nullptr);
++
++// The device can run the smallest tile; used by the fusion pass to decide
++// whether to plan fusions at all.
++bool q8ta_coopmat_available(ComputeGraph& graph);
++
++// Hook of q8ta_conv2d_im2col_impl (after the stream plan check): one implicit
++// GEMM dispatch instead of the q8ta_im2col + q8ta_conv2d_pw row tiles.
++bool q8ta_conv2d_im2col_coopmat(
++    ComputeGraph& graph,
++    bool use_unsigned_dot,
++    const std::vector<ValueRef>& args);
++
++// Hook of q8ta_conv2d_pw: standalone 1x1 / stride 1 / padding 0 convolution.
++bool q8ta_conv2d_pw_coopmat(
++    ComputeGraph& graph,
++    const std::vector<ValueRef>& args);
++
++// Hook of q8ta_conv2d_general_impl: ungrouped convolution whose input channel
++// count is not a multiple of 4 (e.g. a 3-channel stem).
++bool q8ta_conv2d_stem_coopmat(
++    ComputeGraph& graph,
++    const std::vector<ValueRef>& args);
++
++// Fusion builder: a q8ta_conv2d_pw (pw_args), optionally reading
++// input_override (a 4C1W tensor with the same values as the pw input, i.e. the
++// source of a layout clone), optionally followed by q8ta_add (add_args) whose
++// other operand is a tensor, or, with deq/up/q args, the chain
++// q8ta_quantize(upsample_nearest2d(q8ta_dequantize(x))) with an exact 2x
++// upsample. Returns false (graph untouched) when any condition fails. A fused
++// add is built only if q8ta_add_epilogue_form() found a bit-exact form.
++bool q8ta_conv2d_pw_coopmat_fused(
++    ComputeGraph& graph,
++    const std::vector<ValueRef>& pw_args,
++    ValueRef input_override,
++    const std::vector<ValueRef>* add_args,
++    const std::vector<ValueRef>* deq_args,
++    const std::vector<ValueRef>* up_args,
++    const std::vector<ValueRef>* q_args);
++
++// Float evaluation order of the fused q8ta_add epilogue that reproduces the
++// stock q8ta_add_buffer shader bit for bit on the graph's device: 0 (separate
++// products and sum), 1 or 2 (fma on operand a or b), or -1 if no form matches
++// or the probe data cannot tell the forms apart (no add fusion then). The
++// driver's compiler decides whether it contracts a product into the sum, so
++// this runs a small probe graph pair once per adapter (cached) and compares
++// the outputs.
++int q8ta_add_epilogue_form(ComputeGraph& graph);
++
++} // namespace vkcompute
+diff --git a/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/im2col/Q8taConv2dIm2Col.cpp b/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/im2col/Q8taConv2dIm2Col.cpp
+index 0fcb210..73092bb 100644
+--- a/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/im2col/Q8taConv2dIm2Col.cpp
++++ b/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/im2col/Q8taConv2dIm2Col.cpp
+@@ -11,6 +11,7 @@
+ #include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dCommon.h>
+ #include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dDirect.h>
+ #include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/Q8taConv2dPW.h>
++#include <executorch/backends/vulkan/runtime/graph/ops/impl/convolution/conv2d/q8ta/coopmat/Q8taConv2dCoopmat.h>
+ 
+ #include <executorch/backends/vulkan/runtime/graph/ops/OperatorRegistry.h>
+ #include <executorch/backends/vulkan/runtime/graph/ops/impl/Common.h>
+@@ -384,6 +385,13 @@ void q8ta_conv2d_im2col_impl(
+               kMaxUnsignedDotAccumulatorBytes,
+       "Unsigned q8ta im2col convolution exceeds the accumulator bound");
+ 
++  // Int8 cooperative-matrix implicit GEMM: one dispatch reads the conv windows
++  // straight from the packed input. False (unsupported device or geometry)
++  // keeps the im2col + pointwise row tiles below.
++  if (q8ta_conv2d_im2col_coopmat(graph, use_unsigned_dot, args)) {
++    return;
++  }
++
+   QuantizationConfig weight_quant_config(8, kPerChannel, {});
+ 
+   // Prepack weight using linear weight packing (for im2col approach)
