@@ -85,15 +85,14 @@ It does not run on Windows, Intel Macs, FreeBSD or Android (Octo4a).
 
 | Board | What does the work | State in this version |
 |---|---|---|
-| Raspberry Pi 5, Raspberry Pi 4, CM4 | CPU | tested on a Pi 5 and a CM4 |
-| Raspberry Pi Zero 2 W, CM0 | CPU | tested on a Zero 2 W |
-| Raspberry Pi 3, CM3 | CPU | supported; the AI model was tested on another board with the same CPU cores |
-| Orange Pi 3B, Radxa Zero 3, BIQU Pi 2 and CB2 (RK3566) | NPU | tested on an Orange Pi 3B and a Radxa Zero 3 |
+| Raspberry Pi 5, Raspberry Pi 4, CM4 | ARM CPU | tested on a Pi 5 and a CM4 |
+| Raspberry Pi Zero 2 W, CM0 | ARM CPU | tested on a Zero 2 W |
+| Raspberry Pi 3, CM3 | ARM CPU | tested on a Pi 3 B+ |
+| Orange Pi 3B, Radxa Zero 3, BIQU Pi 2 and CB2 (RK3566) | NPU | tested on an Orange Pi 3B, a Radxa Zero 3 and a BIQU Pi 2 |
 | LubanCat-4 and other RK3588 boards | NPU | tested on a LubanCat-4 |
 | D-Robotics RDK X5 | NPU (BPU) | tested |
 | Jetson Orin | GPU | tested on an Orin Nano Super |
-| PC with an NVIDIA or AMD graphics card | GPU | tested on an NVIDIA card; AMD was tested with version 1.1.0 |
-| PC with an Intel graphics chip | GPU | not tested on real hardware |
+| PC with NVIDIA, AMD or Intel graphics | GPU | tested on an NVIDIA card; AMD was tested with version 1.1.0 |
 | Other PC | CPU | tested |
 | Mac with Apple Silicon | Neural Engine | tested on a Mac mini M4 |
 | RK3576, Allwinner A733 and T527 boards | NPU | **not tested on real hardware** |

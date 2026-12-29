@@ -18,6 +18,7 @@ default CPU setting. The Threadripper PC used only 6 of its 24 cores.
 |---|---|---:|---:|
 | Raspberry Pi 5, 64-bit | CPU, 2 cores | 0.31 s | 190 |
 | CM4 (as Raspberry Pi 4), 32-bit | CPU, 2 cores | 1.4 s | 42 |
+| Raspberry Pi 3 B+, 64-bit | CPU, 3 cores | 1.7 s | 34 |
 | Raspberry Pi Zero 2 W | CPU, 3 cores | 2.4 s | 25 |
 | Orange Pi Zero 2 | CPU, 3 cores | 1.8 s | 34 |
 | Orange Pi 3B (RK3566), NPU at 600 MHz | NPU | 0.7 to 0.8 s | 75 to 90 |
@@ -30,9 +31,9 @@ default CPU setting. The Threadripper PC used only 6 of its 24 cores.
 | Mac mini M4 | Neural Engine | 0.015 s | as fast as the camera |
 | Mac mini M4 | CPU | 0.08 s | 730 |
 
-**Not measured with these models:** Raspberry Pi 3, Raspberry Pi 4 with a 64-bit
-system, Raspberry Pi 5 with a 32-bit system, AMD and Intel graphics cards, RK3576,
-Allwinner A733 and T527.
+**Not measured with these models:** Raspberry Pi 4 with a 64-bit system, Raspberry
+Pi 5 with a 32-bit system, AMD and Intel graphics cards, RK3576, Allwinner A733 and
+T527.
 
 A few checks each minute are enough to find a print failure. Your number can be
 lower for these reasons:
