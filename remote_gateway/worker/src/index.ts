@@ -7,6 +7,7 @@
 // /<printer>/...         that printer's OctoPrint: HTTP Basic with its own
 //                        login and password, or its signed gate cookie, or
 //                        for one camera's page a signed address (view.ts);
+//                        a browser without them gets a page (login.ts);
 //                        relayed by Gateway(<printer>) to its board
 // /__board/<printer>/    that printer's board, WebSocket, its own key
 // /__pz/v2/<endpoint>    the plugin's management calls (manage.ts)
@@ -14,10 +15,11 @@
 // How it works: remote_gateway/README.md. "npm run build" makes one ES
 // module of these files, octoprint_pinozcam/gateway/worker.js. The deployment
 // binds the exported class Gateway as GATEWAY.
-import { basicMatches, boardKeyOk, gateCookieHeader, gateExpiry, loginDigest } from "./auth.ts";
+import { basicMatches, boardKeyOk, gateCookieHeader, gateExpiry } from "./auth.ts";
 import { DROP_PREFIXES, GATE_TTL, VIEW_HEADERS } from "./constants.ts";
 import type { Env } from "./env.ts";
 import { addressKey } from "./guard.ts";
+import { loginPage, loginStep, opensPage } from "./login.ts";
 import { manage, printerStub } from "./manage.ts";
 import { boardPath, parsePath, rawTarget } from "./path.ts";
 import type { ActiveRecord } from "./records.ts";
@@ -27,6 +29,7 @@ import { CONFLICT_MSG, authRequired, badPath, noObject, notFound, redirect, text
 import { OUTDATED_HEADER, ROUTE_HEADER, WAIT_HEADER } from "./route.ts";
 import type { RouteMeta } from "./route.ts";
 import { count, takeCounts, viewRefusal } from "./view.ts";
+import { remember, waitsUntil, wrongLogin } from "./waits.ts";
 
 export { Gateway } from "./gateway.ts";
 
@@ -42,32 +45,16 @@ function forward(request: Request, env: Env, meta: RouteMeta): Promise<Response>
   return printerStub(env, meta.printer).fetch(new Request(request, { headers, signal: request.signal }));
 }
 
-// The addresses this isolate knows to be waiting after wrong passwords, and
-// until when: they are answered here and cost no request to the object, which
-// keeps the count (guard.ts).
-const waits = new Map<string, number>();
-const waitKey = (rec: ActiveRecord, from: string): string => [rec.printer, rec.install, rec.credVersion, from].join(" ");
-
-function wait(rec: ActiveRecord, from: string, until: number, now: number): Response {
-  if (waits.size >= 1000) waits.clear();
-  waits.set(waitKey(rec, from), until);
-  return tooManyWrong(until - now);
-}
-
 // Neither the login nor a cookie nor a signed camera address: 401, or 429
-// once too many wrong ones came. A request without a login counts nothing.
-async function refuse(request: Request, env: Env, rec: ActiveRecord, now: number): Promise<Response> {
+// once too many wrong ones came. A request without a login counts nothing; a
+// browser that opens a page gets the login page (login.ts).
+async function refuse(request: Request, env: Env, rec: ActiveRecord, rest: string, now: number): Promise<Response> {
   const auth = request.headers.get("Authorization"), from = addressKey(request.headers.get("CF-Connecting-IP"));
+  if (!auth && opensPage(request, rest)) return loginPage(request, rec, now);
   if (!auth || !auth.startsWith("Basic ")) return authRequired(rec.printer);
-  let until = waits.get(waitKey(rec, from)) ?? 0;
-  if (until <= now) {
-    try {
-      until = await printerStub(env, rec.printer).wrongLogin(rec.install, rec.credVersion, from, await loginDigest(rec, auth));
-    } catch {
-      return noObject();
-    }
-  }
-  return until > now ? wait(rec, from, until, now) : authRequired(rec.printer);
+  const until = await wrongLogin(env, rec, from, auth, now);
+  if (until === null) return noObject();
+  return until > now ? tooManyWrong(until - now) : authRequired(rec.printer);
 }
 
 async function client(request: Request, env: Env, printer: string, rest: string | null,
@@ -80,11 +67,13 @@ async function client(request: Request, env: Env, printer: string, rest: string 
   const rec = records[0]!;
   // Another printer's credentials, even with the same login, never pass.
   const now = Math.floor(Date.now() / 1000);
+  const step = await loginStep(request, env, rec, rest, now);
+  if (step) return step;
   const basic = await basicMatches(rec, request.headers.get("Authorization"));
   const gateExp = await gateExpiry(request.headers.get("Cookie"), rec, now);
   if (!basic && !gateExp) return view(request, env, rec, rest, now);
   const from = gateExp ? null : addressKey(request.headers.get("CF-Connecting-IP"));
-  const until = from === null ? 0 : waits.get(waitKey(rec, from)) ?? 0;
+  const until = from === null ? 0 : waitsUntil(rec, from);
   if (until > now) return tooManyWrong(until - now);
   const note = takeCounts(printer);
   let res: Response;
@@ -98,7 +87,11 @@ async function client(request: Request, env: Env, printer: string, rest: string 
   }
   if (res.status === 101) return res;
   if (res.headers.has(OUTDATED_HEADER)) return authRequired(printer);
-  if (from !== null && res.headers.has(WAIT_HEADER)) return wait(rec, from, Number(res.headers.get(WAIT_HEADER)), now);
+  if (from !== null && res.headers.has(WAIT_HEADER)) {
+    const wait = Number(res.headers.get(WAIT_HEADER));
+    remember(rec, from, wait);
+    return tooManyWrong(wait - now);
+  }
   const out = new Response(res.body, res);
   // Which installation answered: the settings page's Test checks it.
   out.headers.set("X-PiNozCam-Install", rec.install);
@@ -116,7 +109,7 @@ async function view(request: Request, env: Env, rec: ActiveRecord, rest: string,
     count(rec.printer, rest, why, agent);
     if (why === "ended") return viewEnded();
     if (why === "often") return text(429, "PiNozCam: too many requests\n");
-    return refuse(request, env, rec, now);
+    return refuse(request, env, rec, rest, now);
   }
   const note = takeCounts(rec.printer);
   let res: Response;

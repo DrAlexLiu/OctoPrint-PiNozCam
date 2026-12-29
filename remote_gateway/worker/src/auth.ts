@@ -61,3 +61,19 @@ export async function loginDigest(record: ActiveRecord, header: string): Promise
 export function boardKeyOk(request: Request, record: { boardKey: string }): boolean {
   return sameSecret(request.headers.get("Authorization"), "Bearer " + record.boardKey);
 }
+
+// Whether a page of another website made the browser send this request, one
+// that changes something. The browser adds the Basic login it remembers by
+// itself, so the login proves nothing here. "same-site" is another host, too:
+// the next Worker or subdomain. "same-origin" counts more than the Origin,
+// which a page can hide ("null"). Safari before 16.4 has only the Origin, and
+// most apps and slicers send neither. An API key or a Bearer token is let
+// through, whatever the web view of an app says beside it: a website can send
+// one only if a preflight passes, and that has no login and gets the 401.
+export function fromOtherWebsite(request: Request, origin: string): boolean {
+  const h = request.headers;
+  if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return false;
+  if (h.has("X-Api-Key") || h.has("X-Octoprint-Api-Key") || /^Bearer /i.test(h.get("Authorization") ?? "")) return false;
+  const site = h.get("Sec-Fetch-Site"), from = h.get("Origin");
+  return site ? site !== "same-origin" && site !== "none" : !!from && from !== origin;
+}

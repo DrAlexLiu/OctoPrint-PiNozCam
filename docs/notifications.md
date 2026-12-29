@@ -124,12 +124,13 @@ PiNozCam sends a JSON object in UTF-8, with `Content-Type: application/json`:
 
 | Key | Value |
 |---|---|
+| `id` | a different text for each message. If PiNozCam sends a message again, the `id` is the same. |
 | `event` | the kind of message, see below |
 | `message` | the same text as in Telegram and Discord |
 | `printer` | the name of the printer |
-| `file` | the name of the print file, or `null` |
-| `state` | the state of the printer: `printing`, `pausing`, `paused`, `resuming`, `finishing`, `idle`, `connecting`, `disconnected` or `error`, or `null` |
-| `action` | the setting **Action on Failure**: `none`, `pause` or `stop` |
+| `file` | the name of the print file that the message is about, or `null` |
+| `state` | the state of the printer: `printing`, `pausing`, `paused`, `resuming`, `finishing`, `idle`, `connecting`, `disconnected` or `error`, or `null`. It is `null` if the printer already has the next print. |
+| `action` | the setting **Action on Failure**: `none`, `pause` or `stop`. It is `none` if PiNozCam did not touch the printer because the next print already runs. |
 | `time` | the local time, for example `2026-12-28T15:20:00-05:00` |
 | `version` | the version of PiNozCam |
 | `image` | only with **Send Picture**, and only if the message has a picture: the JPEG as base64 text. In an alert it has the boxes of the AI. The JPEG has at most 180 kB: PiNozCam makes a larger one smaller. |
@@ -154,8 +155,9 @@ usually has `pausing`, with **Stop** `finishing`.
 Your program must answer in 10 seconds with an HTTP status from 200 to 299. Answer
 first, and then do the work. If the answer comes too late or has another status,
 PiNozCam tries 3 times. After that it can send the alert again, see
-[How many alerts](#how-many-alerts). The same alert can then arrive several times.
-PiNozCam does not follow a redirect.
+[How many alerts](#how-many-alerts). The same alert can then arrive several times,
+always with the same `id`: ignore a message if you already have its `id`. PiNozCam
+does not follow a redirect.
 
 ### <img src="../assets/images/logo-home-assistant.svg" alt="" width="24">&nbsp;Home Assistant
 
@@ -186,6 +188,13 @@ Assistant tells more.
 
     ```text
     {{ trigger.json.printer }}
+    ```
+
+    Select **Notification ID** and enter this. A repeated alert then replaces the
+    first one:
+
+    ```text
+    {{ trigger.json.id }}
     ```
 
 5. Press **Save**, enter a name and press **Save** again.
@@ -242,6 +251,7 @@ actions:
       title: "{{ trigger.json.printer }}"
       message: "{{ trigger.json.message }}"
       data:
+        tag: "{{ trigger.json.id }}"
         image: /media/local/pinozcam.jpg
 mode: queued
 ```
@@ -255,7 +265,8 @@ mode: queued
 - The phone loads the picture from Home Assistant. Away from home it can do this
   only if you can open Home Assistant from there.
 - Text on the phone needs no paid service. If you want only text, remove the
-  action `camera.snapshot` and the two lines with `data:` and `image:` at the end.
+  action `camera.snapshot` and the line with `image:`.
+- With the line `tag:`, a repeated alert replaces the first one.
 - With `mode: queued`, an alert waits until Home Assistant has done the one
   before it. With `mode: single` it is lost.
 
@@ -332,8 +343,9 @@ the same way. The first two stop when the camera or the AI works again. If one
 of Telegram and Discord got a message, the other one does not get it again.
 
 If the webhook is the only one that is on, the same rules apply to it. If Telegram
-or Discord is on too, only these two count: while no chat gets the alert, the
-webhook gets each repeated alert too.
+or Discord is on too, only these two count: PiNozCam repeats the alert while no
+chat gets it. The webhook gets the repeated alert only if it did not accept the
+alert before.
 
 ## Monitoring several printers
 

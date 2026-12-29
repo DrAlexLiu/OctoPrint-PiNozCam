@@ -117,6 +117,8 @@ internet provider gives you a new number.
   app on your phone.
 - **All your printers share one gateway.** A view has no time limit. The free plan of
   some other services allows only one printer, or only 5 fps.
+- **Log in with Face ID, Touch ID or your fingerprint.** Save a **passkey** once. After that
+  your browser opens the address without a password.
 - **Encrypted, with two logins:** one for the address, and the one of your OctoPrint.
 - **You see who is online.** The PiNozCam tab shows the connected apps and browsers, for
   example "Chrome · Mac +2". Move the mouse over it to see all of them. Is one of them
@@ -172,6 +174,10 @@ does not work, you see the normal video
 
 - **Two locks:** the address has its own login name and password. Behind it is
   the login of your OctoPrint.
+- **Passkey:** your face or your finger never leaves your phone or computer. The gateway
+  keeps only a public key, in your own account. No other service takes part. The
+  password still works, and the apps use it
+  ([how to add one](docs/remote-access.md#log-in-with-a-passkey)).
 - **Your own account:** the gateway is a small program in your own Cloudflare
   account. The way to it and from it is encrypted. Cloudflare itself can read the
   data, so this is not end-to-end encryption

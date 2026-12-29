@@ -69,9 +69,17 @@ export async function manage(request: Request, env: Env, endpoint: string): Prom
     if ("problem" in p) return json(400, { error: "name_invalid", problem: p.problem });
     const holder = await control(env).freezeHolder();
     if (holder !== null && holder !== rec.install) return FROZEN();
-    return (await printerStub(env, p.printer).claim(p.printer, rec.install))
-      ? json(200, { printer: p.printer, owner: true })
-      : json(409, { error: "name_taken" });
+    const stub = printerStub(env, p.printer);
+    if (!await stub.claim(p.printer, rec.install)) return json(409, { error: "name_taken" });
+    // A printer that has a name claims another one only to be renamed. Its
+    // login stays and its record gets the next version, so its passkeys go
+    // along, before anybody can ask for them there; if the rename fails, the
+    // release of the new name drops them again.
+    if (rec.state === "active" && rec.printer !== p.printer) {
+      const who = { install: rec.install, credVersion: rec.credVersion, host: new URL(request.url).hostname };
+      await stub.takePasskeys({ ...who, credVersion: rec.credVersion + 1 }, await printerStub(env, rec.printer).passkeysOf(who));
+    }
+    return json(200, { printer: p.printer, owner: true });
   }
   if (call === "POST release") {
     const p = await printerOf(request);

@@ -64,7 +64,9 @@ The CPU backend uses the first installed runtime of this list:
 1. the target that `setup.py` would install now;
 2. the accelerator runtime of this chip, because it also holds the CPU model of
    the board. The plugin needs it when somebody removed the vendor library, or when
-   the accelerator does not start or fails on every picture;
+   the accelerator does not start or fails on every picture. A container can hide
+   the device tree. The plugin then takes the RKNN or RDK X5 runtime that is
+   installed;
 3. the CPU runtime of this board's class.
 
 The plugin does not use the runtime of another class, for example after an SD card

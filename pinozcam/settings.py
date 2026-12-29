@@ -139,7 +139,8 @@ class SettingsMixin(SettingsStoreMixin):
         HostError from storing a value an earlier failed change still owes
         (pinozcam/settings_store.py), before store() is called.
 
-        Afterwards the runtime values are published with one generation,
+        Afterwards the runtime values are published with one generation
+        (and, where the old votes no longer count, with an empty window),
         the Undetect Zone is reconciled with the camera, and the switches
         are pushed to open pages. Corrections made here (a retired key
         removed, a client-posted signature put back, a stale zone echo
@@ -148,7 +149,6 @@ class SettingsMixin(SettingsStoreMixin):
         """
         with self._switch_lock:
             with self.mask_lock:
-                before = self._detection_fingerprint()
                 old_custom_snapshot_url = self.custom_snapshot_url
 
                 data = self._sanitise_settings(data)
@@ -160,10 +160,9 @@ class SettingsMixin(SettingsStoreMixin):
                 with self.settings_write_lock:
                     posted_mask = self._store_posted(data, store)
                 mask_redrawn = posted_mask != previous_mask
-                self.mask_image_data = posted_mask
-                telegram_changed, discord_changed, detection_changed = \
-                    self._publish_settings(data, old_custom_snapshot_url,
-                                           mask_redrawn)
+                (telegram_changed, discord_changed, detection_changed,
+                 measurement_over) = self._publish_settings(
+                    data, old_custom_snapshot_url, posted_mask)
                 # Only a save that flips the switch overrides a level set
                 # on OctoPrint's Logging page; any other save keeps it.
                 flipped = self.debug_logging != debug_before
@@ -174,7 +173,6 @@ class SettingsMixin(SettingsStoreMixin):
                 restart_limits = getattr(self, "_debug_logging_flipped", None)
                 if flipped and restart_limits is not None:
                     restart_limits()
-                changed_detection = before != self._detection_fingerprint()
                 # Names only: a value may be a token or an address.
                 self._logger.info("Plugin settings saved (%s).",
                                   ", ".join(sorted(data)) or "nothing posted")
@@ -204,8 +202,9 @@ class SettingsMixin(SettingsStoreMixin):
                 self.frame_buffer.bump_epoch()
                 self.frames.invalidate()
             self._sync_picture_input()
-            if changed_detection:
-                # Evidence and statistics must use one parameter set.
+            if measurement_over:
+                # Again: a frame judged since the values were published may
+                # have used a camera or a zone that was still being applied.
                 self.reset_measurement()
                 self._logger.info(
                     "Detection parameters changed; window and evidence reset, "
@@ -257,13 +256,16 @@ class SettingsMixin(SettingsStoreMixin):
         return posted_mask
 
     def _publish_settings(self, data, old_custom_snapshot_url,
-                          mask_redrawn=False):
+                          posted_mask):
         """Parse the saved values and publish them all with one generation.
 
-        Returns (telegram_changed, discord_changed, detection_changed).
-        Under mask_lock. The settings generation moves, and the frame
-        being judged is dropped, only when a detection input changed
-        (`mask_redrawn`, or a setting whose schema `detection` is True).
+        Returns (telegram_changed, discord_changed, detection_changed,
+        measurement_over). Under mask_lock. The settings generation moves,
+        and the frame being judged is dropped, only when a detection input
+        changed (the Undetect Zone, or a setting whose schema `detection`
+        is True). measurement_over: the votes in the window were judged
+        with other settings than the new ones (a schema `resets` setting,
+        the zone, the camera), and the window was emptied.
         """
         # Parse into locals, then publish all values with one generation.
         new_enable_AI = schema.parse_bool(
@@ -338,8 +340,12 @@ class SettingsMixin(SettingsStoreMixin):
         new_frame_buffer_capacity = max(2, min(16, new_frame_buffer_capacity))
         camera_source_changed = (
             new_custom_snapshot_url != old_custom_snapshot_url)
-        # Values and generation must become visible atomically.
-        with self.lock:
+        # Values and generation must become visible atomically, and the
+        # window of the old values must end with them: else a frame judged
+        # in between would carry out the new action on the old votes. Under
+        # action_gate, so an action decided under the old values has reached
+        # the printer before the new ones are visible, or never does.
+        with self.action_gate, self.lock:
             # What THIS save changes, against what is published right
             # now. Compared inside the lock: an overlapping save may
             # already have published, and a later comparison could take a
@@ -356,6 +362,9 @@ class SettingsMixin(SettingsStoreMixin):
                     or new_enable_webhook != self.enable_webhook):
                 self.webhook_failed = False
             detection_before = self._detection_inputs()
+            judged_with = self._detection_fingerprint()
+            mask_redrawn = posted_mask != self.mask_image_data
+            self.mask_image_data = posted_mask
             self.enable_AI = new_enable_AI
             self.debug_logging = new_debug_logging
             self.ai_backend = new_ai_backend
@@ -393,6 +402,11 @@ class SettingsMixin(SettingsStoreMixin):
                                  != self._detection_inputs())
             if detection_changed:
                 self.settings_generation += 1
+            measurement_over = (mask_redrawn or camera_source_changed
+                                or judged_with
+                                != self._detection_fingerprint())
+            if measurement_over:
+                self._restart_measurement()
             # Offers made under the old settings die in the transaction
             # that publishes the new ones; the rebuild is asynchronous.
             # So do outcomes owed to a chat under the old ones.
@@ -402,7 +416,8 @@ class SettingsMixin(SettingsStoreMixin):
             if discord_changed:
                 self._revoke_confirms("discord")
                 self.action_tracker.retire_channel("discord")
-        return telegram_changed, discord_changed, detection_changed
+        return (telegram_changed, discord_changed, detection_changed,
+                measurement_over)
 
     def set_channel_enabled(self, channel, on):
         """Switch Telegram, Discord or the webhook on or off from its

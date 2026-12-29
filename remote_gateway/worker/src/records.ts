@@ -97,7 +97,7 @@ export function b64urlDecode(text: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-async function hmac(key: Uint8Array<ArrayBuffer>, message: string): Promise<string> {
+export async function hmac(key: Uint8Array<ArrayBuffer>, message: string): Promise<string> {
   const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(message))));
 }

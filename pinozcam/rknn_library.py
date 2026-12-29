@@ -11,11 +11,13 @@ nozcam_backend decides which library the NPU daemon gets.
 Standard library only: setup.py loads this file before anything is installed.
 """
 
+import glob
 import hashlib
 import http.client
 import mmap
 import os
 import re
+import tempfile
 import threading
 import time
 import urllib.error
@@ -44,6 +46,7 @@ DOWNLOAD_LIMIT = 1800
 
 _VERSION_TEXT = re.compile(rb"librknnrt version: (\d+)\.(\d+)\.(\d+)")
 _versions = {}
+_intact = {}
 
 
 def version_of(path):
@@ -71,11 +74,28 @@ def needed(own):
     return version is not None and version < VERSION
 
 
+def _digest(path):
+    """The SHA256 of a file."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def complete(folder):
-    """Whether our library is in ``folder``. Its checksum was checked before
-    it got its name (RknnLibrary.download)."""
+    """Whether our library is in ``folder``, undamaged. The file is read once
+    in each process, until it changes: the disk can damage it later than
+    RknnLibrary.download checked it, and the size stays the same."""
+    path = os.path.join(folder, LIBRARY)
     try:
-        return os.path.getsize(os.path.join(folder, LIBRARY)) == SIZE
+        stat = os.stat(path)
+        if stat.st_size != SIZE:
+            return False
+        key = (path, stat.st_size, stat.st_mtime_ns, stat.st_ino)
+        if key not in _intact:
+            _intact[key] = _digest(path) == SHA256
+        return _intact[key]
     except OSError:
         return False
 
@@ -105,6 +125,20 @@ class RknnLibrary:
         self._stopping = stopping
         self._lock = threading.Lock()
         self._thread = None
+        self._remove_leftovers()
+
+    def _remove_leftovers(self):
+        """Delete the temporary files of killed downloads.
+
+        Only by age: another process may be downloading into this folder. It
+        writes to its file all the time and stops after DOWNLOAD_LIMIT.
+        """
+        for part in glob.glob(glob.escape(self.path) + "*.part"):
+            try:
+                if time.time() - os.stat(part).st_mtime > DOWNLOAD_LIMIT:
+                    os.unlink(part)
+            except OSError:
+                continue
 
     def present(self):
         """True when the downloaded library is there."""
@@ -162,19 +196,20 @@ class RknnLibrary:
 
         The file has another name until its size and checksum are right and
         it is on the disk, so neither a broken download nor a power cut
-        leaves a file that present() accepts.
+        leaves a file that present() accepts. That name is this download's
+        own: another process may be downloading into the same folder.
         """
-        part = self.path + ".part"
         digest, size = hashlib.sha256(), 0
         end = time.monotonic() + DOWNLOAD_LIMIT
         try:
             os.makedirs(self.folder, exist_ok=True)
-            out = open(part, "wb")
+            handle, part = tempfile.mkstemp(
+                prefix=LIBRARY + ".", suffix=".part", dir=self.folder)
         except OSError as exc:
             raise DownloadFailed("cannot write to %s (%s)" % (
                 self.folder, exc.strerror or exc)) from exc
         try:
-            with out:
+            with os.fdopen(handle, "wb") as out:
                 request = urllib.request.Request(
                     URL, headers={"User-Agent": "PiNozCam"})
                 with urllib.request.urlopen(
@@ -200,6 +235,8 @@ class RknnLibrary:
                 os.fsync(out.fileno())
             os.chmod(part, 0o644)
             os.replace(part, self.path)
+            # Read here, in the background, so that nobody waits for it later.
+            complete(self.folder)
         except (OSError, http.client.HTTPException) as exc:
             if (isinstance(exc, urllib.error.URLError)
                     and not isinstance(exc, urllib.error.HTTPError)):

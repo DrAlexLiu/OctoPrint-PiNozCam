@@ -1,0 +1,70 @@
+# Changes to the shared gateway
+
+One Cloudflare Worker serves all printers of a user. It is in the user's own
+Cloudflare account. Every board with a token for that account can change it. The
+code is in `octoprint_pinozcam/gateway/control.py` (the steps) and
+`cloudflare.py` (the API calls).
+
+## What PiNozCam checks before a change
+
+| Change | PiNozCam does it only if |
+| --- | --- |
+| Add the Worker | Cloudflare finds no Worker with this name |
+| Update the Worker | The Worker has the marker of PiNozCam and is older than the plugin |
+| Write or delete a printer's record | It is the record of this board |
+| Delete the Worker | The list of printers is complete, this printer is in it, and it has exactly the printers that the user agreed to |
+
+Before it deletes the Worker, PiNozCam does these steps:
+
+1. It keeps the list of printers that the question was about, for 10 minutes.
+2. It compares the list again when the user answers.
+3. It freezes the gateway. A new printer cannot finish **Lock** now.
+4. It waits 20 seconds, reads the list and the marker again, and compares.
+5. It deletes the Worker, and makes sure that the Worker is gone.
+
+If something is different, PiNozCam deletes nothing, ends the freeze and asks
+again. An answer from Cloudflare that is not a complete list is an error. It
+never means "no other printer".
+
+## The time between the last check and the change
+
+The last check and the change are two API calls. PiNozCam sends no version
+condition with the change. Another program can replace the Worker between the two
+calls, and PiNozCam does not see it. Then:
+
+- an update can write over the new Worker
+- a delete can remove the new Worker
+
+This is the time of one or two API calls. Each call has a limit of 30 seconds.
+
+The freeze stops only other boards with PiNozCam. It does not stop the
+Cloudflare dashboard, `wrangler`, or another program with a token for the
+account. Error 11024 of Cloudflare ("modified concurrently") covers only two
+changes at the same moment.
+
+For this reason:
+
+- Do not put another Worker under the name of the gateway.
+- Do not change the gateway in the Cloudflare dashboard while **Lock**,
+  **Update gateway** or **Unlock** runs.
+- If Cloudflare gives a version condition for these two calls, add it to
+  `upload` and `delete_worker` in `cloudflare.py`. Test it on a test account
+  first.
+
+## The version of a printer's login
+
+Each record has a `credVersion`. The gateway uses it to end the connections with
+an old login. A version must never stand for two logins.
+
+The cloud and the board cannot change at the same moment. Thus the board writes
+`registration.pending.json` (mode 0600) before it sends a record:
+
+- The next version is one more than the version in the settings, in this file and
+  on the gateway.
+- After a restart, and when a user opens the settings, the board asks the gateway
+  first. If the gateway has the noted login, the board finishes the change.
+- If the board cannot write this file, it sends nothing.
+
+The `hello` of the gateway must name the same printer, address and installation
+as `gateway.json`. A different `credVersion` is only logged: the servers of
+Cloudflare get a new record one by one, for about half a minute.

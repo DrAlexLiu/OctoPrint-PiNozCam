@@ -57,17 +57,27 @@ check: after a pause, after a camera error, or when the detection was off. If
 **Min. Check Interval (s)** is more than 10, a gap is longer than three
 intervals.
 
+A shorter gap also counts if it empties the Black Box. For example, a pause of 20
+seconds empties a Black Box of 10 seconds. After a camera error this is true only
+if the gap is longer than three intervals.
+
 This warm-up also takes at least 30 seconds. With a long interval it needs fewer
 than 20 pictures. For example, it needs two with an interval of 60 seconds and a
 Black Box of 120 seconds. If the interval is as long as the Black Box or longer,
 there is no second warm-up.
 
+**After a shorter gap** that leaves pictures in the Black Box, there is no
+warm-up. PiNozCam counts the missed pictures as pictures without a failure. One
+false alarm then does not count for more than without the gap. If the ratio is
+high only because of the gap, PiNozCam does not act, and the tab says **AI
+warming up**.
+
 **When you resume** a print that PiNozCam paused, the same failure does not pause
 it again. If the failure goes away and comes back, PiNozCam acts again.
 
 **When you change** the score, the area, the Black Box length or the sensitivity,
-PiNozCam empties the Black Box and warms up again. A change of the camera or of
-**Sampling Interval (ms)** does the same.
+PiNozCam empties the Black Box and warms up again. A change of the camera, of the
+Undetect Zone or of **Sampling Interval (ms)** does the same.
 
 The AI checks each picture alone. PiNozCam does **not** learn that a clip or a
 cable is always there.

@@ -15,8 +15,9 @@ against fakes:
   notify     callable({"op": ..., "connection": ...}) on every op step
 One flow runs at a time (`busy` otherwise). Flows persist what they create
 before the next cloud step (install ID and board key before the first
-write, remove_unconfirmed before a removal) and are idempotent when run
-again with the same install ID. Tokens and passwords are never logged.
+write, remove_unconfirmed before a removal, PENDING_FILE before new
+credentials) and are idempotent when run again with the same install ID.
+Tokens and passwords are never logged.
 Pure standard library, no OctoPrint imports.
 """
 
@@ -25,6 +26,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import tempfile
 import threading
 import time
@@ -53,7 +55,19 @@ GatewayError = cf.GatewayError
 POLL_S = 3  # probe interval while waiting for Cloudflare
 PROPAGATION_S = 90  # how long a record may take to show
 FREEZE_WAIT_S = 20  # in-flight Locks finish or hit the freeze
-JOINED = "Another printer has joined this gateway in the meantime. Press Unlock again."
+PLAN_S = 600  # the answer to an Unlock question counts for so long
+CHANGED = (
+    "The printers on this gateway changed, so PiNozCam removed nothing. "
+    "Look at the new number of printers, then answer again."
+)
+PLAN_OLD = (
+    "This question is too old, so PiNozCam removed nothing. "
+    "Answer the new question, or load this page again."
+)
+NOT_LISTED = (
+    "The gateway does not list this printer, so PiNozCam cannot remove the gateway from this "
+    'board. PiNozCam changed nothing. Press Unlock again, then "Remove this printer only".'
+)
 # Cloudflare brings a change to its servers one by one: for about half a
 # minute after the first request that sees it, others are still answered by
 # the version before.
@@ -79,6 +93,13 @@ CONNECTION_STATES = (
     "not_registered",
 )
 REGISTRATION_FILE = "registration.json"
+# The credentials last sent to the cloud, until this board has them as its
+# registration. Their version is never used again for others (_sent).
+PENDING_FILE = "registration.pending.json"
+NOT_SAVED = (
+    "This board could not write a file, so PiNozCam changed nothing. "
+    "Make sure that the disk has free space, then try again."
+)
 _INSTALL = re.compile(r"[0-9a-f]{32}\Z")
 _BOARD_KEY = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 # Problems that make a Save fail before any cloud call.
@@ -87,6 +108,7 @@ FIELD_STATUS = {
     "invalid_token": 400,
     "busy": 409,
     "not_locked": 409,
+    "shared": 409,
     "copied_installation": 409,
 }
 NOT_LOCKED = "Lock the gateway first."
@@ -263,6 +285,9 @@ class Controller(object):
         self._op = None
         self._seq = 0
         self._subdomain_state = None  # "present" / "required" from the last check
+        # The Unlock questions asked: ID -> (when, (account, Worker name,
+        # installations)), so an answer is about the printers that were there.
+        self._plans = {}
         self._machine_facts = machine_facts
         # Read once: a board's hardware ids do not change while it runs.
         self._facts = None
@@ -413,6 +438,8 @@ class Controller(object):
         config = self.board_config()
         if config is not None and self._board is not None:
             self._board.configure(config)
+        if self._unfinished() is not None:
+            self._spawn(self._finish_sent)
 
     def stop_board(self, final=False):
         """Plugin disable (final=False: start_board() runs it again) or
@@ -517,6 +544,7 @@ class Controller(object):
         ):
             self._store.update({"remoteGatewayBuild": seen[0], "remoteGatewayVersion": seen[1]})
             self._notify({"op": self.op(), "connection": self.connection()})
+        self._finish_sent(probe)
 
     def _outdated(self):
         return cf.newer(self._bundled(), self._deployed())
@@ -998,51 +1026,47 @@ class Controller(object):
             left = PROPAGATION_S - KNOWN_S
             if self._until_known(lambda: client.claim(printer), left) is None:
                 raise GatewayError("propagation_timeout")
+        reg, earlier = None, self._unfinished()
         try:
             self._step(op, "writing_credentials")
-            cred = int(self._get("remoteCredVersion", 0) or 0) + 1
+            cred = self._next_version(client)
             record = records.active_record(install, key, printer, login, password, cred)
-            api.put_record(account, name, record)
-            self._step(op, "waiting_for_version")
-
-            def shows(p):
-                return (
-                    (p.get("install") or {}).get("state") == "active"
-                    and (p.get("install") or {}).get("printer") == printer
-                    and (p.get("install") or {}).get("credVersion") == cred
-                    and isinstance(p.get("claim"), dict)
-                    and p["claim"].get("printer") == printer
-                )
-
-            probe = self._wait_probe(client, shows)
-            if probe["claim"].get("owner") is not True:
-                if not renamed:
-                    api.put_record(account, name, records.locked_record(install, key))
-                raise GatewayError("name_taken", field="printerName")
-        except GatewayError:
-            if renamed:
-                self._keep_old_name(api, account, name, old)
-            if first or renamed:
-                self._release_quietly(client, printer)
-            raise
-        self._write_registration(
-            {
+            sent = {
                 "printer": printer,
                 "login": login,
                 "password": password,
                 "credVersion": cred,
                 "install": install,
             }
-        )
-        update = {
-            "remoteRegisteredPrinter": printer,
-            "remoteCredVersion": cred,
-            "remotePrinterName": printer,
-            "cloudflareApiToken": token,
-        }
+            self._note_sent(sent)
+            reg = sent
+            try:
+                api.put_record(account, name, record)
+            except GatewayError as exc:
+                if exc.cls in ("invalid_token", "insufficient_permission", "rate_limited"):
+                    self._not_sent(reg, earlier)  # refused: nothing was written
+                raise
+            self._step(op, "waiting_for_version")
+
+            def shows(p):
+                return self._shows(p, reg)
+
+            probe = self._wait_probe(client, shows)
+            if probe["claim"].get("owner") is not True:
+                if not renamed:
+                    api.put_record(account, name, records.locked_record(install, key))
+                    self._not_sent(reg)
+                raise GatewayError("name_taken", field="printerName")
+        except GatewayError:
+            if renamed and reg is not None and self._keep_old_name(api, account, name, old):
+                self._not_sent(reg)
+            if first or renamed:
+                self._release_quietly(client, printer)
+            raise
+        update = {"cloudflareApiToken": token}
         if not renamed:
             update.update(remoteAppUser=login, remoteAppPassword=password)
-        self._store.update(update)
+        self._in_effect(reg, update)
         # What was confirmed is saved and the board dials before the rest of
         # Cloudflare has the record, so a restart in between loses nothing.
         self._step(op, "starting_board")
@@ -1057,8 +1081,150 @@ class Controller(object):
             self._board.stop()
             self._resume_board()
 
+    @staticmethod
+    def _shows(probe, reg):
+        """Whether the gateway answers with the record of these credentials."""
+        mine, claim = probe.get("install") or {}, probe.get("claim")
+        return (
+            mine.get("state") == "active"
+            and mine.get("printer") == reg["printer"]
+            and mine.get("credVersion") == reg["credVersion"]
+            and isinstance(claim, dict)
+            and claim.get("printer") == reg["printer"]
+        )
+
+    def _in_effect(self, reg, update):
+        """Credentials that the gateway confirmed become the registration."""
+        self._write_registration(reg)
+        self._store.update(
+            dict(
+                update,
+                remoteRegisteredPrinter=reg["printer"],
+                remoteCredVersion=reg["credVersion"],
+                remotePrinterName=reg["printer"],
+            )
+        )
+        note = self._sent()
+        if note is None:
+            self._forget_sent()
+        else:
+            self._not_sent(note)  # a later version was used as well
+
+    # The cloud and this board cannot change together: after a full disk or a
+    # power cut the gateway may have credentials that this board does not know
+    # of. They are noted before they are sent, so that their version is never
+    # given to others (old cookies and links would count again), and so that
+    # the next start can finish the change.
+    def _next_version(self, client):
+        """One more than every version sent for this installation: the one in
+        effect, the noted one, and the gateway's, for settings that are older
+        than the gateway (a restored backup)."""
+        known = [int(self._get("remoteCredVersion", 0) or 0)]
+        known.append((self._sent() or {}).get("credVersion", 0))
+        try:
+            seen = ((client.probe() or {}).get("install") or {}).get("credVersion")
+        except GatewayError as exc:
+            if exc.cls == "frozen":
+                raise
+            seen = None  # the two on this board are enough
+        if type(seen) is int:
+            known.append(seen)
+        return max(known) + 1
+
+    # The note: {"install", "credVersion": the highest version used, "open":
+    # the credentials that the gateway may have, if this is not known}.
+    def _note_sent(self, reg):
+        """Before the cloud write. `form`: the login and password in the
+        settings then (_finish_flow)."""
+        form = [self._get("remoteAppUser") or "", self._get("remoteAppPassword") or ""]
+        try:
+            self._write_note(reg, dict(reg, form=form))
+        except OSError as exc:
+            self._log.error("Remote gateway: %s could not be written (%s)", PENDING_FILE, exc)
+            raise GatewayError("cloudflare_error", NOT_SAVED) from exc
+
+    def _not_sent(self, reg, still_open=None):
+        """The gateway does not have `reg` (any more): its version stays
+        used, and what was open before stays open."""
+        try:
+            self._write_note(reg, still_open)
+        except OSError as exc:
+            self._log.warning("Remote gateway: %s was not updated (%s)", PENDING_FILE, exc)
+
+    def _write_note(self, reg, still_open):
+        note = {"install": reg["install"], "credVersion": reg["credVersion"]}
+        if still_open:
+            note["open"] = still_open
+        self._write_private(PENDING_FILE, note)
+
+    def _sent(self):
+        """The note, or None when this board's settings have its version or
+        a newer one."""
+        try:
+            with open(os.path.join(self._run_dir, PENDING_FILE)) as fh:
+                note = json.load(fh)
+        except (OSError, ValueError, TypeError):
+            return None
+        if (
+            not isinstance(note, dict)
+            or note.get("install") != self._get("remoteInstallId")
+            or type(note.get("credVersion")) is not int
+            or note["credVersion"] <= int(self._get("remoteCredVersion", 0) or 0)
+        ):
+            return None
+        return note
+
+    def _unfinished(self):
+        """The credentials that the gateway may have and this board has not
+        in effect, or None."""
+        return (self._sent() or {}).get("open")
+
+    def _forget_sent(self):
+        try:
+            os.unlink(os.path.join(self._run_dir, PENDING_FILE))
+        except OSError:
+            pass  # not there, or worthless by its version (_sent)
+
+    def _finish_sent(self, probe=None):
+        """A register that this board did not see to its end: when the gateway
+        has those credentials, they are the ones in effect. Without `probe`
+        (at the start) the gateway is asked until it shows them."""
+        sent = self._unfinished()
+        if sent is None or self.gateway_state() != "locked" or self._identity_in_question():
+            return
+        client = self._worker_client()
+        try:
+            if probe is None:
+                probe = self._wait_probe(client, lambda p: self._shows(p, sent))
+            if not self._shows(probe, sent) or probe["claim"].get("owner") is not True:
+                return
+            with self._lock:
+                op = self._new_op("register")
+        except GatewayError as exc:
+            # No answer, or another operation runs, which settles it.
+            self._log.info("Remote gateway: an unfinished change stays open (%s)", exc.cls)
+            return
+        self._execute(op, lambda op: self._finish_flow(op, sent, client))
+
+    def _finish_flow(self, op, sent, client):
+        if self._unfinished() != sent:
+            return  # another operation was faster
+        before = self.registered_printer()
+        renamed = bool(before) and before != sent["printer"]
+        form = [self._get("remoteAppUser") or "", self._get("remoteAppPassword") or ""]
+        update = {}
+        if not renamed and sent.get("form") == form:  # else typed since then: newer
+            update.update(remoteAppUser=sent["login"], remoteAppPassword=sent["password"])
+        self._in_effect({k: v for k, v in sent.items() if k != "form"}, update)
+        self._step(op, "starting_board")
+        if self._board is not None:
+            self._board.configure(self.board_config(), restart=renamed)
+        if renamed:
+            self._release_quietly(client, before)
+
     def _keep_old_name(self, api, account, name, old):
-        """After a rename that failed: the record this printer had before."""
+        """After a rename that failed: the record this printer had before.
+        Whether the cloud took it."""
         install, key = self._get("remoteInstallId"), self._get("remoteBoardKey")
         record = records.active_record(
             install, key, old["printer"], old["login"], old["password"], old["credVersion"]
@@ -1069,6 +1235,8 @@ class Controller(object):
             self._log.warning(
                 "Remote gateway: the old name could not be put back (%s); rename again", exc.cls
             )
+            return False
+        return True
 
     def _release_quietly(self, client, printer):
         try:
@@ -1079,13 +1247,18 @@ class Controller(object):
             )
 
     def _write_registration(self, reg):
+        self._write_private(REGISTRATION_FILE, reg)
+
+    def _write_private(self, name, data):
         os.makedirs(self._run_dir, mode=0o700, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self._run_dir, prefix=".registration-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w") as fh:
-                json.dump(reg, fh)
+                json.dump(data, fh)
+                fh.flush()
+                os.fsync(fh.fileno())  # a power cut after the cloud write must not lose it
             os.chmod(tmp, 0o600)
-            os.replace(tmp, os.path.join(self._run_dir, REGISTRATION_FILE))
+            os.replace(tmp, os.path.join(self._run_dir, name))
         except OSError:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -1093,7 +1266,8 @@ class Controller(object):
 
     def save_needs_register(self):
         """After a settings Save: whether the saved printer name, login or
-        password differ from the credentials in effect while locked."""
+        password differ from the credentials in effect while locked, or what
+        is in effect is not known (_unfinished)."""
         if self.gateway_state() != "locked":
             return False
         printer = names.normalize_printer_name(self._get("remotePrinterName") or "")
@@ -1106,7 +1280,8 @@ class Controller(object):
             # The name can be typed and saved before Lock; the login and the
             # password come after it.
             return bool(printer and login and password)
-        return (printer, login, password) != (reg["printer"], reg["login"], reg["password"])
+        saved = (printer, login, password)
+        return saved != (reg["printer"], reg["login"], reg["password"]) or bool(self._unfinished())
 
     # --------------------------------------------------------------- Test
     def test(self, remote_enabled):
@@ -1292,7 +1467,8 @@ class Controller(object):
     def unlock_plan(self, token=None):
         """POST /remote/gateway/unlock with the scope "plan": what Unlock
         would affect. Installation counts come from the Worker's records
-        (call 5), never from who is online."""
+        (call 5), never from who is online. Its planId comes back with the
+        answer (start_unlock)."""
         self._refuse_in_question()
         token = self._token(token, "unlock")
         if self.gateway_state() == "unlocked":
@@ -1300,10 +1476,17 @@ class Controller(object):
         with self._lock:
             if self._op is not None and self._op["status"] == "running":
                 raise _request_error("busy")
-        plan, _account, _others = self._plan(self._api(token))
+        plan, account, installs = self._plan(self._api(token))
+        now, plan["planId"] = self._clock(), secrets.token_hex(16)
+        with self._lock:
+            for key in [k for k, v in self._plans.items() if not 0 <= now - v[0] <= PLAN_S]:
+                del self._plans[key]
+            self._plans[plan["planId"]] = now, (account, plan["workerName"], installs)
         return plan
 
-    def _plan(self, api):
+    def _gateway(self, api):
+        """(account, Worker name, WorkerInfo) for a flow that removes
+        something. The Worker is only gone when calls 4 and 5 both say so."""
         account = api.account()
         api.verify(account)
         bound = self._get("cloudflareAccountId")
@@ -1312,24 +1495,41 @@ class Controller(object):
         name = self._get("remoteWorkerName") or "pinozcam"
         info = api.worker(account, name)
         self._require(info)
-        installs = (api.installs(account, name) or []) if info.kind == "ours" else []
-        others = [i for i in installs if i != self._get("remoteInstallId")]
+        if info.kind == "absent" and api.installs(account, name) is not None:
+            raise GatewayError("cloudflare_error", cf.LIST_INCOMPLETE)
+        return account, name, info
+
+    @staticmethod
+    def _whole(installs, info):
+        """The installations on our Worker, from calls 5 and 4. No list, or
+        one without an installation that the Worker's settings name, says
+        nothing about who else would lose the gateway."""
+        if installs is None or set(info.installs) - set(installs):
+            raise GatewayError("cloudflare_error", cf.LIST_INCOMPLETE)
+        return frozenset(installs)
+
+    def _plan(self, api):
+        account, name, info = self._gateway(api)
+        present, own = info.kind == "ours", self._get("remoteInstallId")
+        installs = self._whole(api.installs(account, name), info) if present else frozenset()
+        others = installs - {own}
         return (
             {
                 "workerName": name,
-                "workerPresent": info.kind == "ours",
+                "workerPresent": present,
                 "otherInstalls": len(others),
-                "canRemoveWorker": info.kind == "ours" and not others,
+                "canRemoveWorker": own in installs and not others,
                 "registeredPrinter": self._get("remoteRegisteredPrinter") or "",
             },
             account,
-            others,
+            installs,
         )
 
-    def start_unlock(self, scope, token=None, others=0):
+    def start_unlock(self, scope, token=None, plan=None):
         """POST /remote/gateway/unlock: remove this printer ("printer") or the
-        whole gateway ("worker"). `others`: how many other printers the user
-        agreed to disconnect; while more are registered, nothing is removed."""
+        whole gateway ("worker"). `plan`: the planId of the question the user
+        answered. The gateway is only removed while exactly the printers of
+        that question are on it; without one, only for this printer alone."""
         if scope not in ("printer", "worker"):
             raise _request_error(
                 "name_invalid", "Unknown Unlock scope.", field="scope", problem="unknown"
@@ -1340,8 +1540,25 @@ class Controller(object):
             raise _request_error("not_locked", NOT_LOCKED)
         if scope == "printer":
             return self._start("unlock", lambda op: self._unlock_printer(op, token))
-        others = others if type(others) is int else 0
-        return self._start("unlock", lambda op: self._unlock_worker(op, token, others))
+        asked = None
+        if plan is not None:
+            with self._lock:
+                asked = self._plans.get(plan) if isinstance(plan, str) else None
+            if asked is None or not 0 <= self._clock() - asked[0] <= PLAN_S:
+                raise _request_error("shared", PLAN_OLD, problem="changed")
+            asked = asked[1]
+        op = self._start("unlock", lambda op: self._unlock_worker(op, token, asked))
+        with self._lock:
+            self._plans.pop(plan, None)  # one answer to one question
+        return op
+
+    def _agreed(self, asked, account, name, installs):
+        """Fails unless the user agreed to end remote access for exactly
+        these installations."""
+        if asked is None and installs != {self._get("remoteInstallId")}:
+            raise GatewayError("shared")
+        if asked is not None and asked != (account, name, installs):
+            raise GatewayError("shared", CHANGED, problem="changed")
 
     def _resume_board(self):
         if self._board is not None and self.registered_printer():
@@ -1357,12 +1574,12 @@ class Controller(object):
     def _unlock_printer(self, op, token):
         api = self._api(token)
         self._step(op, "checking_account")
-        plan, account, _others = self._plan(api)
-        name, install = plan["workerName"], self._get("remoteInstallId")
+        account, name, info = self._gateway(api)
+        install = self._get("remoteInstallId")
         self._step(op, "removing_printer")
         if self._board is not None:
             self._board.stop()
-        if plan["workerPresent"]:
+        if info.kind == "ours":
             printer = self._get("remoteRegisteredPrinter") or names.normalize_printer_name(
                 self._get("remotePrinterName") or ""
             )
@@ -1372,13 +1589,17 @@ class Controller(object):
             try:
                 api.delete_record(account, name, install)
                 left = api.installs(account, name)
+                # No list confirms the removal only with the Worker gone, too.
+                unread = left is None and api.worker(account, name).kind != "absent"
             except GatewayError as exc:
                 raise GatewayError("removal_unconfirmed", codes=exc.codes, cause=exc.cls) from exc
-            if left is not None and install in left:
-                raise GatewayError("removal_unconfirmed", cause="still_listed")
+            if unread or (left is not None and install in left):
+                raise GatewayError(
+                    "removal_unconfirmed", cause="no_list" if unread else "still_listed"
+                )
         self._clear(token)
 
-    def _unlock_worker(self, op, token, others):
+    def _unlock_worker(self, op, token, asked):
         api = self._api(token)
         self._step(op, "checking_account")
         plan, account, registered = self._plan(api)
@@ -1386,8 +1607,9 @@ class Controller(object):
         if not plan["workerPresent"]:
             self._clear(token)  # already gone (a retry after an unconfirmed removal)
             return
-        if len(registered) > others:
-            raise GatewayError("shared", JOINED if others else None)
+        if self._get("remoteInstallId") not in registered:
+            raise GatewayError("cloudflare_error", NOT_LISTED)
+        self._agreed(asked, account, name, registered)
         client = self._worker_client()
         self._step(op, "freezing")
         if self._until_known(client.freeze) is None:
@@ -1403,13 +1625,12 @@ class Controller(object):
             # The authoritative list and the deployed version, read again
             # after the freeze: a newcomer, or a newer plugin that took the
             # Worker over meanwhile, keeps it.
-            installs = api.installs(account, name) or []
-            if set(installs) - set(registered) - {self._get("remoteInstallId")}:
-                raise GatewayError("shared", JOINED if others else None)
+            installs = api.installs(account, name)
             again = api.worker(account, name)
             if again.kind != "ours":
                 self._require(again)
                 raise GatewayError("removal_unconfirmed", cause="worker_changed")
+            self._agreed(asked, account, name, self._whole(installs, again))
         except GatewayError:
             try:
                 client.unfreeze()
@@ -1439,6 +1660,7 @@ class Controller(object):
             os.unlink(os.path.join(self._run_dir, REGISTRATION_FILE))
         except OSError:
             pass
+        self._forget_sent()
         self._switch_off(why)
         self._store.update(
             {

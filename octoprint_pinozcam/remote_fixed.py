@@ -1148,7 +1148,10 @@ class FixedRemoteMixin:
         try:
             if scope == "plan":
                 return flask.jsonify(ok=True, plan=gw.unlock_plan(token))
-            op = gw.start_unlock(scope, token, body.get("others"))
+            plan = body.get("plan")
+            if plan is None and body.get("others"):
+                plan = ""  # an older page knows only a number of printers: no answer
+            op = gw.start_unlock(scope, token, plan)
         except GatewayError as exc:
             if scope == "plan" and not exc.extra.get("request"):
                 return flask.jsonify(ok=False, error=gateway_control.public_error(exc))

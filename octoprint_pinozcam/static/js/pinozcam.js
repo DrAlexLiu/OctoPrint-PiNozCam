@@ -2365,6 +2365,31 @@ $(function () {
                      text: problem, type: "error", hide: false});
     });
 
+    // Through the gateway, a command that waits too long is never given to
+    // OctoPrint (NOT_EXECUTED in gateway/board.py). OctoPrint's page shows no
+    // error for its own Pause and Cancel: the user would think that the print
+    // has stopped. So this looks at the failed requests of the whole page.
+    function notExecuted(xhr) {
+        if (!xhr || xhr.status !== 503) return false;
+        var answer = xhr.responseJSON;
+        if (!answer) {
+            try {
+                answer = JSON.parse(xhr.responseText);
+            } catch (e) {
+                return false;
+            }
+        }
+        return /^not executed: the board was busy/.test((answer && answer.error) || "");
+    }
+
+    $(document).on("ajaxError", function (event, xhr) {
+        if (!notExecuted(xhr)) return;
+        new PNotify({title: "Command not executed",
+                     text: "The printer did not get this command, because the board was "
+                         + "busy. Send it again.",
+                     type: "error", hide: false});
+    });
+
     OCTOPRINT_VIEWMODELS.push([
         PiNozCAMViewModel,
         ["settingsViewModel", "loginStateViewModel"],

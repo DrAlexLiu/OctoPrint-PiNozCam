@@ -48,7 +48,7 @@ MIGRATION_TAG = "v1"
 SUPPORTED_PROTOCOL = 2
 MAX_INSTALLS = 60
 LEGACY_SECRETS = ("BOARD_KEY", "APP_PASS")
-# Codes that mean "this token is not a token" on calls 1 and 2.
+# Codes that mean "this token is not a token" on calls 1, 2 and 8.
 INVALID_TOKEN_CODES = frozenset((1000, 6003, 6111, 9106, 9109))
 RATE_LIMIT_CODE = 971
 NOT_FOUND_CODE = 10007
@@ -97,6 +97,12 @@ MESSAGES = {
     "(a cloned SD card or a restored backup). Say first whose it is, in the Gateway section.",
     "cloudflare_error": "Cloudflare answered with an error. Try again later.",
 }
+
+# Call 5 gave something else than the whole list, before anything was written.
+LIST_INCOMPLETE = (
+    "Cloudflare did not give a complete list of the printers on this gateway, "
+    "so PiNozCam changed nothing. Try again later."
+)
 
 
 class GatewayError(Exception):
@@ -322,6 +328,22 @@ def _codes(envelope):
     return out
 
 
+def _more_to_read(envelope, count):
+    """Whether an answer with a list says that it has more entries than the
+    `count` it gave (call 5 has one page today)."""
+    info = envelope.get("result_info")
+    if not isinstance(info, dict):
+        return False
+    pages, total = info.get("total_pages"), info.get("total_count")
+    after = info.get("cursors")
+    return bool(
+        (isinstance(pages, int) and pages > 1)
+        or (isinstance(total, int) and total > count)
+        or info.get("cursor")
+        or (isinstance(after, dict) and after.get("after"))
+    )
+
+
 def _retry_after(headers):
     raw = (headers or {}).get("retry-after")
     try:
@@ -377,7 +399,9 @@ class Cloudflare(object):
         codes = _codes(envelope)
         if status == 429 or RATE_LIMIT_CODE in codes:
             raise GatewayError("rate_limited", codes=codes, retry_after=_retry_after(rheaders))
-        if call in (1, 2) and (status in (400, 401) or INVALID_TOKEN_CODES & set(codes)):
+        # On call 8 a 400 without such a code can be about the record, not the token.
+        refused = {1: (400, 401), 2: (400, 401), 8: (401,)}
+        if call in refused and (status in refused[call] or INVALID_TOKEN_CODES & set(codes)):
             raise GatewayError("invalid_token", codes=codes)
         if status == 403:
             raise GatewayError("insufficient_permission", codes=codes)
@@ -460,7 +484,9 @@ class Cloudflare(object):
 
     def installs(self, account, name):
         """Call 5: the install IDs that have a record (PZI_* secrets), or
-        None when the script does not exist."""
+        None when Cloudflare finds no script. A list that is not whole is an
+        error: read as a short one, it would hide the other printers from
+        Unlock."""
         status, env, _ = self._call(
             5,
             "GET",
@@ -471,9 +497,15 @@ class Cloudflare(object):
             return None
         if not self._ok(status, env):
             self._fail(status, env)
-        return install_bindings(
-            s.get("name") for s in env.get("result") or [] if isinstance(s, dict)
-        )
+        found = env.get("result")
+        found = [] if found is None else found  # a script without secrets
+        if (
+            not isinstance(found, list)
+            or any(not isinstance(s, dict) or not isinstance(s.get("name"), str) for s in found)
+            or _more_to_read(env, len(found))
+        ):
+            raise GatewayError("cloudflare_error", LIST_INCOMPLETE)
+        return install_bindings(s["name"] for s in found)
 
     def migration_tag(self, account, name):
         """Call 12: the Durable Object migration the script `name` is at, or

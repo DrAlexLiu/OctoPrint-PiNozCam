@@ -51,6 +51,7 @@ The plugin keeps the board's state in `<plugin data folder>/gateway/` (mode
 |---|---|---|
 | `gateway.json` (0600) | the plugin, after a confirmed Save | Who the board is: origin, printer, installation, board key, version of the login |
 | `registration.json` (0600) | the plugin | The login in effect and the address for apps |
+| `registration.pending.json` (0600) | the plugin, before it sends a new login to the gateway | That login and its version, until the board has them in effect |
 | `control.json` | the plugin | The switch and its lease, `maxFps`, `octoAppDirect`, `debug` |
 | `live.json` (0600) | `board.py` | Open direct video sessions, for the clean-up after a crash |
 | `clients.json`, `notify.sock`, `control-anchor.json` | both | Who is connected, and the state of the connection |
@@ -88,10 +89,13 @@ the open streams.
 
 - **Bodies** go in pieces of 64 KiB. An answer that comes before the end of an
   upload is final. An upload that is silent for 60 s ends with 408.
-- **Uploads:** the object sends no more than the board's credit: 256 KiB at the
-  start, then up to 1 MiB that the board has not written yet, for all uploads
-  together. So a large file never fills the object's memory (128 MB), and other
-  requests do not wait behind it. A board of before build 7 gives no credit:
+- **Uploads:** the object sends no more than the board's credit: 8 KiB at the
+  start, then up to 1 MiB that the board has not written yet. Several uploads
+  share the credit. All together never have more than 2 MiB, with the first
+  8 KiB of each. So a large file never fills the object's memory (128 MB), and
+  other requests do not wait behind it. The board keeps up to 4 MiB of a body
+  in memory, and up to about 16 MiB of all bodies. The rest is in files on its
+  disk. A board of before build 7 gives no credit:
   then the object waits while more than 1 MiB is queued for its link. If the
   board takes nothing for 60 s, the upload ends with 504. The time for
   OctoPrint's answer (30 s, a browser 90 s) starts when the board has all of it.
@@ -106,7 +110,9 @@ the open streams.
   request gets 502, an app's WebSocket is closed with 1012.
 - **Requests in line:** a board works on `min(32, cores + 4)` requests at a
   time and lets 256 more wait. Commands to the printer go first, then the
-  questions of phone apps, then all else.
+  questions of phone apps, then all else. One place is for commands only. A
+  command that waits for more than 10 s gets 503 "not executed", and the board
+  never executes it after that.
 - **Session:** each switch-on of Remote Control starts a new session. A request
   or a WebSocket message of an older session never reaches OctoPrint.
 - **Keepalive:** a text `ping` every 25 s. The runtime answers it without waking

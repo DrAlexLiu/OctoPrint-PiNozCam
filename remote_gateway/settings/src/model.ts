@@ -456,6 +456,8 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
   // `merged`: an op this page just started or a push reported, not yet
   // confirmed by a read.
   let lastFinished = "";
+  // The removal of the whole gateway that this page asked about.
+  let removal = "";
   function applyState(next: GatewayState, merged = false): void {
     noteOp(next.op);
     self.remoteGatewayState(next);
@@ -494,7 +496,10 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
   // Once per finished operation.
   function finished(op: Op): void {
     if (op.id === watchedOp) rereadSettings();
-    if (op.status !== "done") return;
+    if (op.status !== "done") {
+      if (op.id === removal && printersChanged(op.error)) unlockPlan();
+      return;
+    }
     if (op.kind === "unlock") {
       self.remoteUnlockNeedsToken(false);
       self.remoteUnlockPlan(null);
@@ -726,10 +731,14 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
     return self.remoteUnlockNeedsToken.peek() && token ? { token } : {};
   }
 
+  // The answer was not about the printers that are on the gateway now.
+  const printersChanged = (e: GatewayError | null): boolean => e?.cls === "shared" && e.problem === "changed";
+
   // Unlock first asks what removal would touch. Nothing is removed until the
-  // user picks one of the plan's buttons.
-  function unlockPlan(): void {
-    self.remoteGatewayError("");
+  // user picks one of the plan's buttons. `why`: what the page says when it
+  // asks again by itself.
+  function unlockPlan(why = ""): void {
+    self.remoteGatewayError(why);
     self.remoteUnlockPlan(null);
     // No token kept and none pasted yet: ask for one before asking Cloudflare.
     if (!gw()?.tokenSaved && !self.remoteUnlockNeedsToken.peek()) {
@@ -787,6 +796,10 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
         + `"Remove this printer only" withdraws this printer and keeps the Worker.`;
     }
     const n = plan.otherInstalls;
+    if (!n) {
+      return `The gateway ${worker}${where} does not list this printer, so PiNozCam cannot remove the gateway from this board. `
+        + `"Remove this printer only" clears the old address and login on this board.`;
+    }
     if (self.remoteUnlockAllAsked()) {
       return `This deletes the Worker ${worker} from your Cloudflare account. Remote access stops for all ${n + 1} printers: `
         + `this one and ${n} other${n === 1 ? "" : "s"}. Their addresses, logins and QR codes stop working. `
@@ -798,12 +811,15 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
       + `"Remove the gateway for all printers" ends remote access for every one of them.`;
   });
 
-  // `others`: how many other printers the user agreed to disconnect. The
-  // plugin removes nothing when more are registered by then.
-  function unlock(scope: "printer" | "worker", others = 0): void {
-    const body = { scope, ...(others ? { others } : {}), ...unlockToken() };
+  // `plan`: the question the user answered. The plugin removes the gateway
+  // only while exactly the printers of that question are on it.
+  function unlock(scope: "printer" | "worker", plan = ""): void {
+    const body = { scope, ...(plan ? { plan } : {}), ...unlockToken() };
     self.remoteUnlockPlan(null);
-    startOp(URLS.unlock, body, self.remoteUnlockBusy, (text) => self.remoteGatewayError(text));
+    startOp(URLS.unlock, body, self.remoteUnlockBusy, (text, e) => {
+      if (printersChanged(e)) unlockPlan(text);
+      else self.remoteGatewayError(text);
+    }, (op) => { if (scope === "worker") removal = op.id; });
   }
   self.remoteUnlockPrinter = () => {
     if (!self.remoteUnlockPlan.peek()) return;
@@ -812,7 +828,7 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
   self.remoteUnlockWorker = () => {
     const plan = self.remoteUnlockPlan.peek();
     if (!plan || !plan.canRemoveWorker) return;
-    unlock("worker");
+    unlock("worker", plan.planId);
   };
   self.remoteUnlockAllOffered = ko.pureComputed(() => {
     const plan = self.remoteUnlockPlan();
@@ -824,7 +840,7 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
   self.remoteUnlockAllConfirm = () => {
     const plan = self.remoteUnlockPlan.peek();
     if (!plan || !self.remoteUnlockAllAsked.peek()) return;
-    unlock("worker", plan.otherInstalls);
+    unlock("worker", plan.planId);
   };
   self.remoteUnlockCancel = () => {
     self.remoteUnlockPlan(null);
@@ -1120,8 +1136,7 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
   // saved (an older PiNozCam could forget it after Lock) or it is refused, the
   // token box opens for a token of the same account. That one is sent with
   // this save only and never with OctoPrint's Save.
-  const TOKEN_FOR_SAVE = "No token is saved on this board. Paste a token for the same Cloudflare account "
-    + "into Cloudflare API Token, then press Test again.";
+  const TOKEN_FOR_SAVE = "Paste a token for the same Cloudflare account into Cloudflare API Token, then press Test again.";
   function saveNeedsToken(e: GatewayError | null): boolean {
     if (!e || (e.cls !== "invalid_token" && e.cls !== "token_inactive")) return false;
     self.remoteUnlockNeedsToken(true);
@@ -1139,7 +1154,7 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
     const pasted = self.remoteUnlockNeedsToken.peek() ? trimmed(self.newCloudflareApiToken.peek()) : "";
     if (!gw()?.tokenSaved && !pasted) {
       self.remoteUnlockNeedsToken(true);
-      testOutcome(false, TOKEN_FOR_SAVE);
+      testOutcome(false, `No token is saved on this board. ${TOKEN_FOR_SAVE}`);
       return;
     }
     const sent = {

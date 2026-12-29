@@ -9,13 +9,16 @@
 // The Worker authenticates before it wakes an instance; what it routed
 // arrives in the internal route header (route.ts).
 import { DurableObject } from "cloudflare:workers";
+import { fromOtherWebsite } from "./auth.ts";
 import { BOARD_STALL_MS, BROWSER_TIMEOUT_MS, CHUNK, CLAIM_GRACE_S, CRED_GRACE_S, FREEZE_S, HEAD_TIMEOUT_MS, HIGH_BYTES,
   LINK_POLL_MS, LOW_BYTES, NULL_BODY, SILENT_MS, UPLOAD_IDLE_MS } from "./constants.ts";
 import type { Env } from "./env.ts";
-import { boardHeaders } from "./filter.ts";
+import { answers, boardHeaders } from "./filter.ts";
 import { newGuard, right, waiting, wrong } from "./guard.ts";
 import type { Guard } from "./guard.ts";
 import { KIND_BINARY, KIND_BODY, KIND_TEXT, frame, parseFrame } from "./frames.ts";
+import { Passkeys } from "./passkeystore.ts";
+import type { LoginAnswer, NewPasskey, Owner, Passkey, Problem } from "./passkeystore.ts";
 import { closeCode, encode, parseFromBoard } from "./protocol.ts";
 import type { FromBoard, RequestMeta, ToBoard } from "./protocol.ts";
 import { registry, soleRecord } from "./registry.ts";
@@ -203,6 +206,51 @@ export class Gateway extends DurableObject<Env> {
     return until;
   }
 
+  // ------------------------------------------------------------ login page
+  // What login.ts asks (RPC). `who` was read from the record of the Worker
+  // that asks; one with an older login, or of an installation that does not
+  // own the name, gets nothing.
+  private readonly passkeys = new Passkeys(this.ctx.storage.kv);
+
+  private refuses(who: Owner): "conflict" | "outdated" | null {
+    if (this.claimOwner(who.install, who.credVersion) !== who.install) return "conflict";
+    return who.credVersion < this.credFloor(who.install) ? "outdated" : null;
+  }
+
+  // The right password was typed: until when to wait, or the passkeys there are.
+  passwordLogin(who: Owner, from: string): { until: number } | { problem: "conflict" | "outdated" }
+    | { passkeys: { id: string; name: string }[] } {
+    const until = this.rightLogin(who.install, who.credVersion, from), problem = this.refuses(who);
+    if (until) return { until };
+    return problem ? { problem } : { passkeys: this.passkeys.list(who).map(({ id, name }) => ({ id, name })) };
+  }
+
+  // Rename: the passkeys under the old name, and the same ones under the new.
+  passkeysOf(who: Owner): Passkey[] {
+    return this.refuses(who) ? [] : this.passkeys.list(who);
+  }
+
+  takePasskeys(who: Owner, passkeys: Passkey[]): void {
+    if (this.claimOwner() === who.install) this.passkeys.take(who, passkeys);
+  }
+
+  addPasskey(who: Owner, from: string, given: NewPasskey, name: string): Problem | "conflict" | null {
+    const problem = this.refuses(who) ?? this.passkeys.add(who, given, name, nowS());
+    if (!problem) this.toBoard({ op: "note", msg: `a passkey was added from ${from}: ${name}` });
+    return problem;
+  }
+
+  // null: let in. A passkey cannot be guessed, so no wait after wrong
+  // passwords (guard.ts) holds it up, and its address is known from then on.
+  async passkeyLogin(who: Owner, from: string, given: LoginAnswer): Promise<Problem | "conflict" | null> {
+    const p = this.refuses(who) ?? await this.passkeys.login(who, given, nowS());
+    if (typeof p === "string") return p;
+    const g = this.guardFor(who.install, who.credVersion);
+    if (right(g, from, nowS())) this.ctx.storage.kv.put(GUARD_KEY, g);
+    this.toBoard({ op: "note", msg: `login with a passkey from ${from}: ${p.name}` });
+    return null;
+  }
+
   // Stale: the owner has no active record for the name in the env this
   // version sees, and the grace for its record to arrive has passed.
   claimStale(c: Claim, now: number): boolean {
@@ -228,6 +276,7 @@ export class Gateway extends DurableObject<Env> {
   release(install: string): boolean {
     if (this.claimOwner() !== install) return false;
     this.ctx.storage.kv.delete(CLAIM_KEY);
+    this.passkeys.clear();
     this.pruneBoards();
     return true;
   }
@@ -398,6 +447,11 @@ export class Gateway extends DurableObject<Env> {
       }
       return this.openSocket(rm, meta);
     }
+    if (fromOtherWebsite(request, "https://" + url.host)) {
+      const origin = request.headers.get("Origin") || "no Origin";
+      this.toBoard({ op: "note", msg: `${request.method} refused, another website sent it: ${origin.slice(0, 100)}` });
+      return text(403, "PiNozCam: the gateway refused this request, because another website sent it.\n");
+    }
     return this.relayRequest(request, rm, (attachment(board) as { credit?: number }).credit);
   }
 
@@ -505,7 +559,7 @@ export class Gateway extends DurableObject<Env> {
       return Response.json({ error: res.msg || "gateway error" }, { status: res.status || 502 });
     }
     const out = new Headers();
-    for (const [k, v] of res.headers || []) out.append(k, v);
+    for (const [k, v] of res.headers || []) if (answers(k, v)) out.append(k, v);
     if (!st.readable) {
       this.abandon(st);
       return new Response(null, { status: res.status, headers: out });
@@ -599,6 +653,9 @@ export class Gateway extends DurableObject<Env> {
     } finally {
       clearTimeout(st.uploadTimer);
       st.reader = null;
+      // An end before all of it came has cancelled the stream (stopUpload). A
+      // read that is pending all the same fails here, into the race above.
+      try { reader.releaseLock(); } catch { /* workerd refuses it while a read is pending */ }
     }
     if (st.headSeen) return;
     if (!this.toBoard({ op: "req_end", id: st.id })) {

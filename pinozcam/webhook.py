@@ -55,9 +55,11 @@ def place(url):
     return f"{scheme.lower()}://{host}"
 
 
-def build_payload(event, message, printer, file, state, action, version):
+def build_payload(event, message, printer, file, state, action, version,
+                  message_id):
     """The JSON object of one message, without its picture (send)."""
     return {
+        "id": message_id,
         "event": event,
         "message": message,
         "printer": printer,

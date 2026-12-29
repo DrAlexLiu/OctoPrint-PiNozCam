@@ -118,7 +118,9 @@ for node in /dev/rknpu /dev/dri/card* /dev/dri/renderD*; do
 done
 ```
 
-- The first line must name `rk3566`, `rk3576` or `rk3588`.
+- The first line must name `rk3566`, `rk3576` or `rk3588`. In a container, for
+  example Docker, this line can be missing, because the container hides
+  `/proc/device-tree`. PiNozCam then uses the CPU, and its tab says this.
 - The second line must be `RKNPU driver present`.
 - Then one or more NPU devices must follow. Some systems have `/dev/rknpu`. Others
   have `/dev/dri/cardN` and sometimes `/dev/dri/renderDN`. The number can change.
@@ -161,7 +163,9 @@ system images have it.
 If the NPU driver runs and the library is missing or older, PiNozCam downloads
 version 2.3.2 (about 8 MB) from the repository of Rockchip,
 [airockchip/rknn-toolkit2](https://github.com/airockchip/rknn-toolkit2). It makes
-sure that this is exactly the file that Rockchip published.
+sure that this is exactly the file that Rockchip published. PiNozCam checks this file
+again after each start of OctoPrint. If the file is damaged, PiNozCam does not use it
+and downloads it again.
 
 PiNozCam downloads the library during its **installation**, and again during each
 update. If you remove PiNozCam, you also remove this file.

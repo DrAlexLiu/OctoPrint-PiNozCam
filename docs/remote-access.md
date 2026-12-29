@@ -111,9 +111,11 @@ it shows a cross, see [When it does not work](#when-it-does-not-work).
 
 1. Clear **Include the login name and password (for apps)**.
 2. Scan the **QR code** with the camera of your phone. The address opens.
-3. The browser asks for a name and a password. Enter the login name and the
-   password of step 4.
-4. OctoPrint opens. Log in there as you do at home.
+3. The login page of the gateway opens. Enter the login name and the password
+   of step 4.
+4. If you want to, press **Add a passkey**. See
+   [Log in with a passkey](#log-in-with-a-passkey).
+5. OctoPrint opens. Log in there as you do at home.
 
 If OctoPrint says **Possible external access detected**, press **Ignore**. The
 message is correct, because you come from outside. OctoPrint remembers your
@@ -225,6 +227,26 @@ make a new password.
 printer at once. Then give your apps the new address or the new password. A new
 login name does the same.
 
+### Log in with a passkey
+
+A passkey is Face ID, Touch ID or the lock of your device. It replaces the
+password of the gateway in a browser. Apps do not use it.
+
+1. Open the address in the browser and log in with the password.
+2. Press **Add a passkey**.
+3. At the next login press **Use a passkey**.
+
+If the browser is logged in already, add `/__pinozcam_login` to the address to
+open the login page.
+
+- A printer keeps at most 10 passkeys. Each printer has its own.
+- The password still works. If you lose the device, log in with the password.
+- A passkey has no end date. It stays when you rename the printer.
+- A new password, a new login name and **Unlock** remove all passkeys of the
+  printer. A new `workers.dev` name makes them useless.
+- Your device can still show an old passkey. Delete it in the Passwords app of
+  the iPhone or Mac, or in the password manager of Chrome.
+
 ## More than one printer
 
 One gateway serves all printers of your account, at most 60. Each printer has its
@@ -251,7 +273,7 @@ Names, logins and addresses stay. Open pages sometimes connect again.
 2. Enter the new name and press **Rename this printer**.
 3. Give the new address to every app, or scan the new QR code.
 
-The old address stops working. Login name and password stay. If the new name is
+The old address stops working. Login name, password and passkeys stay. If the new name is
 taken, the old one stays in use.
 
 ## Remove it: Unlock
@@ -304,12 +326,17 @@ video is direct.
 
 - Your board opens the connection to Cloudflare. No port of your home network
   is open for it.
+- **A backup of OctoPrint has your secrets in it:** the Cloudflare token, the login of
+  the gateway, and the bot tokens of Telegram and Discord. Give a backup file to
+  nobody. If somebody has one, make a new password here, and make new tokens at
+  Cloudflare, Telegram and Discord.
 - The login of the gateway comes first. Then OctoPrint asks for its own login.
 - **The camera needs only the login of the gateway.** Everybody who has it can
   see the camera pictures without an OctoPrint login.
 - After five different wrong passwords the gateway makes that visitor wait 1
   minute. After five more the wait is 5 minutes, then 15 and 60 minutes, 4
-  hours, and one day. A new password ends every wait.
+  hours, and one day. A new password ends every wait. A passkey works during a
+  wait.
 - A browser stays logged in at the gateway for about a week.
 - With direct video the viewer learns the public address of your home and the
   addresses of your board.

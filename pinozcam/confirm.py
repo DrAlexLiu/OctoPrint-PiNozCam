@@ -2,7 +2,9 @@
 
 A destructive action -- pause, resume, stop -- is only carried out for a
 nonce this process issued, in the current print, within the last
-CONFIRM_TTL seconds, and that nobody has used yet. Both chat backends go
+CONFIRM_TTL seconds, and that nobody has used yet. The print it was asked
+for is kept with it and looked at once more right before the printer is
+asked (NotifyMixin._request_action). Both chat backends go
 through this one mechanism so neither can evict the other's offer.
 
 While a question is open, alerts skip its chat (notify_all's
@@ -47,13 +49,17 @@ class ConfirmMixin:
         first: pressing Stop twice leaves one live token, not two.
         """
         nonce = secrets.token_urlsafe(8)
+        # Before confirm_lock: it asks the platform.
+        asked = self._print_now()
         with self.confirm_lock:
             self.confirm_tokens[(channel, action)] = (
-                nonce, time.monotonic(), self.confirm_scope)
+                nonce, time.monotonic(), self.confirm_scope, asked)
         return nonce
 
     def _consume_confirm(self, action, nonce, channel):
-        """Atomically claim a confirmation. Returns "ok"/"stale"/"expired".
+        """Atomically claim a confirmation. Returns (verdict, asked): "ok",
+        "stale" or "expired", and the print the question was about
+        (NotifyMixin._print_now) when it is "ok", else None.
 
         The check and the removal are one critical section on purpose. If
         they were split, two taps that arrive together would both see a
@@ -64,7 +70,7 @@ class ConfirmMixin:
             held = self.confirm_tokens.get(key)
             if (not held or not nonce or held[0] != nonce
                     or held[2] != self.confirm_scope):
-                return "stale"
+                return "stale", None
             if time.monotonic() - held[1] > self.CONFIRM_TTL:
                 del self.confirm_tokens[key]
                 verdict = "expired"
@@ -72,7 +78,7 @@ class ConfirmMixin:
                 del self.confirm_tokens[key]
                 verdict = "ok"
         self._notify_confirm_resolved()
-        return verdict
+        return verdict, held[3] if verdict == "ok" else None
 
     def _confirm_pending(self, channel):
         """True while a confirmation on `channel` is still answerable.

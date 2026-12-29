@@ -32,7 +32,7 @@ PATH = "/__pinozcam_live/v1"
 MAX_BODY = 16 * 1024  # a request body on PATH; more is answered 413
 CAMERA_BODY = 10 * 1024 - 1  # camera-streamer cuts a longer JSON body off and then dies of it
 MAX_REPLY = 64 * 1024  # what is read of the camera program's answer
-MAX_SESSIONS = 4  # per printer, and so per user; sessions still being closed included
+MAX_SESSIONS = 4  # per printer, and so per user; those being opened or closed included
 # When all are in use, a session not renewed for longer makes room (a page the phone killed).
 STALE_SECONDS = 20
 CREATE_BURST, CREATE_PER_MINUTE = 6, 10
@@ -439,6 +439,7 @@ class LiveSessions:
         self.lock = threading.Lock()
         self.opening = threading.Lock()  # one offer at a time: it can take 3 s
         self.sessions = {}
+        self.pending = 0  # places taken for sessions the camera has not opened yet (create)
         self.closing = []  # [source, camera id, when to give up]
         # Raised by close_all: an offer that comes back later is closed.
         self.epoch = 0
@@ -487,6 +488,10 @@ class LiveSessions:
         except (OSError, http.client.HTTPException) as exc:
             return 502, {"error": "the camera did not answer: " + type(exc).__name__}
 
+    def full(self):
+        """Under self.lock."""
+        return len(self.sessions) + self.pending + len(self.closing) >= MAX_SESSIONS
+
     def create(self, user, data):
         source = self.source(data.get("camera")) if isinstance(data.get("camera"), str) else None
         if source is None:
@@ -500,22 +505,35 @@ class LiveSessions:
             if self.tokens < 1:
                 raise Refused(429, "too many attempts")
             old = min(self.sessions.values(), key=lambda s: s.renewed, default=None)
-            full = len(self.sessions) + len(self.closing) >= MAX_SESSIONS
+            full = self.full()
         if full and old is not None and now - old.renewed > STALE_SECONDS:
             self.end(old, "not renewed, and the place is needed")
         with self.lock:
-            if len(self.sessions) + len(self.closing) >= MAX_SESSIONS:
+            if self.tokens < 1:  # another request took it since
+                raise Refused(429, "too many attempts")
+            if self.full():
                 raise Refused(429, "too many viewers")
             self.tokens -= 1
+            # The place is taken before the wait for the camera, or pages that press play
+            # together would all find it free.
+            self.pending += 1
             epoch = self.epoch
-        if not self.opening.acquire(timeout=CAMERA_SECONDS):
-            raise Refused(503, "busy")
         try:
-            camera, sdp = source.open()
-        finally:
-            self.opening.release()
-        s = Session(secrets.token_urlsafe(24), user, camera, source, self.clock())
+            if not self.opening.acquire(timeout=CAMERA_SECONDS):
+                raise Refused(503, "busy")
+            try:
+                if epoch != self.epoch:
+                    raise Refused(503, "switched off")
+                camera, sdp = source.open()
+            finally:
+                self.opening.release()
+            s = Session(secrets.token_urlsafe(24), user, camera, source, self.clock())
+        except BaseException:
+            with self.lock:
+                self.pending -= 1
+            raise
         with self.lock:
+            self.pending -= 1  # from here on the session holds the place, open or closing
             stale = epoch != self.epoch
             if stale:
                 self.closing.append([source, camera, self.clock() + SESSION_SECONDS])

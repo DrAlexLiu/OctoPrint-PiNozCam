@@ -875,6 +875,12 @@ def _board_note():
         return ("The operating system has this board's Rockchip NPU switched "
                 "off, so the NPU is not used. The page Rockchip NPU on "
                 "pinozcam.readthedocs.io says how to switch it on.")
+    if chip is None and cpu_class.rknpu_bound():
+        # Docker hides the device tree and shows the driver. The NPU daemon
+        # reads the chip from the device tree too, so it cannot start.
+        return ("The Rockchip NPU driver runs, but PiNozCam cannot read the "
+                "name of the chip, so the NPU is not used. A container can "
+                "hide this name (/proc/device-tree).")
     if (chip in _SUPPORTED_RKNN_CHIPS and cpu_class.rknpu_bound()
             and not _target_installed(_runtime_target("rknn", chip))):
         return ("PiNozCam was installed without its NPU part. Reinstall "
@@ -1339,7 +1345,9 @@ def _cpu_runtime_candidates():
       2. the accelerator runtime this chip would get with its vendor library
          (an RK3566's rknn3566), whose Wheel also carries the board's CPU
          model: it stays usable when the library disappears after install,
-         or when the accelerator fails to start;
+         or when the accelerator fails to start. Where the device tree does
+         not name the chip because a container hides it, each Rockchip and
+         RDK X5 runtime counts: only an installed one is taken;
       3. the plain CPU runtime of this machine (its board class on ARM).
 
     Each is a whole runtime Wheel with its one CPU model, so this is not a
@@ -1361,6 +1369,9 @@ def _cpu_runtime_candidates():
             found.append(f"bpu_{bpu_chip}")
         if _detect_nvidia_tegra():
             found.append("vulkan")
+        if not os.path.exists("/proc/device-tree/compatible"):
+            found.extend("rknn" + name[2:] for name in _SUPPORTED_RKNN_CHIPS)
+            found.extend(f"bpu_{name}" for name in _SUPPORTED_BPU_CHIPS)
     elif tag == "x86_64":
         found.append("vulkan_x86_64")
     if tag in cpu_class.ARM_TAGS:

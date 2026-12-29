@@ -17,6 +17,8 @@ acquisition goes through Host.take_picture.
 import queue
 import threading
 import time
+import uuid
+from collections import deque, namedtuple
 from io import BytesIO
 
 from . import credentials, webhook
@@ -30,6 +32,7 @@ from .host import (
     PrintEvent,
     Temperature,
     printer_status_or_unknown,
+    same_job,
 )
 from .telegram_bot import OTHER_CHAT_TEXT as TELEGRAM_OTHER_CHAT_TEXT
 from .telegram_bot import RETIRED_TEXT as TELEGRAM_RETIRED_TEXT
@@ -49,6 +52,16 @@ TELL_AGAIN_AFTER = 180.0
 # How often one message goes again when no detection runs that could see if
 # it is still true. 60 times are 3 hours.
 TELL_AGAIN_ROUNDS = 60
+
+# What a message is about, for the webhook (webhook_payload). `file` is the
+# PrintFile of the print it tells of, None the job that the platform shows.
+# `refused`: PiNozCam found a failure in that print and did not touch the
+# printer, because it runs another job by now. `picture_to`: the webhook
+# address when the picture was made, the only one that may get it (None: the
+# address when the message is queued). `id`: the same for every repetition of
+# the message, so that a receiver can drop doubles (None: it has none).
+About = namedtuple("About", "file refused picture_to id",
+                   defaults=(None, False, None, None))
 
 
 class AlertReceipt:
@@ -137,13 +150,6 @@ class ActionWatch:
             return text
 
 
-def _same_file(a, b):
-    """Whether two PrintFiles can be the same job; unknown matches all."""
-    if a is None or b is None:
-        return True
-    return (a.path or a.name) == (b.path or b.name)
-
-
 class ActionTracker:
     """Which print each confirmed action is about, and which still wait.
 
@@ -156,11 +162,14 @@ class ActionTracker:
     platform names a different file -- the request is for the next number,
     and the old print's late events cannot answer it.
 
-    Once the new start has arrived, an event naming another file than the
-    open print's is a late one of an earlier print (OctoPrint sends a
+    Once the new start has arrived, an event of another job than the open
+    print's is a late one of an earlier print (OctoPrint sends a
     failed from a background thread, after the next print may have
     started). It is not current: it changes nothing here, and the platform
-    ignores it too -- no stopping the running print's detection.
+    ignores it too -- no stopping the running print's detection. Where the
+    files alone do not tell (same_job: a job on the printer's own storage
+    that opened another file), the event is current when the platform's
+    state says the same as the event.
 
     Not told apart: the same file printed again while the old print's
     events are still queued ahead of the core. Until the new start
@@ -181,7 +190,8 @@ class ActionTracker:
     def add(self, event, channel, follow_up, deadline, file):
         """Register a watch for a request about to be made."""
         with self.lock:
-            current = self.phase == "open" and _same_file(file, self.file)
+            current = (self.phase == "open"
+                       and same_job(file, self.file) is not False)
             watch = ActionWatch(event, channel,
                                 self.generations.get(channel, 0), follow_up,
                                 deadline,
@@ -217,20 +227,36 @@ class ActionTracker:
         for watch in gone:
             watch.retire()
 
-    def event(self, event, file, now):
+    def mark(self):
+        """The number of the open print and its phase: it is another one
+        after that print's end and after the next start."""
+        with self.lock:
+            return self.epoch, self.phase
+
+    def unclear(self, event, file):
+        """True when only the platform's state can tell if `event` is the
+        open print's (event()'s `agrees`)."""
+        with self.lock:
+            return (event != PrintEvent.STARTED and self.phase == "open"
+                    and same_job(file, self.file) is None)
+
+    def event(self, event, file, now, agrees=False):
         """Number one platform event. Returns (current, due).
 
         current is False for a late event of an earlier print than the open
-        one, which changes nothing. due are the watches the event answers.
+        one, which changes nothing. agrees: the platform's state says the
+        same as the event (see unclear). due are the watches the event
+        answers.
         Watches of an older print, or of this print when this event ends
         it, are retired; those for a print still to come are kept.
         """
         terminal = event not in (PrintEvent.STARTED, PrintEvent.PAUSED,
                                  PrintEvent.RESUMED)
         with self.lock:
-            if (event != PrintEvent.STARTED and self.phase == "open"
-                    and not _same_file(file, self.file)):
-                return False, []
+            if event != PrintEvent.STARTED and self.phase == "open":
+                same = same_job(file, self.file)
+                if same is False or (same is None and not agrees):
+                    return False, []
             if event == PrintEvent.STARTED or (not terminal
                                                and self.phase != "open"):
                 # A start, or a pause/resume of a print that was already
@@ -276,6 +302,9 @@ class NotifyMixin:
         "stop": "Stop request sent to {printer}.",
     }
     ACTION_FAILED_TEXT = "Could not {action} the print on {printer}: {reason}"
+    # The Yes of an earlier print, or one used or withdrawn already.
+    CONFIRM_STALE_TEXT = ("That button is no longer valid. Press Pause or Stop "
+                          "again if you still want it.")
     # The platform could not tell whether it took the request. Said as
     # such; the outcome message below still follows if the printer does it.
     ACTION_UNCONFIRMED_TEXT = (
@@ -385,7 +414,7 @@ class NotifyMixin:
                     caption="Never Mind.", reply_buttons=0,
                     disable_notification=True)
                 return
-            verdict = self._consume_confirm(action, nonce, "telegram")
+            verdict, asked = self._consume_confirm(action, nonce, "telegram")
             if verdict == "expired":
                 self.telegram_send_with_reply(
                     caption=f"You have to respond within "
@@ -397,8 +426,7 @@ class NotifyMixin:
                     "longer valid (earlier print, already used, or "
                     "declined).", action)
                 self.telegram_send_with_reply(
-                    caption="That button is no longer valid. Press "
-                            "Pause or Stop again if you still want it.",
+                    caption=self.CONFIRM_STALE_TEXT,
                     reply_buttons=0, disable_notification=True)
             else:
                 # Same re-check as the Discord side: the print can end
@@ -419,7 +447,7 @@ class NotifyMixin:
                     lambda text: self.telegram_send_with_reply(
                         caption=text, reply_buttons=0,
                         disable_notification=True),
-                    self._telegram_follow_up())
+                    self._telegram_follow_up(), asked)
             return
         if call.data == "check":
             self._logger.info(
@@ -811,37 +839,76 @@ class NotifyMixin:
         return self.discord_deliver(bot=bot, image=image, caption=caption,
                                     components=components, silent=silent)
 
-    def _send_webhook(self, caption, image, buttons, silent, payload):
+    def _send_webhook(self, caption, image, buttons, silent, payload,
+                      picture_to):
         """One message to the saved webhook, which has no buttons and no
         silent messages; `payload` has the caption. Returns False when it was
-        switched off since."""
+        switched off since, SENT_AS_TEXT when the picture stayed here, and
+        SENT_BEFORE when this address has accepted the message (its id)
+        already: then it goes again only for a chat that did not get it.
+
+        Asked at each try: a save since may have cleared Send Picture, or
+        changed the address. The text follows the newest address, the picture
+        goes only to `picture_to`, the one that it was allowed for.
+        """
         with self.lock:
             on, url = self.enable_webhook, self.webhook_url
+            allowed = self.webhook_picture and url == picture_to
+            accepted = self.__dict__.setdefault("_webhook_accepted",
+                                                deque(maxlen=32))
+            message = (url, payload.get("id"))
+            if on and message in accepted:
+                return self.SENT_BEFORE
         if not (on and url):
             return False
-        self.webhook_post(url, payload, image)
-        return True
+        self.webhook_post(url, payload, image if allowed else None)
+        if message[1]:
+            with self.lock:
+                accepted.append(message)
+        return True if allowed or image is None else self.SENT_AS_TEXT
 
-    def webhook_payload(self, event, caption, earlier=False):
+    def webhook_payload(self, event, caption, earlier=False, about=None):
         """The JSON object of one message, without its picture.
 
         Made with the message and not with each try: the next print can run
         at a later one. `earlier`: the message itself is about an earlier
         print, so it names neither the file nor the state of the one that
-        runs now.
+        runs now. The platform can show the next job before its start
+        arrives here: a message about a known print (`about`) names that
+        print's file, and no state of another job.
         """
-        status = printer_status_or_unknown(self, self._logger)
-        state, file = status.state, status.file
+        about = about or About()
+        try:
+            status = printer_status_or_unknown(self, self._logger)
+            state, file = status.state, status.file
+        except Exception:                                 # noqa: BLE001
+            # An adapter bug must not keep an alert back.
+            self._logger.exception("Could not read the printer status; the "
+                                   "webhook message goes without it.")
+            state = file = None
+        action = self.action
         if event == "printer_lost":
             # The platform's job went with the printer.
             file = self.print_file or file
         if earlier:
             state = file = None
+        elif (about.refused
+                or self._platform_job_moved(about.file) is not None):
+            state = None
+        file = about.file or file
+        if about.refused:
+            action = 0
         return webhook.build_payload(
             event, caption, self.printer_label(),
             file.name if file is not None else None,
             None if state == PrinterState.UNKNOWN else state,
-            self.action, self.plugin_version())
+            action, self.plugin_version(), about.id or str(uuid.uuid4()))
+
+    def _message_id(self, *key):
+        """The webhook's `id` of the message that `key` names: the same for
+        the same key, and another one after a restart."""
+        space = self.__dict__.setdefault("_message_ids", uuid.uuid4())
+        return str(uuid.uuid5(space, repr(key)))
 
     def webhook_post(self, url, payload, image):
         """POST one message to `url`, a saved or an unsaved address. Raises
@@ -861,6 +928,10 @@ class NotifyMixin:
     NOTIFY_QUEUE_MAX = 8
     # How many times a worker retries one message before giving up on it.
     NOTIFY_SEND_ATTEMPTS = 3
+    # What a sender returns for True when it left out the picture, or when an
+    # earlier round of the same message was enough.
+    SENT_AS_TEXT = "text only"
+    SENT_BEFORE = "accepted in an earlier round"
 
     def _medium_worker(self, name, send, work):
         """Drain one medium's bounded queue in order."""
@@ -878,12 +949,17 @@ class NotifyMixin:
                 started = time.monotonic()
                 for attempt in range(1, self.NOTIFY_SEND_ATTEMPTS + 1):
                     try:
-                        if send(caption, image, buttons, silent, *extra):
+                        how = send(caption, image, buttons, silent, *extra)
+                        if how:
                             sent = True
+                            if how not in (self.SENT_AS_TEXT,
+                                           self.SENT_BEFORE):
+                                how = ("with a picture" if image
+                                       else "text only")
                             self._logger.info(
                                 "%s message sent in %.1f s (try %d, %s).",
                                 name, time.monotonic() - started, attempt,
-                                "with a picture" if image else "text only")
+                                how)
                             break
                     except Exception as exc:        # noqa: BLE001
                         self._logger.error("%s message failed: %s", name,
@@ -1041,10 +1117,12 @@ class NotifyMixin:
         if self._tell_no_more(again) and not self.shutting_down.is_set():
             again()
 
-    def _notify_lasting(self, text, again, event):
+    def _notify_lasting(self, text, again, event, state=0):
         """Queue a notice about a state that lasts, outside the alert quota.
-        If no chat gets it, `again()` is called later (_tell_later). Never
-        under self.lock."""
+        If no chat gets it, `again()` is called later (_tell_later). `state`
+        is another number when the state has ended and come back: until then
+        the same text is the same message to the webhook. Never under
+        self.lock."""
         def settled(any_sent):
             if any_sent:
                 self._tell_no_more(again)
@@ -1052,7 +1130,10 @@ class NotifyMixin:
                 self._tell_later(again)
         self._tell_no_more(again)               # this notice is the newest
         attempted, _ = self.notify_all(text, buttons=True, wait=False,
-                                       on_settled=settled, event=event)
+                                       on_settled=settled, event=event,
+                                       about=About(id=self._message_id(
+                                           event, self.print_serial, state,
+                                           text)))
         if not attempted and self.alerts_muted:
             self._tell_later(again, muted=True)
 
@@ -1070,7 +1151,7 @@ class NotifyMixin:
     def notify_all(self, caption, image=None, buttons=False, silent=False,
                    respect_mute=True, respect_confirm=False, only=None,
                    wait=True, on_settled=None, on_held=None, event="message",
-                   earlier=False):
+                   earlier=False, about=None):
         """Send one message through every configured medium.
 
         Returns ``(attempted, delivered)``. With ``wait=False``, ``delivered``
@@ -1080,9 +1161,9 @@ class NotifyMixin:
         target. ``only`` limits the targeted media.
         ``on_held(name)`` is called for each medium that only an open Yes/No
         question keeps the message from, before anything is sent.
-        ``event`` is the kind of message and ``earlier`` says that it is
-        about an earlier print; only the webhook tells them
-        (webhook_payload).
+        ``event`` is the kind of message, ``earlier`` says that it is about
+        an earlier print, and ``about`` is its About; only the webhook tells
+        them (webhook_payload).
         """
         if self.shutting_down.is_set():
             return 0, 0
@@ -1111,9 +1192,14 @@ class NotifyMixin:
             attempted += 1
             picture, extra = image, ()
             if name == "webhook":
-                picture = image if self.webhook_picture else None
+                with self.lock:
+                    picture = image if self.webhook_picture else None
+                    picture_to = self.webhook_url
+                if about is not None and about.picture_to is not None:
+                    picture_to = about.picture_to
                 try:
-                    extra = (self.webhook_payload(event, caption, earlier),)
+                    extra = (self.webhook_payload(event, caption, earlier,
+                                                  about), picture_to)
                 except Exception:                           # noqa: BLE001
                     # The chats still get theirs.
                     self._logger.exception("The webhook message failed.")
@@ -1199,7 +1285,10 @@ class NotifyMixin:
 
     def _action_state_problem(self, action):
         """Return why action is invalid for the current printer state."""
-        state = self._printer_state()
+        return self._state_problem(action, self._printer_state())
+
+    def _state_problem(self, action, state):
+        """_action_state_problem for a state that has been read already."""
         if state == PrinterState.UNKNOWN:
             # Not "no active print": the print may well be running. Asking
             # anyway is the one thing not to do with a state nobody knows.
@@ -1229,9 +1318,36 @@ class NotifyMixin:
             return no_job
         return None
 
-    def _request_action(self, action, channel, reply, follow_up):
+    def _print_now(self):
+        """The print a question asked now is about: the core's number of
+        it, the tracker's mark and the file the platform shows. The file is
+        read last: should the print change meanwhile, the three do not
+        match and _is_print refuses."""
+        return (getattr(self, "print_serial", 0), self.action_tracker.mark(),
+                printer_status_or_unknown(self, self._logger).file)
+
+    def _is_print(self, asked, file):
+        """True while the print of _print_now() still runs, `file` being
+        what the platform shows now. **Caller holds action_gate**, so no
+        print starts in the core meanwhile.
+
+        Stricter than a printer action of the detection: another file on
+        the printer's own storage may be the same job (same_job), but here
+        the user can answer again, and a wrong stop cannot be undone. The
+        same file printed again is not told apart until its start, or the
+        end before it, has reached the core.
+        """
+        serial, mark, asked_file = asked
+        return (serial == getattr(self, "print_serial", 0)
+                and mark == self.action_tracker.mark()
+                and same_job(asked_file, file) is True)
+
+    def _request_action(self, action, channel, reply, follow_up, asked):
         """Ask the platform for a confirmed action and answer the user.
 
+        `asked` is the print the user confirmed it for (_print_now). That
+        print and its state are checked right before the platform is asked:
+        the next print may have taken its place since the question.
         reply(text) answers now: "request sent", the refusal, or "could not
         confirm". Accepted means the platform took the request, not that
         the printer did it;
@@ -1241,15 +1357,25 @@ class NotifyMixin:
         """
         hook = {"pause": self.pause_print, "resume": self.resume_print,
                 "stop": self.cancel_print}[action]
-        # Registered before the request: a platform may deliver the outcome
-        # before the hook returns (OctoPrint fires PrintResumed inside
-        # resume_print). It is about the print the platform shows now.
-        watch = self.action_tracker.add(
-            self.ACTION_EVENT[action], channel, follow_up,
-            time.monotonic() + self.ACTION_WATCH_SECONDS,
-            printer_status_or_unknown(self, self._logger).file)
+        watch = None
         try:
-            hook()
+            # Under action_gate, like a printer action of the detection: a
+            # print start takes it too. No message is sent in here.
+            with self.action_gate:
+                status = printer_status_or_unknown(self, self._logger)
+                problem = (self._state_problem(action, status.state)
+                           if self._is_print(asked, status.file)
+                           else self.CONFIRM_STALE_TEXT)
+                if problem is None:
+                    # Registered before the request: a platform may deliver
+                    # the outcome before the hook returns (OctoPrint fires
+                    # PrintResumed inside resume_print). It is about the
+                    # print the platform shows now.
+                    watch = self.action_tracker.add(
+                        self.ACTION_EVENT[action], channel, follow_up,
+                        time.monotonic() + self.ACTION_WATCH_SECONDS,
+                        status.file)
+                    hook()
         except PrinterActionUnconfirmed as exc:
             # Maybe taken: the watch stays, so the outcome still reaches
             # this chat if the printer does it (and an ending print drops it).
@@ -1270,8 +1396,14 @@ class NotifyMixin:
             return False
         except BaseException:
             # A hook nobody wrote, or a bug: nothing will settle this request.
-            self.action_tracker.retire(watch)
+            if watch is not None:
+                self.action_tracker.retire(watch)
             raise
+        if problem is not None:
+            self._logger.info("The confirmed %s was not sent to the printer: "
+                              "%s", action, problem)
+            reply(problem)
+            return False
         try:
             reply(self.ACTION_SENT_TEXT[action].format(
                 printer=self.printer_label()))
@@ -1299,8 +1431,11 @@ class NotifyMixin:
         thread of its own (OUTCOME_THREAD); one still waiting for its reply
         is sent by the request's thread right after it.
         """
+        # Read before the tracker's lock: it is a call into the platform.
+        agrees = (self.action_tracker.unclear(event, file)
+                  and self._platform_agrees(event))
         current, due = self.action_tracker.event(event, file,
-                                                 time.monotonic())
+                                                 time.monotonic(), agrees)
         if not due:
             return current
         text = self.ACTION_DONE_TEXT[event].format(printer=self.printer_label())
@@ -1310,6 +1445,30 @@ class NotifyMixin:
                              args=(ready, text), name=OUTCOME_THREAD,
                              daemon=True).start()
         return current
+
+    # Seconds the platform's state may come after its event: OctoPrint 2.0
+    # fires the failed print of a lost printer from a thread of its own while
+    # it changes the state.
+    STATE_FOLLOWS_WITHIN = 1.0
+
+    def _platform_agrees(self, event):
+        """True when the platform's state is the one `event` reports. An
+        unknown state proves nothing: a print that may still be running is
+        watched on. Holds the event thread for STATE_FOLLOWS_WITHIN at most,
+        and only for an event whose file does not tell its print."""
+        until = time.monotonic() + self.STATE_FOLLOWS_WITHIN
+        while True:
+            state = self._printer_state()
+            if event == PrintEvent.PAUSED:
+                agrees = state in (PrinterState.PAUSING, PrinterState.PAUSED)
+            elif event == PrintEvent.RESUMED:
+                agrees = state in (PrinterState.RESUMING, PrinterState.PRINTING)
+            else:
+                agrees = (state != PrinterState.UNKNOWN
+                          and state not in PrinterState.ACTIVE)
+            if agrees or time.monotonic() >= until:
+                return agrees
+            time.sleep(0.05)
 
     def _send_action_outcomes(self, watches, text):
         """Send one outcome to each chat that asked."""
@@ -1380,14 +1539,13 @@ class NotifyMixin:
             parts = command.split(":")
             action = parts[1] if len(parts) > 1 else ""
             token = parts[2] if len(parts) > 2 else ""
-            verdict = self._consume_confirm(action, token, "discord")
+            verdict, asked = self._consume_confirm(action, token, "discord")
             if verdict == "stale":
                 self._logger.warning(
                     "Ignoring a Discord %s button that does not match the "
                     "current request (earlier print, already used, or "
                     "withdrawn by Cancel).", action or "confirm")
-                reply("That button is no longer valid. Press Pause or Stop "
-                      "again if you still want it.", components=[])
+                reply(self.CONFIRM_STALE_TEXT, components=[])
                 return
             if verdict == "expired":
                 reply("That request expired. Press it again if you still "
@@ -1404,7 +1562,7 @@ class NotifyMixin:
             self._logger.info("Discord user confirmed %s", action)
             self._request_action(action, "discord",
                                  lambda text: reply(text, components=[]),
-                                 self._discord_follow_up())
+                                 self._discord_follow_up(), asked)
             return
         if command.startswith("cancel"):
             # Cancel must invalidate the paired confirmation nonce.

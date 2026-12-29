@@ -100,6 +100,8 @@ export interface GatewayState {
 }
 
 export interface UnlockPlan {
+  // Sent back with the answer: it is about the printers of this plan only.
+  planId: string;
   workerName: string;
   // false: the Worker is not in the account any more (deleted at Cloudflare,
   // or by another printer).
@@ -230,6 +232,7 @@ export function parsePlan(raw: unknown): UnlockPlan | null {
   const others = num(p["otherInstalls"]);
   if (others === null || others < 0) return null;
   return {
+    planId: str(p["planId"]),
     workerName: str(p["workerName"]),
     workerPresent: p["workerPresent"] !== false,
     otherInstalls: others,

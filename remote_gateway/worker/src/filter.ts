@@ -35,6 +35,14 @@ export function dropped(name: string): boolean {
   return DROP.has(k) || DROP_PREFIXES.some((p) => k.startsWith(p));
 }
 
+// Whether a header of the board's answer reaches the client. The gate cookie
+// and the X-PiNozCam-* headers are the gateway's word: a plugin of OctoPrint
+// must not end a login with them or make an address wait.
+export function answers(name: string, value: string): boolean {
+  const k = name.toLowerCase();
+  return !DROP_PREFIXES.some((p) => k.startsWith(p)) && !(k === "set-cookie" && /^\s*__Secure-pzgate-/i.test(value));
+}
+
 export function boardHeaders(headers: Headers, printer: string): HeaderPairs {
   const out: HeaderPairs = [];
   for (const [k, v] of headers) {

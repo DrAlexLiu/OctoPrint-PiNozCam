@@ -24,6 +24,10 @@ export const FORGET_S = 7 * 24 * 3600;
 export const KNOWN_S = 30 * 24 * 3600;
 export const TRIES_MAX = 200;
 export const KNOWN_MAX = 32;
+// Passkeys (passkey.ts): how long a challenge holds, which is also how long
+// after the password a passkey can be added; how many a printer keeps.
+export const CHALLENGE_S = 300;
+export const PASSKEYS_MAX = 10;
 export const CHUNK = 64 * 1024;
 // Flow control counts the bytes queued for a slow client, not the writes: one
 // camera part can be several MiB, so a number of writes would not bound the

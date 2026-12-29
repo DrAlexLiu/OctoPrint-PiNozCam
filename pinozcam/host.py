@@ -171,6 +171,26 @@ class PrintFile:
     on_printer: Optional[bool] = field(default=None, compare=False)
 
 
+def same_job(a, b):
+    """Whether two PrintFiles can name one job: True, False, or None when
+    the files alone do not tell. The one rule for all who ask: a printer
+    action (DetectMixin._platform_job_moved), a print event and a chat's
+    request (ActionTracker).
+
+    The same name on the other storage is another job. So is another file,
+    except on the printer's own storage: its firmware opens files there
+    within one job (PrintFile.on_printer). Nothing known is no difference.
+    """
+    if a is None or b is None:
+        return True
+    stores = {a.on_printer, b.on_printer} - {None}
+    if len(stores) > 1:
+        return False
+    if (a.path or a.name) == (b.path or b.name):
+        return True
+    return None if stores == {True} else False
+
+
 @dataclass(frozen=True)
 class PrinterStatus:
     """What the printer is doing, at the moment of the call.

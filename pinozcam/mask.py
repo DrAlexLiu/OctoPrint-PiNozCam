@@ -457,21 +457,25 @@ class MaskMixin(SettingsStoreMixin, ImageMixin):
                 "saved. It is not applied until that works; it is tried "
                 "again shortly.")
             return False
-        self.mask_image_data = realigned
+        # The grid now describes the NEW orientation, so any candidate
+        # frame captured in the old one would be masked with a zone
+        # that has moved out from under it. This path is reached when
+        # the flips change outside the plugin's own settings dialog --
+        # OctoPrint's webcam settings -- so on_settings_save does not
+        # run and nothing else would drop those frames. The grid and the
+        # epoch move in one section: a frame judged with the new grid and
+        # the old epoch would be counted (lock order: mask_lock, then lock).
+        buffer = input.buffer if input is not None else self.frame_buffer
+        with self.lock:
+            self.mask_image_data = realigned
+            epoch = buffer.bump_epoch()
         self._mask_before_retarget = previous
         self._mask_signature_unsaved = None
         self._logger.info(
             "Undetect Zone realigned from %s to %s; the transform is exact, "
             "no redraw needed.", self._describe_signature(stored),
             self._describe_signature(current))
-        # The grid now describes the NEW orientation, so any candidate
-        # frame captured in the old one would be masked with a zone
-        # that has moved out from under it. This path is reached when
-        # the flips change outside the plugin's own settings dialog --
-        # OctoPrint's webcam settings -- so on_settings_save does not
-        # run and nothing else would drop those frames. The live
-        # view's published frame is from the old orientation too.
-        epoch = (input.buffer if input is not None else self.frame_buffer).bump_epoch()
+        # The live view's published frame is from the old orientation too.
         if input is not None and hasattr(input, "accept_epoch"):
             input.accept_epoch(epoch)
         # The whole store, not just the camera frame: the published frame and
