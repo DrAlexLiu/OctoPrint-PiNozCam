@@ -75,6 +75,12 @@
                           title="{{ _('Custom Webhook alerts') }}"><i
                           class="fas fa-link" aria-hidden="true"></i><span
                           data-bind="text: webhookChipText">{{ _('off') }}</span></span>
+                    <span data-bind="visible: pushStatus() !== 'UNSET', css: pushChipClass,
+                                     click: pushChipClick, attr: {title: pushChipTitle}"
+                          class="chip chip-off" style="display:none;"
+                          title="{{ _('Browser notifications') }}"><i
+                          class="fas fa-bell" aria-hidden="true"></i><span
+                          data-bind="text: pushChipText">{{ _('off') }}</span></span>
                     <span data-bind="css: remoteChipClass, click: remoteChipClick,
                                      attr: {title: remoteChipTitle}" class="chip chip-off"><i
                           class="fas fa-globe" aria-hidden="true"></i><span

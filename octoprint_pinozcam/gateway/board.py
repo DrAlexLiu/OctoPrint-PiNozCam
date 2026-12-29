@@ -118,6 +118,8 @@ MORE_ACTS = 8
 # What a client is told when a request is not given to OctoPrint. For a command it must be clear.
 BUSY = "the board is busy"
 NOT_EXECUTED = "not executed: the board was busy. Send the command again."
+# OctoPrint had all of a command and gave no answer.
+NOT_KNOWN = "OctoPrint did not answer. Look at the printer before you send the command again."
 # So many of MAX_STREAMS are never for one client, so a phone that reads slowly holds up only
 # itself.
 RESERVED_STREAMS = 16
@@ -147,7 +149,8 @@ UPLOADS = re.compile(r"/api/files/[\w-]+\Z")
 STEP_SECONDS = 10
 # An app no longer listens after this (OctoApp 5-8 s, OctoPod 10 s). A browser still waits. No
 # command is executed after it, whoever sent it: the print went on, and the user may have done
-# something else since.
+# something else since. It counts from the request's first message until OctoPrint gets it: the end
+# of its body can come late, and so can its turn.
 APP_WAIT_SECONDS = 10
 # An upload with no chunk, end or cancel for this long is dropped with its buffer.
 UPLOAD_IDLE_SECONDS = 30
@@ -309,6 +312,10 @@ HANDSHAKE_STATES = {
     401: "incompatible_gateway",
     426: "incompatible_gateway",
 }
+# A new board key needs up to a minute to reach all of Cloudflare's servers; the
+# others refuse it. For so long after a change the board dials again this soon.
+KEY_SPREAD_SECONDS = 90
+KEY_RETRY_SECONDS = 3
 # Gateway states that stay in clients.json across redials until another outcome replaces them.
 FAILURE_STATES = (
     "identity_mismatch",
@@ -433,6 +440,11 @@ def is_live(path):
     return live is not None and (base == live.PATH or base.startswith(live.PATH + "/"))
 
 
+def is_picture(path):
+    """Whether this is the link to the picture of an alert (gateway/pictures.py), right or not."""
+    return pictures is not None and isinstance(path, str) and path.startswith(pictures.PATH)
+
+
 def view_path(path):
     """The View of a path that OctoApp's page may ask for, or None."""
     m = (
@@ -488,21 +500,24 @@ def load_names():
     raise GatewayConfigError("names.py (the printer name rules) not found next to board.py")
 
 
-def load_live():
-    """octoprint_pinozcam/gateway/live.py (direct camera video), next to this
-    file; None without it, and the board then has no direct video."""
+def load_beside(name):
+    """octoprint_pinozcam/gateway/<name>.py, next to this file; None without it, and the
+    board then does nothing of what is in there."""
     import importlib.util
 
-    path = os.path.join(HERE, "live.py")
+    path = os.path.join(HERE, name + ".py")
     if not os.path.isfile(path):
         return None
-    spec = importlib.util.spec_from_file_location("pinozcam_gateway_live", path)
+    spec = importlib.util.spec_from_file_location("pinozcam_gateway_" + name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-live = load_live()
+live = load_beside("live")  # direct camera video
+pictures = load_beside("pictures")  # the links to pictures of alerts
+push = load_beside("push")  # notifications for browsers
+datalink = load_beside("datalink")  # None: large transfers stay on the board link
 
 # The board's identity on the shared gateway, from gateway.json:
 #   origin: https://<worker>.<subdomain>.workers.dev (http://127.0.0.1:N or
@@ -1572,9 +1587,13 @@ class LinkSocket:
         self.timeout = sock.gettimeout()
         self._closed = False  # by this name websocket-client asks for it
         sock.setblocking(False)
+        self.keep_unsent(LINK_UNSENT_BYTES)
+
+    def keep_unsent(self, size):
+        """So much may wait in the kernel until the network takes it."""
         if UNSENT_OPTION is not None:
             try:
-                sock.setsockopt(socket.IPPROTO_TCP, UNSENT_OPTION, LINK_UNSENT_BYTES)
+                self.sock.setsockopt(socket.IPPROTO_TCP, UNSENT_OPTION, size)
             except OSError:  # an old kernel: as before
                 pass
 
@@ -1644,6 +1663,10 @@ class BoardLink(websocket.WebSocket):
     def connect(self, url, **options):
         super().connect(url, **options)  # the handshakes: one thread, an ordinary socket
         self.sock = LinkSocket(self.sock)
+
+    def close(self, *args, **options):
+        super().close(*args, **options)  # does nothing after send_close()
+        self.shutdown()
 
 
 class Turns:
@@ -1755,8 +1778,19 @@ class Room:
         self.lock = threading.Condition()
         self.kept = 0  # bytes in Body.data beyond the first CHUNK of each
         self.queued = 0  # bytes in Body.queue, or let in for it
+        self.files = set()  # the bodies that need the disk (on_disk)
+        self.disk = threading.Lock()  # one looks at the disk at a time; the link's thread never
         # Until when the link stood still, because a piece waited in let_in().
         self.held = 0.0
+
+    def on_disk(self):
+        """What the disk must still take: the copy that OctoPrint makes of each file, and what is
+        not written yet of those that do not stay in memory. Uploads share the disk, so one alone
+        cannot tell."""
+        with self.lock:
+            return sum(
+                len(b) + (max(0, len(b) - b.written) if b.spills else 0) for b in self.files
+            )
 
     def take(self, size):
         """Whether `size` more bytes may stay in memory; a negative one gives back."""
@@ -1808,8 +1842,11 @@ class Body:
     `kept` is called after each piece, `failed` with the error when the disk
     is full: both by that thread, and never after close()."""
 
-    def __init__(self, folder=None, kept=None, failed=None, room=None):
+    def __init__(self, folder=None, kept=None, failed=None, room=None, saved=False):
         self.folder = folder
+        self.saved = saved  # OctoPrint writes it to the disk, however short it is
+        self.spills = False  # it does not stay in memory: it is in `file`, or soon
+        self.written = 0  # bytes in `file`
         self.kept, self.failed = kept, failed
         self.room = room or Room()
         self.data = bytearray()
@@ -1919,14 +1956,32 @@ class Body:
             more = max(0, size - CHUNK) - self.counted
             if size <= MAX_JSON_REWRITE and self.room.take(more):
                 self.counted += more
+                if self.saved:
+                    self._need_disk()
                 self.data += payload
                 return
+            self.spills = True
+        self._need_disk()  # before anything is written
+        if self.file is None:
             self.file = tempfile.TemporaryFile(dir=self.folder)
             self.file.write(self.data)
+            self.written = len(self.data)
             self._forget()
-        if shutil.disk_usage(self.folder or tempfile.gettempdir()).free < KEEP_FREE + self.size:
-            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
         self.file.write(payload)
+        self.written += len(payload)
+
+    def _need_disk(self):
+        """Raise ENOSPC if there is no room for this body beside the others. (A file of up to
+        SMALL_BODY does not come here: it is nothing beside KEEP_FREE.)"""
+        with self.room.disk:
+            with self.room.lock:
+                self.room.files.add(self)
+            # In this order: what another body writes in between counts twice, and is never missed.
+            needed = self.room.on_disk()
+            if shutil.disk_usage(self.folder or tempfile.gettempdir()).free < KEEP_FREE + needed:
+                with self.room.lock:
+                    self.room.files.discard(self)  # it ends here: the next one can have its room
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
     def take(self):
         """The body for http.client: None, the bytes, or the file from its
@@ -1943,6 +1998,8 @@ class Body:
 
     def _drop(self):
         self._forget()
+        with self.room.lock:
+            self.room.files.discard(self)
         if self.file is not None:
             try:
                 self.file.close()
@@ -1973,7 +2030,12 @@ class Stream:
         # The board's generation at arrival: the remote session it belongs to.
         self.generation = generation
         self.body = Body(
-            folder, kept and (lambda: kept(self)), failed and (lambda e: failed(self, e)), room
+            folder,
+            kept and (lambda: kept(self)),
+            failed and (lambda e: failed(self, e)),
+            room,
+            saved=meta.get("method") == "POST"
+            and bool(UPLOADS.match(plain_path(meta.get("path")))),
         )
         self.allowed = CREDIT_FREE  # so much of its body the gateway may send (Board.credit)
         self.dealt = 0  # when it was allowed more last
@@ -1986,11 +2048,18 @@ class Stream:
         self.ended = False  # its req_end arrived: the upload is whole and waits for dispatch
         self.expired = False  # dropped by the upload idle deadline (answered 408)
         # The last word from the gateway about it (an upload's inactivity clock).
-        self.touched = time.monotonic()
+        self.asked = self.touched = time.monotonic()
         self.client = self.waiting_since = None  # who asks, since when it waits (Board.answer)
         self.works = True  # OctoPrint's thread pool answers it (Board.works)
         self.level = NORMAL  # how much it matters (Board.level)
         self.turn = False  # and is at it now (Turns)
+        # The data link that the rest of the answer, or of the upload, takes (datalink.py). None:
+        # the board link. size: of the answer's body, if known; sent: of it; began: when.
+        self.down = self.up = self.size = self.began = None
+        # shown: when a picture went out last (DataLink.leave_out). took: the last piece on the
+        # board link, in seconds.
+        self.sent = self.shown = self.took = 0
+        self.answered, self.moved = threading.Event(), False  # the gateway's word on `down`
 
     def beyond(self):
         """How many bytes of its body may be on their way or wait for the disk, beyond the
@@ -2261,6 +2330,7 @@ class ClientTracker:
         # identity_mismatch, incompatible_gateway, conflict, auth_failed,
         # not_found or duplicate, and since when (epoch s).
         self.printer, self.origin = printer, origin
+        self.build = None  # the gateway's, from its last hello
         self.state, self.since = "off", time.time()
         self.lock = threading.Lock()
         self.clients = {}
@@ -2388,6 +2458,7 @@ class ClientTracker:
                         "state": self.state,
                         "printer": self.printer,
                         "origin": self.origin,
+                        "build": self.build,
                         "since": self.since,
                     },
                     "clients": [
@@ -2472,7 +2543,10 @@ class Board:
     login_names = LOGIN_HEADERS  # with the names in config.yaml, read with the cameras
     far_ahead = None  # the deadline before_deadline refused last as too far ahead
     gives_credit = False  # the gateway of this link waits for it (serve, credit)
+    door, takes_push = None, False  # push.Door; the gateway of this link knows {"op": "push"}
     credit_lock = threading.Lock()  # Stream.allowed and what is left of CREDIT_BYTES
+    _pictures = None  # picture_store
+    data = None  # the second connection, for large bodies (datalink.py)
 
     def __init__(
         self,
@@ -2502,6 +2576,7 @@ class Board:
         self.gateway_config_path = gateway_config_path
         self.gateway_raw = self.read_raw(gateway_config_path) if gateway_config_path else None
         self.exit_code = None  # set when the board must stop (its gateway.json went away)
+        self.new_key_until = -INF  # time.monotonic(): KEY_SPREAD_SECONDS after a new key
         # Where relative camera URLs are fetched: --web-front, or on auto WebFronts (web_front).
         self.web_front_setting = web_front
         self.control_path = control_path
@@ -2566,6 +2641,7 @@ class Board:
         self.room = Room()
         self.turns = Turns()
         self.sockets = {}
+        self.data = None if datalink is None else datalink.DataLink(self, log)
         self.live = (
             None
             if live is None
@@ -2630,9 +2706,51 @@ class Board:
         self.stats["bytes_down"] += len(payload)
         self._send(bytes([kind]) + sid.to_bytes(4, "big") + payload, websocket.ABNF.OPCODE_BINARY)
 
+    def send_body(self, s, payload):
+        """A piece of the answer to `s`, on the link that its body takes."""
+        if self.data is not None:
+            self.data.choose(s)
+            if s.cancelled.is_set():
+                return
+        if s.down is None:
+            began = time.monotonic()
+            self.send_frame(KIND_BODY, s.id, payload)
+            s.took = time.monotonic() - began
+        else:
+            self.data.give_way(s)
+            self.stats["bytes_down"] += len(payload)
+            data = bytes([KIND_BODY]) + s.id.to_bytes(4, "big") + payload
+            self.data.send(s.down, data, websocket.ABNF.OPCODE_BINARY)
+        s.sent += len(payload)
+
+    def send_end(self, s):
+        """The end of an answer's body: behind it, so on the same link."""
+        end = {"op": "end", "id": s.id}
+        if s.down is None or not s.moved:  # cancelled before the gateway answered
+            self.send_json(end)
+        else:
+            self.data.send(
+                s.down, json.dumps(end, separators=(",", ":")), websocket.ABNF.OPCODE_TEXT
+            )
+
+    def broke(self, s):
+        """The data link of `s` ended, or a piece came on the wrong link: how
+        much of the body arrived is not known, so the request ends."""
+        s.cancel()
+        if not s.dispatched:
+            self.drop_stream(s)
+        msg = "the connection for large transfers broke"
+        try:
+            self.send_json({"op": "err", "id": s.id, "status": 502, "msg": msg})
+        except Exception:  # noqa: BLE001 -- the board link is gone, too
+            pass
+
     def report(self):
         while True:
             time.sleep(STATS_SECONDS)
+            store = self.picture_store()
+            if store is not None:
+                store.prune()
             log.info("stats %s", json.dumps(self.stats, separators=(",", ":")))
 
     def end_live(self, why):
@@ -2715,7 +2833,11 @@ class Board:
                 self.send_json({"op": "drop_clients"})
             except Exception as exc:  # noqa: BLE001
                 log.info("the gateway is not connected (%r); it drops them itself", exc)
+            if self.data is not None:
+                self.data.close(for_good=False)
             return
+        if old is None or ident.key != old.key:
+            self.new_key_until = time.monotonic() + KEY_SPREAD_SECONDS
         with self.state_lock:
             self.set_identity(ident)
             # Camera aliases are made from the key, origin and prefix.
@@ -3082,9 +3204,22 @@ class Board:
             self.stop(0)
             os._exit(0)
 
+    def open_door(self, run_dir):
+        """Take notifications for browsers from the plugin (push.py)."""
+        if push is not None:
+            self.door = push.Door(run_dir, self.push_problem, self.send_json)
+            self.door.open()
+
+    def push_problem(self):
+        if not self.permitted():
+            return "off"
+        if self.ws is None:
+            return "offline"
+        return None if self.takes_push else "old"
+
     def watch_control(self):
         while True:
-            time.sleep(1)
+            (time.sleep if self.door is None else self.door.wait)(1)
             self.check_parent()
             self.check_gateway_config()
             self.apply_control()
@@ -3095,6 +3230,8 @@ class Board:
         while True:
             time.sleep(1)
             self.credit()  # for uploads that waited for others which have ended
+            if self.data is not None:
+                self.data.sweep()
             self.sweep_uploads()
             self.sweep_line()
             if self.live is not None:
@@ -3173,30 +3310,49 @@ class Board:
             if time.monotonic() - started > 60 or self.generation != generation:
                 # A link that lasted, or one closed for a new session: dial again soon.
                 delay = 1
-            time.sleep(delay)
-            delay = min(delay * 2, 30)
+            self.rest(delay)
+            spreads = time.monotonic() < self.new_key_until
+            delay = min(delay * 2, KEY_RETRY_SECONDS if spreads else 30)
+
+    def rest(self, seconds):
+        """The pause before the next dial. A new identity or session ends it:
+        a board whose key was just replaced must not sit out a refusal."""
+        end, generation = time.monotonic() + seconds, self.generation
+        while self.generation == generation and time.monotonic() < end:
+            time.sleep(min(0.5, seconds))
 
     @staticmethod
-    def connect_headers(identity):
-        return [
+    def connect_headers(identity, ticket=None):
+        headers = [
             "Authorization: Bearer " + identity.key,
             "X-PiNozCam-Install: " + identity.install,
             "X-PiNozCam-Protocol: %d" % GATEWAY_PROTOCOL,
             "User-Agent: " + UA,
         ]
+        if ticket:
+            headers.append("X-PiNozCam-Ticket: " + ticket)
+        elif pictures is not None:
+            # What an older board cannot do. A header costs no message, and an older gateway
+            # takes no notice of it.
+            headers.append("X-PiNozCam-Can: pictures")
+        return headers
 
-    def dial(self, identity):
-        """Open the board link of `identity`; a refusal the Worker states
-        (404, 403, 409, or a Worker that does not speak protocol 2) raises
-        GatewayRefused with the state it means."""
+    def dial(self, identity, ticket=None):
+        """Open the board link of `identity`, or with a `ticket` its data link
+        (datalink.py; a Worker that does not know it answers 404); a refusal
+        the Worker states (404, 403, 409, or a Worker that does not speak
+        protocol 2) raises GatewayRefused with the state it means."""
         try:
-            return websocket.create_connection(
-                board_url(identity),
-                header=self.connect_headers(identity),
+            ws = websocket.create_connection(
+                board_url(identity) + ("data/" if ticket else ""),
+                header=self.connect_headers(identity, ticket),
                 timeout=20,
                 suppress_origin=True,
                 class_=BoardLink,
             )
+            if ticket:
+                ws.sock.keep_unsent(datalink.UNSENT_BYTES)
+            return ws
         except websocket.WebSocketBadStatusException as exc:
             status = getattr(exc, "status_code", None)
             state = HANDSHAKE_STATES.get(status)
@@ -3303,18 +3459,22 @@ class Board:
             return
         # Cloudflare answers every ping, so silence means a dead link.
         ws.settimeout(PING_SECONDS * 3)
+        self.clients.build = build if type(build) is int else None
         self.set_state("online")
         self.clients.changed()
         log.info("connected to the gateway as printer %s", identity.printer)
         if self.view_on():  # said for every link; a gateway that hears nothing serves none
             self.tell_view()
         self.gives_credit = isinstance(build, int) and build >= CREDIT_BUILD
+        self.takes_push = push is not None and isinstance(build, int) and build >= push.BUILD
         stop = threading.Event()
         threading.Thread(target=self.pinger, args=(ws, stop), daemon=True).start()
         after = "connecting"
         try:
             if self.gives_credit:
                 self.send_json({"op": "state", "state": "credit %d" % CREDIT_FREE})
+            if self.data is not None and isinstance(build, int) and build >= datalink.BUILD:
+                self.send_json({"op": "state", "state": "data"})  # it answers with a ticket
             while True:
                 op, data = ws.recv_data(control_frame=True)
                 if op in (
@@ -3372,6 +3532,8 @@ class Board:
                 return
 
     def drop_all(self):
+        if self.data is not None:
+            self.data.close()
         for s in list(self.streams.values()):
             s.cancel()
             if not s.dispatched:  # else the thread that sends it to OctoPrint ends it
@@ -3381,6 +3543,8 @@ class Board:
         self.turns.clear()
         self.streams.clear()
         self.sockets.clear()
+        if self.door is not None:
+            self.door.dropped()
 
     # -- dispatch ----------------------------------------------------------
 
@@ -3399,6 +3563,7 @@ class Board:
         return not (
             path.startswith((WEBCAM_PATH, "/webcam", "/sockjs/", "/static/", "/downloads/"))
             or is_live(path)
+            or is_picture(path)
         )
 
     @staticmethod
@@ -3449,7 +3614,7 @@ class Board:
             pass
 
     def too_late(self, s):
-        return time.monotonic() - s.waiting_since > APP_WAIT_SECONDS and self.gave_up(s)
+        return time.monotonic() - s.asked > APP_WAIT_SECONDS and self.gave_up(s)
 
     def refuse_late(self, s):
         self.stats["late"] = self.stats.get("late", 0) + 1
@@ -3457,7 +3622,7 @@ class Board:
             "%s %s -> 503, it waited %.0fs: too long",
             s.meta.get("method"),
             (s.meta.get("path") or "").split("?", 1)[0],
-            time.monotonic() - s.waiting_since,
+            time.monotonic() - s.asked,
         )
         self.refuse(s)
 
@@ -3534,6 +3699,8 @@ class Board:
             return self.send_json({"op": "ws_close", "id": sid})
         if op == "note":
             log.info("gateway: %s", m.get("msg"))
+        elif op == "push" and self.door is not None:
+            self.door.answered(m)
         elif op == "req":
             level = self.level(m.get("method", "GET"), m.get("path") or "")
             most = MAX_STREAMS + (MORE_ACTS if level == ACT else 0)
@@ -3567,7 +3734,9 @@ class Board:
                     pass
         elif op == "req_end":
             s = self.streams.get(sid)
-            if s is not None and s.touch(end=True):
+            if s is not None and s.up is not None:  # it must come behind the last piece
+                self.broke(s)
+            elif s is not None and s.touch(end=True):
                 s.body.finish(lambda: self.whole(s))
         elif op == "ws":
             if len(self.sockets) >= MAX_APP_SOCKETS:
@@ -3594,6 +3763,8 @@ class Board:
             self.streams[sid].running.clear()
         elif op == "resume" and sid in self.streams:
             self.streams[sid].running.set()
+        elif op == "data" and self.data is not None:
+            self.data.heard(m)
 
     # -- uploads -----------------------------------------------------------
 
@@ -3628,6 +3799,8 @@ class Board:
                 got = x.body.stored
                 ahead, most = x.allowed - got, CREDIT_FREE + held[x] + spare
                 n = min(window, max(min(most, least), most - kept_back))
+                if self.data is not None and self.data.takes(x):
+                    n = min(n, least + CHUNK)  # commands wait behind it until then
                 if ahead < CHUNK:
                     if used_up or n < least:
                         used_up = True
@@ -3661,13 +3834,16 @@ class Board:
         except Exception:  # noqa: BLE001 -- the link is gone, and the client with it
             pass
 
-    def on_frame(self, data):
-        if len(data) < 5:
+    def on_frame(self, data, link=None):
+        """`link`: the data link that it came on. None: the board link."""
+        if len(data) < 5 or link is not None and data[0] != KIND_BODY:
             return
         kind, sid, payload = data[0], int.from_bytes(data[1:5], "big"), data[5:]
         self.stats["bytes_up"] += len(payload)
         if kind == KIND_BODY:
             s = self.streams.get(sid)
+            if s is not None and s.up is not link:
+                return self.broke(s)
             if s is not None and s.touch():
                 try:
                     s.body.add(payload)
@@ -3784,6 +3960,8 @@ class Board:
                 self.web_front(entry.target[1], url in cameras.snapshot_for)
 
     def proxy_request(self, s):
+        if is_picture(s.meta.get("path")):
+            return self.picture_request(s)
         m, sid = s.meta, s.id
         t0, sent, status = time.monotonic(), 0, "-"
         self.stats["requests"] += 1
@@ -3796,7 +3974,7 @@ class Board:
         conn = poll = None
         cameras = self.current_cameras()
         prefix = getattr(self, "prefix", None)
-        entry, head_sent = None, False
+        entry, head_sent, asked = None, False, False
         try:
             path = m.get("path")
             method = m.get("method", "GET")
@@ -3891,6 +4069,9 @@ class Board:
                 return self.send_json(
                     {"op": "err", "id": sid, "status": 503, "msg": "remote access is off"}
                 )
+            if self.too_late(s):  # since its turn came: the camera addresses took long
+                status = "late"
+                return self.refuse_late(s)
             if not s.begin():
                 return  # cancelled before dispatch: nothing reaches the local server
             if entry is not None:
@@ -3925,6 +4106,7 @@ class Board:
             if s.body.file is not None:
                 conn.blocksize = CHUNK
             conn.request(method, path, body=body, headers=headers)
+            asked = True
             res = conn.getresponse()
             self.heard(s)
             status = res.status
@@ -3984,11 +4166,11 @@ class Board:
                 # The camera's own Content-Type stays: parts go out under its boundary,
                 # so a body that stops parsing can still be passed on as it is.
                 self.send_json({"op": "res", "id": sid, "status": res.status, "headers": out})
-                head_sent = True
+                head_sent, s.size = True, math.inf
                 sent, status, rest = self.relay_mjpeg(s, res, delimiter)
                 if rest is None or view is not None:
                     if not s.cancelled.is_set():
-                        self.send_json({"op": "end", "id": sid})
+                        self.send_end(s)
                     return
                 first = rest
             elif (
@@ -4065,8 +4247,9 @@ class Board:
                     head["length"] = res.length
                 self.send_json(head)
                 head_sent = True
+                s.size = head.get("length", len(first) if first and scan is None else None)
             for off in range(0, len(first), CHUNK):
-                self.send_frame(KIND_BODY, sid, first[off : off + CHUNK])
+                self.send_body(s, first[off : off + CHUNK])
                 sent += len(first[off : off + CHUNK])
             while not s.cancelled.is_set():
                 if not s.running.wait(BODY_STALL_SECONDS):
@@ -4084,17 +4267,17 @@ class Board:
                         chunk = scan.flush()
                         scan = None
                         if chunk:
-                            self.send_frame(KIND_BODY, sid, chunk)
+                            self.send_body(s, chunk)
                             sent += len(chunk)
                     break
                 if scan is not None:
                     chunk = scan.feed(chunk)
                     if not chunk:
                         continue
-                self.send_frame(KIND_BODY, sid, chunk)
+                self.send_body(s, chunk)
                 sent += len(chunk)
             if not s.cancelled.is_set():
-                self.send_json({"op": "end", "id": sid})
+                self.send_end(s)
         except CameraLeak:
             log.warning(
                 "a JSON response too large to rewrite carries a camera URL; cut off before it"
@@ -4123,7 +4306,7 @@ class Board:
                         "op": "err",
                         "id": sid,
                         "status": 503,
-                        "msg": "OctoPrint unreachable",
+                        "msg": NOT_KNOWN if asked and s.level == ACT else "OctoPrint unreachable",
                         "state": "unreachable",
                     }
                 else:
@@ -4165,6 +4348,55 @@ class Board:
                 " (%s, waited %.0fms)" % (LEVEL_NAMES[s.level], (t0 - s.waiting_since) * 1000)
                 if s.works and s.waiting_since is not None
                 else "",
+            )
+
+    # -- pictures of alerts --------------------------------------------------
+
+    def picture_store(self):
+        """The pictures the plugin keeps (gateway/pictures.py), or None."""
+        folder = getattr(self, "run_dir", None)
+        if pictures is None or folder is None:
+            return None
+        if self._pictures is None:
+            self._pictures = pictures.Store(os.path.join(folder, pictures.FOLDER))
+        return self._pictures
+
+    def picture_request(self, s):
+        """The picture of one alert, for the link in a message. The gateway let it in without a
+        login, so the link is checked again here, and OctoPrint never sees the request. Whoever
+        asks is no client for the status chip: a notification loads it by itself."""
+        t0, status, jpeg, store = time.monotonic(), 503, None, self.picture_store()
+        try:
+            if s.meta.get("method") != "GET":
+                status = 405
+            elif store is not None and self.permitted(s.generation) and s.begin():
+                who = self.identity
+                status, jpeg = store.answer(
+                    s.meta.get("path"), who.key, who.printer, who.cred_version
+                )
+            if jpeg is None:
+                self.send_json({"op": "err", "id": s.id, "status": status, "msg": "no picture"})
+                return
+            head = [["Content-Type", "image/jpeg"], ["Cache-Control", "no-store"]]
+            self.send_json(
+                {"op": "res", "id": s.id, "status": 200, "headers": head, "length": len(jpeg)}
+            )
+            for at in range(0, len(jpeg), CHUNK):  # in pieces: others send between them
+                if s.cancelled.is_set():
+                    return
+                self.send_frame(KIND_BODY, s.id, jpeg[at : at + CHUNK])
+            self.send_json({"op": "end", "id": s.id})
+        except Exception as exc:  # noqa: BLE001 -- the link is gone, and the client with it
+            status = "err:" + type(exc).__name__
+        finally:
+            self.drop_stream(s)
+            log.info(
+                "%s %s... -> %s %dB %.0fms",
+                s.meta.get("method"),
+                pictures.PATH if pictures is not None else "",
+                status,
+                len(jpeg or b""),
+                (time.monotonic() - t0) * 1000,
             )
 
     # -- direct video ------------------------------------------------------
@@ -4612,7 +4844,7 @@ class Board:
         log.info("a live view of OctoApp ended: %s", why)
         s.cancel()
         try:
-            self.send_json({"op": "end", "id": s.id})
+            self.send_end(s)
         except Exception:  # noqa: BLE001
             pass
 
@@ -4757,6 +4989,9 @@ class Board:
                 if not s.running.is_set() or now < due - 0.25 * interval:
                     dropped += 1
                     continue
+                if self.data is not None and self.data.leave_out(s, now):
+                    dropped += 1
+                    continue
                 due = due + interval if now - due < interval else now + interval
                 # Our own page gets each picture behind its length: nothing to look for.
                 part = (
@@ -4766,7 +5001,7 @@ class Board:
                 )
                 # One WebSocket message per frame: the object bills inbound messages
                 # 20:1, and a frame (MAX_FRAME) is far below its 32 MiB message cap.
-                self.send_frame(KIND_BODY, s.id, part)
+                self.send_body(s, part)
                 sent += len(part)
                 passed += 1
         return (
@@ -4821,6 +5056,9 @@ class Board:
                 if now < due:
                     s.cancelled.wait(min(due - now, 0.25))
                     continue
+                if self.data is not None and self.data.leave_out(s, now):
+                    s.cancelled.wait(0.05)
+                    continue
                 # The schedule of relay_mjpeg, without its tolerance: here the
                 # board decides when a picture is taken.
                 due = due + interval if now - due < interval else now + interval
@@ -4838,9 +5076,9 @@ class Board:
                     break
                 if head is not None:
                     self.send_json(head)
-                    head = None
+                    head, s.size = None, math.inf
                 piece = mjpeg_part(delimiter, kind, frame)
-                self.send_frame(KIND_BODY, s.id, piece)
+                self.send_body(s, piece)
                 sent += len(piece)
                 passed += 1
         except (OSError, http.client.HTTPException) as exc:
@@ -4858,7 +5096,7 @@ class Board:
                     }
                 )
             else:
-                self.send_json({"op": "end", "id": s.id})
+                self.send_end(s)
         return sent, "from snapshots: %d parts, %s" % (passed, why)
 
     def end_stalled(self, s, seconds):
@@ -5129,6 +5367,7 @@ def main():
     )
     b.parent_pid = args.parent_pid
     b.run_dir = run_dir
+    b.open_door(run_dir)
 
     def terminate(signum, frame):
         # The plugin stops the board (shutdown, disable, Unlock): leave the

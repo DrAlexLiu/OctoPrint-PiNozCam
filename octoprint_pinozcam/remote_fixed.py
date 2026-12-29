@@ -55,6 +55,7 @@ from flask import Response
 from .gateway import board_process
 from .gateway import control as gateway_control
 from .gateway.cloudflare import GatewayError
+from .remote_pictures import RemotePicturesMixin
 
 API = "https://api.cloudflare.com/client/v4"
 # Cloudflare refuses urllib's default User-Agent (error 1010).
@@ -151,7 +152,7 @@ class ClientPicker:
             return current
 
 
-class FixedRemoteMixin:
+class FixedRemoteMixin(RemotePicturesMixin):
     """Mixed into PinozcamPlugin; see the module docstring."""
 
     _remote_picker = None
@@ -266,7 +267,7 @@ class FixedRemoteMixin:
     def _remote_await_link(self):
         """After a switch-on the board needs a moment to connect; a Test
         before that would report a fault."""
-        waiting = ("off", "offline", "connecting", "not_found")
+        waiting = ("off", "offline", "connecting", "not_found", "auth_failed")
         end = time.monotonic() + LINK_WAIT_SECONDS
         while self._remote_gateway().connection()["state"] in waiting and time.monotonic() < end:
             time.sleep(0.25)
@@ -308,7 +309,7 @@ class FixedRemoteMixin:
             return self._remote_snapshot_locked()
 
     def _remote_snapshot_locked(self):
-        now = time.time()
+        stamp, now = self.page_stamp(), time.time()
         try:
             enabled = bool(self._settings.get_boolean(["enableRemote"]))
             state = self._remote_board_state()
@@ -327,7 +328,7 @@ class FixedRemoteMixin:
                     "client": None,
                     "count": 0,
                     "clients": [],
-                    "at": now,
+                    **stamp,
                 }, PUSH_IDLE_SECONDS
             fresh = now - state.get("updated", 0) <= STALE_SECONDS
             connected = bool(fresh and (state.get("gateway") or {}).get("connected"))
@@ -385,7 +386,7 @@ class FixedRemoteMixin:
                     "client": label(chosen) if chosen else None,
                     "count": len(active),
                     "clients": [label(c) for c in active],
-                    "at": now,
+                    **stamp,
                 },
                 min(w for w in wake if w is not None),
             )
@@ -397,7 +398,7 @@ class FixedRemoteMixin:
                 "client": None,
                 "count": 0,
                 "clients": [],
-                "at": now,
+                **stamp,
             }, PUSH_IDLE_SECONDS
 
     # ------------------------------------------------------------ push
@@ -611,6 +612,8 @@ class FixedRemoteMixin:
         with self._remote_control_lock:
             self._settings.set(["remoteOnSince"], now if now else 0.0)
             self._settings.set(["remoteSession"], secrets.token_hex(8) if now else "")
+            # After the session is gone: picture_link looks at it once more.
+            self.remote_forget_pictures()
 
     def _remote_session_goes_on(self, now):
         """Under _remote_control_lock: whether the session on now can simply
@@ -719,12 +722,17 @@ class FixedRemoteMixin:
             return data
         return dict(data, remoteOnSince=now)
 
-    def remote_settings_saved(self, was_on):
+    def remote_form(self):
+        """The printer's name and login in the settings, for remote_settings_saved."""
+        keys = "remotePrinterName", "remoteAppUser", "remoteAppPassword"
+        return [self._settings.get([key]) or "" for key in keys]
+
+    def remote_settings_saved(self, was_on, form=None):
         """After a settings save (inside its _switch_lock): a change of
         enableRemote starts or stops the auto-off clock and the session,
         and the board is told either way. On before this printer is
         registered waits for the registration, which this same save may
-        start; see set_remote_enabled."""
+        start; see set_remote_enabled. `form`: remote_form() before the save."""
         with self._switch_lock:
             on = bool(self._settings.get_boolean(["enableRemote"]))
             if on != bool(was_on):
@@ -749,26 +757,22 @@ class FixedRemoteMixin:
             )
         self._remote_ensure_loops()
         self._remote_wake()
-        self._remote_register_saved()
+        self._remote_register_saved(form is None or form != self.remote_form())
 
-    def _remote_register_saved(self):
+    def _remote_register_saved(self, typed):
         """A Save that changed the printer name, login or password while
         locked registers them; the addresses switch only once the gateway
         confirmed them."""
         if (self._settings.get(["remoteGatewayState"]) or "unlocked") != "locked":
             return  # nothing to register on; no controller needed
         gw = self._remote_gateway()
-        self._remote_register_changed(gw)
+        self._remote_register_changed(gw, typed)
 
-    def _remote_register_changed(self, gw):
+    def _remote_register_changed(self, gw, typed):
         if not gw.save_needs_register():
             return
         try:
-            gw.start_register(
-                self._settings.get(["remotePrinterName"]) or "",
-                self._settings.get(["remoteAppUser"]) or "",
-                self._settings.get(["remoteAppPassword"]) or "",
-            )
+            gw.start_saved(typed)
         except GatewayError as exc:
             self._logger.warning(
                 "Remote gateway: the saved credentials were not applied (%s)", exc.cls
@@ -899,6 +903,9 @@ class FixedRemoteMixin:
                 "Remote access: the board was not told the switch at startup: %s", problem
             )
         self._remote_ensure_loops()
+        if not self._settings.get_boolean(["webhookPictureLink"]):
+            # Cleared by a save that a power cut ended before it came to the pictures.
+            self.remote_forget_pictures()
         if (self._settings.get(["remoteGatewayState"]) or "unlocked") != "unlocked":
             # After control.json has the switch: the board starts with it
             # (if the printer is registered and the identity is this board's).
@@ -972,6 +979,7 @@ class FixedRemoteMixin:
             try:
                 self.remote_retry_control()
                 self.remote_auto_off_tick(time.time())
+                self._remote_gateway().tend()
             except Exception:  # noqa: BLE001
                 self._logger.exception("Remote access auto-off check failed")
 

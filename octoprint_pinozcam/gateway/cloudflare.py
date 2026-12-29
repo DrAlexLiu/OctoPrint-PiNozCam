@@ -84,7 +84,8 @@ MESSAGES = {
     "Update this plugin first.",
     "gateway_full": "This gateway already serves the most printers it can.",
     "name_invalid": "This printer name cannot be used.",
-    "name_taken": "Another printer on this gateway already uses this name. Choose another one.",
+    "name_taken": "Another printer on this gateway already uses this name. "
+    "Choose another name, or rename the other printer.",
     "frozen": "The gateway is being removed by another printer right now. Try again later.",
     "propagation_timeout": "Cloudflare did not show the change in time. "
     "Try again; nothing is repeated twice.",

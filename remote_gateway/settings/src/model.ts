@@ -389,7 +389,7 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
   self.remoteRemoveUnconfirmed = ko.pureComputed(() => gw()?.state === "remove_unconfirmed");
   self.remotePrinterRegistered = ko.pureComputed(() => printer()?.state === "registered");
   self.remoteOpRunning = ko.pureComputed(() => self.remoteGatewayState()?.op?.status === "running");
-  self.remoteCredentialsEnabled = ko.pureComputed(() => self.remoteLocked() && !self.remoteCopied());
+  self.remoteCredentialsEnabled = ko.pureComputed(() => self.remoteLocked() && (!self.remoteCopied() || gw()?.own === true));
 
   // The login's validation applies only while locked: until then its group
   // is disabled and its drafts are not used. The printer name belongs to
@@ -618,7 +618,9 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
   // A cloned SD card or a restored backup carries another board's identity
   // (gateway state "copied"), or another board with this one's took the link
   // over ("duplicate"). Unlock here would remove the other board's printer,
-  // so nothing but this question is offered until it is answered.
+  // so nothing but this question is offered until it is answered. A new
+  // password is what locks a copy out: the board that can show that it is the
+  // original may save one at once, however often the copy takes the link.
   self.remoteCopiedBusy = ko.observable(false);
   self.remoteCopied = ko.pureComputed(() => {
     const s = self.remoteGatewayState();
@@ -632,7 +634,8 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
       ? `Remote access was set up for ${name} on another board; this OctoPrint is a copy of it (a cloned SD card or a restored backup). This board does not connect until you say which it is.`
       : `Another board connected to the gateway as ${name} with the same identity (a cloned SD card or a restored backup), so this board stopped connecting.`;
     return `${why} "This is ${name}": the original, or the same printer on new hardware; it keeps the address and login, and the other board must not use them any more. `
-      + `"This is another printer": this board forgets the copied identity, nothing changes in Cloudflare, and Lock then gives it its own.`;
+      + `"This is another printer": this board forgets the copied identity, nothing changes in Cloudflare, and Lock then gives it its own.`
+      + (gw()?.state === "copied" ? "" : ` To lock the other board out, press "This is ${name}", then New password and Save: its key then stops working.`);
   });
   function resolveCopied(choice: "same" | "new"): void {
     if (self.remoteCopiedBusy.peek() || !self.remoteCopied.peek()) return;
@@ -1190,6 +1193,9 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
   self.remoteConnectionText = ko.pureComputed(() => {
     const s = self.remoteGatewayState();
     if (!s || s.printer.state !== "registered") return "";
+    // A Save changes the board key: the board is refused for some seconds until
+    // it has the new one and all servers know that.
+    if (s.connection.state === "auth_failed" && self.remoteOpRunning()) return CONNECTION_LABELS.connecting;
     return CONNECTION_LABELS[s.connection.state];
   });
 

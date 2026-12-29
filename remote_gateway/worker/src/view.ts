@@ -29,14 +29,14 @@ export type Refusal = "login" | "signature" | "path" | "ended" | "far" | "size" 
 const recent = new Map<string, number>();
 let minute = 0;
 
-function often(signature: string, now: number): boolean {
+export function often(signature: string, now: number, most = VIEW_PER_MINUTE): boolean {
   if (Math.floor(now / 60) !== minute) {
     minute = Math.floor(now / 60);
     recent.clear();
   }
   const n = (recent.get(signature) ?? 0) + 1;
   recent.set(signature, n);
-  return n > VIEW_PER_MINUTE;
+  return n > most;
 }
 
 // null: let it in. `rest` is the path below the printer's name.

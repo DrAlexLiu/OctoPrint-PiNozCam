@@ -73,6 +73,10 @@ the [**Custom Webhook**](docs/notifications.md#custom-webhook) sends each alert,
 with its picture if you want, to your automations. It also works with Node-RED,
 n8n and your own server.
 
+**In your browser:** your phone or computer shows each alert as a
+[**notification**](docs/notifications.md#browser-notifications), without any chat
+service. You need remote access for it.
+
 Setup guide: [docs/notifications.md](docs/notifications.md)
 
 ## 🌍 3. Remote access: your OctoPrint from anywhere
@@ -293,8 +297,8 @@ The wizard has five steps:
 1. **The camera.** PiNozCam uses the camera of OctoPrint.
 2. **The sensitivity.** The default fits the AI model of your board.
 3. **What happens at a failure.** Start with **Alert only**.
-4. **Your phone.** Telegram, Discord and the webhook are off. You can connect
-   them in the settings ([docs/notifications.md](docs/notifications.md)).
+4. **Your phone.** Telegram, Discord, the webhook and browser notifications are
+   off. You can connect them in the settings ([docs/notifications.md](docs/notifications.md)).
 5. **Remote Control.** It opens your OctoPrint from anywhere. It is off until
    you set it up ([docs/remote-access.md](docs/remote-access.md)).
 
@@ -321,7 +325,12 @@ data leave your network only when **you** turn on one of these:
   message after a save send a camera picture and text to that service.
   [What each message contains](docs/notifications.md#privacy-notes)
 - **Custom Webhook.** Alerts go to the address that you enter. They have a picture
-  only if you select **Send Picture**.
+  only if you select **Send Picture**, or a link to it with **Send Picture Link**.
+  Everybody who has the link can see this one picture for 16 hours.
+- **Browser notifications.** The text of an alert goes through your own Cloudflare
+  account, which encrypts it for your device, and through the push service of
+  Google, Apple, Mozilla or Microsoft, which cannot read it. It has the link to the
+  picture only with **Send Picture Link**.
 - **Remote Access.** Your OctoPrint pages, your commands and the camera
   pictures go through your own Cloudflare account. They are encrypted on the way
   to Cloudflare and from there to your board. At Cloudflare the data is

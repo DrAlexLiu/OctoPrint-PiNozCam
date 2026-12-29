@@ -115,12 +115,21 @@ def locked_record(install_id, board_key):
 
 
 def active_record(
-    install_id, board_key, printer, login, password, cred_version, salt=None, cookie_key=None
+    install_id,
+    board_key,
+    printer,
+    login,
+    password,
+    cred_version,
+    salt=None,
+    cookie_key=None,
+    key_version=0,
 ):
     """The record a saved printer has. A new salt and cookie key each time
-    unless given."""
+    unless given. `key_version`: the credVersion that brought this board key,
+    by which the gateway tells a link with an old key; 0 for the key from Lock."""
     salt = salt or b64url(secrets.token_bytes(16))
-    return {
+    record = {
         "v": RECORD_VERSION,
         "install": install_id,
         "state": "active",
@@ -132,6 +141,9 @@ def active_record(
         "credVersion": cred_version,
         "cookieKey": cookie_key or new_cookie_key(),
     }
+    if key_version:
+        record["keyVersion"] = key_version
+    return record
 
 
 def serialize(record):
@@ -179,6 +191,9 @@ def record_problem(name, record):
         return "credential_format"
     if not 1 <= cred <= MAX_CRED_VERSION:
         return "cred_version"
+    key_version = record.get("keyVersion", 0)
+    if type(key_version) is not int or not 0 <= key_version <= cred:
+        return "key_version"
     return None
 
 

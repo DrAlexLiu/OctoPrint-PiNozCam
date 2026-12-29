@@ -10,7 +10,7 @@ on:
       version:
         description: Runtime Wheel version
         required: true
-        default: "1.1.2rc2"
+        default: "1.1.2rc3"
         type: string
       models_release:
         description: >-
@@ -78,55 +78,55 @@ jobs:
   cpu-x86:
     uses: ./.github/workflows/build-x86-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc2' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
       models_release: ${{ inputs.models_release }}
 
   cpu-armhf:
     uses: ./.github/workflows/build-armhf-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc2' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
       models_release: ${{ inputs.models_release }}
 
   cpu-macos-arm64:
     uses: ./.github/workflows/build-macos-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc2' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
       models_release: ${{ inputs.models_release }}
 
   gpu-aarch64:
     uses: ./.github/workflows/build-gpu-aarch64-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc2' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
       models_release: ${{ inputs.models_release }}
 
   gpu-x86:
     uses: ./.github/workflows/build-gpu-x86-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc2' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
       models_release: ${{ inputs.models_release }}
 
   rockchip:
     uses: ./.github/workflows/build-rockchip-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc2' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
       models_release: ${{ inputs.models_release }}
 
   a733:
     uses: ./.github/workflows/build-a733-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc2' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
       models_release: ${{ inputs.models_release }}
 
   t527:
     uses: ./.github/workflows/build-t527-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc2' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
       models_release: ${{ inputs.models_release }}
 
   rdkx5:
     uses: ./.github/workflows/build-rdkx5-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc2' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
       models_release: ${{ inputs.models_release }}
 
   bundle:
@@ -204,7 +204,7 @@ jobs:
 
       - name: Assemble release bundle and unified checksums
         env:
-          VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc2' }}
+          VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
         run: |
           python3 src/runtime/assemble_release.py \
             --artifact-root build-products \
@@ -217,7 +217,7 @@ jobs:
         # The Wheels are already in the artifacts of the build jobs. A second
         # copy of them (1 GB) is only made for a tag, where the draft release
         # and the publishing workflows need it.
-        if: "!startsWith(github.ref, 'refs/tags/')"
+        if: "!(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pinozcam-runtime-checksums-${{ github.sha }}
@@ -225,8 +225,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # publish-pypi.yml takes the Wheels only from the run of a pushed tag. So a
+      # run by hand makes no release bundle and no draft, whatever it builds.
       - name: Upload immutable release bundle
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pinozcam-runtime-release-${{ github.sha }}
@@ -240,8 +242,8 @@ jobs:
 
   draft-release:
     name: Create draft GitHub pre-release
-    # Never from models that are not public.
-    if: startsWith(github.ref, 'refs/tags/') && inputs.models_release == ''
+    # Only a run by hand can take models that are not public.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs: bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 10

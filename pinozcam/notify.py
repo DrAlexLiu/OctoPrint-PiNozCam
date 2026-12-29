@@ -9,7 +9,8 @@ into their exception messages.
 
 Part of the shared core: the printer is reached only through the platform
 hooks of pinozcam/host.py (printer_status, pause_print, resume_print,
-cancel_print, instance_name), never through a platform object. ImageMixin
+cancel_print, instance_name), never through a platform object; so are the
+browsers that get notifications (push_ready, push_send). ImageMixin
 supplies current_view_image, create_no_camera_image and notification_image;
 acquisition goes through Host.take_picture.
 """
@@ -20,6 +21,7 @@ import time
 import uuid
 import weakref
 from collections import namedtuple
+from contextlib import contextmanager
 from io import BytesIO
 
 from . import credentials, webhook
@@ -27,6 +29,7 @@ from .discord_bot import DiscordBot
 from .discord_bot import buttons as discord_buttons
 from .discord_bot import confirm_buttons as discord_confirm_buttons
 from .host import (
+    HostError,
     OtherJob,
     PrinterActionError,
     PrinterActionUnconfirmed,
@@ -62,12 +65,15 @@ TELL_AGAIN_ROUNDS = 60
 # PrintFile of the print it tells of, None the job that the platform shows.
 # `refused`: PiNozCam found a failure in that print and did not touch the
 # printer, because it runs another job by now. `picture_to`: the webhook
-# address when the picture was taken, the only one that may get it, or "" if
-# Send Picture was off then (None: the address when the message is queued).
+# address when the picture was taken, the only one that may get it or a link to
+# it, or "" if Send Picture and Send Picture Link were off then (None: the
+# address when the message is queued). `linked`: whether Send Picture Link was on
+# when the picture was taken, for the browsers (None: when the message is
+# queued).
 # `id`: the MessageId, the same for every repetition of the message, so that a
 # receiver can drop doubles (None: it has none).
-About = namedtuple("About", "file refused picture_to id",
-                   defaults=(None, False, None, None))
+About = namedtuple("About", "file refused picture_to id linked",
+                   defaults=(None, False, None, None, None))
 
 
 class MessageId(str):
@@ -209,6 +215,8 @@ class ActionTracker:
         # core comes up), "open" from a start to its end, "ended" after.
         self.phase = "none"
         self.file = None
+        # Starts that have arrived and wait for the core's action_gate.
+        self.starts = 0
         # Bumped by every Save that changes a channel's settings.
         self.generations = {}
 
@@ -253,6 +261,19 @@ class ActionTracker:
             self.watches = [w for w in self.watches if w.channel != channel]
         for watch in gone:
             watch.retire()
+
+    @contextmanager
+    def starting(self):
+        """Around a start until the core has retired the print before it. An
+        action that holds action_gate meanwhile reads the numbers of the old
+        print, and looks at `starts` in its last check."""
+        with self.lock:
+            self.starts += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.starts -= 1
 
     def mark(self):
         """The number of the open print and its phase: it is another one
@@ -813,7 +834,7 @@ class NotifyMixin:
         (name, configured, muted, send) per medium. Adding a third service
         means adding a row here; it must never mean adding a call site.
         """
-        return (
+        media = (
             ("telegram",
              bool(self.enable_telegram and self.telegram_bot_token
                   and self.telegram_chat_id),
@@ -835,6 +856,11 @@ class NotifyMixin:
              bool(self.alerts_muted),
              self._send_webhook),
         )
+        # No row without a browser: then nothing says a word about it.
+        if self.push_ready():
+            media += (("push", True, bool(self.alerts_muted),
+                       self._send_push),)
+        return media
 
     def _send_telegram(self, caption, image, buttons, silent, bot=None,
                        chat_id=None):
@@ -918,18 +944,93 @@ class NotifyMixin:
         with self.lock:
             on, url = self.enable_webhook, self.webhook_url
             allowed = self.webhook_picture and url == picture_to
+            linked = self.webhook_picture_link and url == picture_to
             accepted = getattr(payload.get("id"), "accepted", set())
             if on and url in accepted:
                 return self.SENT_BEFORE
         if not (on and url):
             return False
         picture = None
-        if allowed and image is not None:
+        if image is not None and (allowed or linked):
             picture = self._encoded("webhook", image, webhook.jpeg)
-        self.webhook_post(url, payload, picture)
+        if picture and linked:
+            payload = self.webhook_picture_url(payload, picture)
+        self.webhook_post(url, payload, picture if allowed else None)
         with self.lock:
             accepted.add(url)
-        return True if picture or image is None else self.SENT_AS_TEXT
+        shown = picture and (allowed or "picture_url" in payload)
+        return True if shown or image is None else self.SENT_AS_TEXT
+
+    def _picture_address(self, jpeg):
+        """The platform's link to this picture, or None: the message goes in
+        any case. Only for a user who selected Send Picture Link."""
+        try:
+            return self.picture_link(jpeg)
+        except Exception as exc:                            # noqa: BLE001
+            self._logger.warning("No link to the picture: %s",
+                                 type(exc).__name__)
+            return None
+
+    def webhook_picture_url(self, payload, jpeg):
+        """`payload` with the link to this picture, if there is one."""
+        link = self._picture_address(jpeg)
+        return dict(payload, picture_url=link) if link else payload
+
+    # The messages that browsers get, and what each title says about them.
+    PUSH_TITLES = {
+        "failure": "print failure",
+        "action": "print failure",
+        "action_failed": "pause or stop failed",
+        "camera_lost": "camera lost",
+        "camera_back": "the camera is back",
+        "ai_error": "the AI does not work",
+        "ai_back": "the AI works again",
+        "printer_lost": "connection to the printer lost",
+    }
+
+    def _push_message(self, event, caption, about=None):
+        """One message as a notification (Host.push_send): made with the
+        message and not with each try, so its time is the event's."""
+        label = self.printer_label()
+        lines = caption.split("\n")
+        if lines[0] == f"Printer: {label}":
+            del lines[0]                    # the title says it
+        return {"title": f"{label}: {self.PUSH_TITLES[event]}",
+                "body": "\n".join(lines), "time": int(time.time() * 1000),
+                "tag": (about.id if about is not None else None)
+                or str(uuid.uuid4())}
+
+    def _push_picture(self, image):
+        """The address of the picture that a phone can open without a login,
+        or None. Send Picture Link counts for browsers, too: now and when the
+        picture was taken (_send_push)."""
+        jpeg = (self._encoded("push", image, webhook.jpeg)
+                if self.webhook_picture_link else None)
+        return self._picture_address(jpeg) if jpeg else None
+
+    def _send_push(self, caption, image, buttons, silent, message, state):
+        """One notification to every registered browser; it has no buttons
+        and no silent form. `state` is this message's own, for its tries: a
+        browser that has it does not get it again, and the last try is a
+        success when one of them has it."""
+        state["tries"] += 1
+        if image is not None and state["tries"] == 1 and state["linked"]:
+            address = self._push_picture(image)
+            if address:
+                message["image"] = address
+        last = state["tries"] >= self.NOTIFY_SEND_ATTEMPTS
+        try:
+            left = self.push_send(message, state["done"])
+        except HostError:
+            if not (last and state["done"]):
+                raise
+            left = 0
+        if left and not last:
+            raise HostError(f"{left} of the browsers did not take it.")
+        if not state["done"]:
+            return False
+        return (True if image is None or "image" in message
+                else self.SENT_AS_TEXT)
 
     def webhook_payload(self, event, caption, earlier=False, about=None):
         """The JSON object of one message, without its picture.
@@ -1141,7 +1242,7 @@ class NotifyMixin:
                     "%s notification worker still running at shutdown.",
                     name)
 
-    def _tell_later(self, again, muted=False):
+    def _tell_later(self, again, muted=False, notice=None):
         """A message reached no chat: call `again()` once, on a thread of its
         own, after TELL_AGAIN_AFTER seconds. Never under self.lock.
 
@@ -1150,7 +1251,8 @@ class NotifyMixin:
 
         `again`, a method of this object, looks for itself if there is still
         something to tell, and it only queues messages. One call of it waits
-        at a time: a new request starts the pause anew.
+        at a time: a new request starts the pause anew. With `notice` (see
+        _notify_lasting) nothing changes if a newer one was sent since.
         """
         if self.shutting_down.is_set():
             return
@@ -1159,6 +1261,8 @@ class NotifyMixin:
             timer = threading.Timer(TELL_AGAIN_AFTER, self._tell_now, (again,))
             timer.daemon = True
         with self.lock:
+            if self._outdated(again, notice):
+                return
             waiting = self.__dict__.setdefault("_telling_later", {})
             old, waiting[again] = waiting.get(again), timer
         if old is not None:
@@ -1169,10 +1273,17 @@ class NotifyMixin:
             # Unmute was pressed just before this.
             self._tell_now(again)
 
-    def _tell_no_more(self, again):
+    def _outdated(self, again, notice):
+        """Whether `again` has a newer notice than `notice`. Under self.lock."""
+        return (notice is not None
+                and self.__dict__.get("_lasting", {}).get(again) is not notice)
+
+    def _tell_no_more(self, again, notice=None):
         """End the wait of `again()` without a call. Returns whether it still
-        waited. Never under self.lock."""
+        waited. `notice` as in _tell_later. Never under self.lock."""
         with self.lock:
+            if self._outdated(again, notice):
+                return False
             waiting = self.__dict__.get("_telling_later", {})
             if again not in waiting:
                 return False
@@ -1192,11 +1303,17 @@ class NotifyMixin:
         is another number when the state has ended and come back: until then
         the same text is the same message to the webhook. `file` is that of
         the print it is about. Never under self.lock."""
+        # A receipt can come late: the state has ended and come back since,
+        # and `again` waits for the second notice. The first one ends no wait.
+        notice = object()
+
         def settled(any_sent):
             if any_sent:
-                self._tell_no_more(again)
+                self._tell_no_more(again, notice)
             else:
-                self._tell_later(again)
+                self._tell_later(again, notice=notice)
+        with self.lock:
+            self.__dict__.setdefault("_lasting", {})[again] = notice
         self._tell_no_more(again)               # this notice is the newest
         message_id = self._message_id(event, self.print_serial, state, text)
         # Kept for its repetitions, until `again` has another notice.
@@ -1233,7 +1350,8 @@ class NotifyMixin:
         question keeps the message from, before anything is sent.
         ``event`` is the kind of message, ``earlier`` says that it is about
         an earlier print, and ``about`` is its About; only the webhook tells
-        them (webhook_payload).
+        them (webhook_payload), and browsers get only some kinds of messages
+        (PUSH_TITLES).
         """
         if self.shutting_down.is_set():
             return 0, 0
@@ -1245,6 +1363,8 @@ class NotifyMixin:
             if not configured:
                 self._logger.info("No message to %s: it is off or not set "
                                   "up.", name)
+                continue
+            if name == "push" and event not in self.PUSH_TITLES:
                 continue
             if respect_mute and muted:
                 self._logger.info("No message to %s: alerts are muted.", name)
@@ -1263,7 +1383,8 @@ class NotifyMixin:
             picture, extra = image, ()
             if name == "webhook":
                 with self.lock:
-                    picture = image if self.webhook_picture else None
+                    picture = (image if self.webhook_picture
+                               or self.webhook_picture_link else None)
                     picture_to = self.webhook_url
                 if about is not None and about.picture_to is not None:
                     picture_to = about.picture_to
@@ -1274,6 +1395,12 @@ class NotifyMixin:
                     # The chats still get theirs.
                     self._logger.exception("The webhook message failed.")
                     continue
+            elif name == "push":
+                linked = about.linked if about is not None else None
+                if linked is None:
+                    linked = self.webhook_picture_link
+                extra = (self._push_message(event, caption, about),
+                         {"tries": 0, "done": set(), "linked": linked})
             if not wait:
                 targets.append((name, send, picture, extra))
                 continue
@@ -1296,7 +1423,7 @@ class NotifyMixin:
             # home network also answers while no chat can be reached, and
             # one that hangs would hold back the chats' result.
             counted = {target[0] for target in targets}
-            if len(counted) > 1:
+            if counted & {"telegram", "discord"}:
                 counted.discard("webhook")
             settling = None
             if on_settled is not None:
@@ -1431,11 +1558,13 @@ class NotifyMixin:
         known and the same, and the platform must say the same of their
         storage: the user can answer again, and a wrong stop cannot be
         undone. The same file printed again is not told apart until its
-        start, or the end before it, has reached the core.
+        start, or the end before it, has reached the core; a start that waits
+        for this gate has.
         """
         serial, mark, asked_file = asked
         return (serial == getattr(self, "print_serial", 0)
                 and mark == self.action_tracker.mark()
+                and not self.action_tracker.starts
                 and self._known_file(asked_file) and self._known_file(file)
                 and asked_file.on_printer == file.on_printer
                 and same_job(asked_file, file) is True)

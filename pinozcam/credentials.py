@@ -13,6 +13,7 @@ SECRET_RE = re.compile(
     r"(?:/webhooks/\d+/[\w-]+)"
     r"|(?:/interactions/\d+/[\w.-]+)"
     r"|(?:/api/webhook/[^\s\"'<>]+)"
+    r"|(?:/__pinozcam_picture/[^\s\"'<>]+)"
     r"|(?:/bot\d+:[\w-]+)"
     r"|(?:\b\d{5,20}:[\w-]{30,}\b)"
     r"|(?:\b[\w-]{24,28}\.[\w-]{6}\.[\w-]{27,}\b)"

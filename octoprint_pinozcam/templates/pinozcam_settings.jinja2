@@ -79,11 +79,11 @@
     {% call f.select(_('Action on Failure'), 'newAction', 'help-action-on-failure', options=[('0', _('Alert only')), ('1', _('Pause')), ('2', _('Stop'))]) %}
       What PiNozCam does when it finds a failure:
       <ul><li><strong>Alert only</strong> &mdash; it sends an alert and does not touch the printer.</li><li><strong>Pause</strong> &mdash; it sends an alert and pauses the print.</li><li><strong>Stop</strong> &mdash; it sends an alert and cancels the print.</li></ul>
-      Alerts go through Telegram, Discord or a webhook. If all are off, you see
-      a failure only on the PiNozCam tab.
+      Alerts go through Telegram, Discord, a webhook or browser notifications.
+      If all are off, you see a failure only on the PiNozCam tab.
     {% endcall %}
     <p class="text-warning pinozcam-remote-note" data-bind="visible: alertOnlyNoChannel" style="display:none;">
-      {{ _('No alert channel is set up. You see a failure only on the PiNozCam tab. To get alerts, set up Telegram, Discord or a webhook.') }}
+      {{ _('No alert channel is set up. You see a failure only on the PiNozCam tab. To get alerts, set up Telegram, Discord, a webhook or browser notifications.') }}
     </p>
     </div>
 
@@ -308,9 +308,30 @@
     {% call f.checkbox(_('Send Picture'), 'newWebhookPicture', 'help-webhook-picture') %}
       PiNozCam adds the picture to the message, as base64 text in the key
       <code>image</code>. It has the boxes of the AI. Default: off. For Home
-      Assistant, leave this box clear and use a camera of Home Assistant.
+      Assistant, leave this box clear and select <strong>Send Picture Link</strong>.
     {% endcall %}
 
+    </fieldset>
+
+    {% call f.checkbox(_('Send Picture Link'), 'newWebhookPictureLink', 'help-webhook-picture-link') %}
+      PiNozCam adds a link to the picture to the webhook message, in the key
+      <code>picture_url</code>. A phone notification can then show the picture, also
+      away from home. This box counts for <strong>Browser Notifications</strong> too:
+      they show the picture only if you select it. The link needs remote access
+      (<strong>Remote Control</strong>). Default: off.
+      <br><br>
+      ⚠️ Everybody who has the link can see this one picture for 16 hours. To end all
+      links at once, clear this box and press <strong>Save</strong>.
+    {% endcall %}
+    <p class="text-warning pinozcam-remote-note" data-bind="visible: newWebhookPictureLink() && !newEnableRemote()" style="display:none;">
+      {{ _('Remote access is off, so the messages have no link. Select Enable Remote Access under Remote Control.') }}
+    </p>
+    <p class="text-warning pinozcam-remote-note" data-bind="visible: newWebhookPictureLink() && newEnableRemote() && pushGatewayOld()" style="display:none;">
+      {{ _('The gateway is too old, so the messages have no link. Under Remote Control, press Update gateway.') }}
+    </p>
+
+    <fieldset data-bind="enable: newEnableWebhook,
+                         css: {'pinozcam-gated': !newEnableWebhook()}">
     {% call f.action(_('Connection Test'), 'help-test-webhook',
                      'testWebhook', 'testWebhookLabel',
                      _('Test webhook'),
@@ -321,6 +342,48 @@
     {% endcall %}
 
     </fieldset>
+
+    {{ f.section(_('Browser Notifications'), anchor='pinozcam-section-push') }}
+    <p><strong>{{ _('Alerts:') }}</strong>
+       {{ _('Your phone or computer shows each alert as a notification, also when OctoPrint is closed there. You need Remote Control, but no other service.') }}</p>
+
+    {% set control %}
+    <div class="pinozcam-push">
+      <ul class="unstyled" data-bind="visible: pushAny" style="display:none;">
+        <!-- ko foreach: pushDevices -->
+        <li>
+          <strong data-bind="text: name"></strong> <span class="muted" data-bind="text: note"></span>
+          <button type="button" class="btn btn-mini" data-bind="click: $parent.pushRemove, disable: $parent.pushBusy,
+                  attr: {'aria-label': 'Remove ' + name}">{{ _('Remove') }}</button>
+          <div class="text-error" data-bind="visible: problem, text: problem"></div>
+        </li>
+        <!-- /ko -->
+      </ul>
+      <p class="muted" data-bind="visible: !pushAny()">{{ _('No device yet.') }}</p>
+      <p class="text-warning" data-bind="visible: pushGone, text: pushGone" style="display:none;"></p>
+      <p data-bind="visible: pushWhy" style="display:none;"><span data-bind="text: pushWhy"></span>
+        <a target="_blank" rel="noopener noreferrer" data-bind="visible: pushLink, attr: {href: pushLink}, text: pushLink"></a></p>
+      <button type="button" class="btn" style="display:none;"
+              data-bind="visible: pushHere, click: pushAdd, disable: pushBusy"><i class="fas" aria-hidden="true"
+              data-bind="css: pushBusy() ? 'fa-spinner fa-spin' : 'fa-bell'"></i> <span
+              data-bind="text: pushLabel">{{ _('Notify this device') }}</span></button>
+      <button type="button" class="btn" style="display:none;"
+              data-bind="visible: pushAny, click: pushTest, disable: pushBusy">{{ _('Send a test') }}</button>
+    </div>
+    {% endset %}
+    {% call f.shell(_('Devices'), 'help-push', control, state='push', result='pushResult') %}
+      On the phone or computer, open OctoPrint through its remote address and press
+      <strong>Notify this device</strong> here. This list can have 10 devices, and it
+      works at once, without <strong>Save</strong>. On an iPhone or iPad, first press
+      <strong>Share &rarr; Add to Home Screen</strong> and open the new icon (iOS 16.4
+      or newer).
+      <br><br>
+      To see the picture of an alert, select <strong>Send Picture Link</strong> above.
+      <br><br>
+      The gateway encrypts each text for the device. The push service of Google,
+      Apple, Mozilla or Microsoft cannot read it, but sees when a message comes.
+      <a href="https://pinozcam.readthedocs.io/en/latest/notifications/#browser-notifications" target="_blank" rel="noopener noreferrer">More about browser notifications</a>
+    {% endcall %}
     </div>
 
     <div class="tab-pane" id="pinozcam_pane_remote">
@@ -517,6 +580,9 @@
         <div class="text-error" data-bind="visible: error, text: error"></div>
       </div>
       <!-- /ko -->
+      <p class="text-warning pinozcam-remote-note" data-bind="visible: pushLookAtDevices" style="display:none;">
+        {{ _('Devices on the list of Browser Notifications still get every alert. If somebody else knew the login or has an old backup, open Monitoring & Alerts and remove every device that you do not know.') }}
+      </p>
     </div>
 
     {% call f.text(_('Login name'), 'newRemoteAppUser', 'help-remote-user', error_for='newRemoteAppUser') %}
@@ -535,7 +601,7 @@
     </span>
     {% endset %}
     {% call f.shell(_('Password'), 'help-remote-password', control, error_for='newRemoteAppPassword', field_id='settings-pinozcam-newRemoteAppPassword') %}
-      Use 6 to 64 letters and digits (default: 32 random ones). After 5 different wrong passwords, the gateway makes a visitor wait, from 1 minute up to one day. If somebody else knows the password, press <strong>New password</strong> and then <strong>Save</strong>. Every remote browser and app of this printer must then log in again.
+      Use 6 to 64 letters and digits (default: 32 random ones). After 5 different wrong passwords, the gateway makes a visitor wait, from 1 minute up to one day. If somebody else knows the password, press <strong>New password</strong> and then <strong>Save</strong>. Every remote browser and app of this printer must then log in again, and the board gets a new key.
     {% endcall %}
 
     <p class="text-warning pinozcam-remote-note" data-bind="visible: remotePendingText, text: remotePendingText" style="display:none;"></p>

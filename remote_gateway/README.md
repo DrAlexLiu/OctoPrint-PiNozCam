@@ -25,6 +25,9 @@ The other side is Python, in `octoprint_pinozcam/gateway/`:
 | `control.py`, `cloudflare.py` | Lock, Save, Test and Unlock: the calls to Cloudflare |
 | `records.py`, `names.py`, `machine.py` | The printers of an account, their names, and how a copied SD card is told from the original |
 | `live.py` | Direct video (WebRTC) between a phone and the camera program |
+| `pictures.py` | The kept pictures of alerts and the signed links to them. The plugin makes a link (`remote_pictures.py`), `board.py` answers it |
+| `push.py` | Notifications for browsers: how the plugin gives a message to `board.py`. The list of browsers is in `octoprint_pinozcam/browser_push.py` |
+| `datalink.py` | The second WebSocket for large bodies and camera streams, opened only while there is one |
 
 ## Build
 
@@ -51,10 +54,12 @@ The plugin keeps the board's state in `<plugin data folder>/gateway/` (mode
 |---|---|---|
 | `gateway.json` (0600) | the plugin, after a confirmed Save | Who the board is: origin, printer, installation, board key, version of the login |
 | `registration.json` (0600) | the plugin | The login in effect and the address for apps |
-| `registration.pending.json` (0600) | the plugin, before it sends a new login to the gateway | That login and its version, until the board has them in effect |
+| `registration.pending.json` (0600) | the plugin, before it sends a new login to the gateway | That login, its version and its board key, until the board has them in effect. With the ones of earlier tries that got no answer |
 | `control.json` | the plugin | The switch and its lease, `maxFps`, `octoAppDirect`, `debug` |
 | `live.json` (0600) | `board.py` | Open direct video sessions, for the clean-up after a crash |
 | `clients.json`, `notify.sock`, `control-anchor.json` | both | Who is connected, and the state of the connection |
+| `pictures/` (0700) | the plugin; `board.py` deletes what has ended | The pictures of the last alerts, only with **Send Picture Link**: at most 10, for 16 hours |
+| `push.sock` (0600) | `board.py` | The plugin asks here to send a notification |
 | `board.log`, `board.log.1` (0600, 1 MB each) | `board.py` | The log |
 | `board-crash.log` (0600) | the launcher | What Python writes past the log, such as a traceback |
 
@@ -63,7 +68,8 @@ api.cloudflare.com only.
 
 ## Wire protocol
 
-Version 2, between `board.py` and the Durable Object, on one WebSocket. Text
+Version 2, between `board.py` and the Durable Object, on one WebSocket, and
+on a second one while there is a large transfer (below, "Data link"). Text
 frames are JSON messages with an `op`. Binary frames are
 `kind (1 byte) + stream id (uint32, big endian) + payload`; kind 1 is an HTTP
 body, 2 a WebSocket text, 3 a WebSocket binary. Ids are random and unique among
@@ -77,6 +83,8 @@ the open streams.
 | `cancel` | The client of this request is gone |
 | `pause`, `resume` | The client of this stream is slow, or has caught up |
 | `note` | A message for the board's log |
+| `push` | What came of the board's `push` with this `id`: `results` (browser → `ok`, `gone`, `refused`, `failed`, `http <status>`) or `error` |
+| `data` | `ticket`: what the board shows to open its data link. `at`, `ok`: a body changes to it |
 
 | From the board | Meaning |
 |---|---|
@@ -85,7 +93,14 @@ the open streams.
 | `credit` | Of an upload: the board has `got` bytes and may be sent the first `n` |
 | `ws_close` | The WebSocket to OctoPrint is closed. `code`: the one OctoPrint gave |
 | `drop_clients` | The login changed: end every open connection |
-| `state` | `off`: Remote Control is switched off. `view on`, `view off`: whether the signed address of a camera's page works without the login. `credit <bytes>`: this board gives credit, and each upload may start with so many bytes |
+| `state` | `off`: Remote Control is switched off. `view on`, `view off`: whether the signed address of a camera's page works without the login. `credit <bytes>`: this board gives credit, and each upload may start with so many bytes. `data`: this board can open a data link |
+| `push` | A notification: `message` and the browsers it is for (`to`). Only to a gateway of build 12 or later |
+| `data` | `at`, `ok`: a body changes to the data link |
+
+The board names what it can do in the header `X-PiNozCam-Can` of its link.
+`pictures`: it answers `/__pinozcam_picture/...`, the link to the picture of an
+alert. The Worker checks such a link itself and sends the board no header of the
+client.
 
 - **Bodies** go in pieces of 64 KiB. An answer that comes before the end of an
   upload is final. An upload that is silent for 60 s ends with 408.
@@ -101,6 +116,14 @@ the open streams.
   OctoPrint's answer (30 s, a browser 90 s) starts when the board has all of it.
 - **Downloads:** with `length` the client gets a Content-Length. A body that
   ends too early breaks off for the client.
+- **Data link** (build 12): a second WebSocket of the board, at
+  `/__board/<printer>/data/`. It is there only while a large body (more than
+  1 MiB to come, for a download after one second) or a camera stream that fills
+  the line passes, and 10 s longer. A pause of the printer then does
+  not wait behind an upload or a video. A body changes to it once: its sender
+  says how much went on the first link, stops, and goes on when the other side
+  has answered. If it breaks, what is on it ends with an error, and the first
+  link goes on. The rules are at the top of `worker/src/datalink.ts`.
 - **WebSocket closes:** an app gets OctoPrint's code. Without one it gets 1012,
   because OctoPrint's page does not connect again after 1000.
 - **Slow clients:** the object sends `pause` when 1 MiB waits for a client and

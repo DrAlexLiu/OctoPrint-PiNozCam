@@ -68,8 +68,9 @@ warm-up at most.
 
 **One alarming picture** alone is often a false alarm. PiNozCam acts on it only if it
 is enough in a full Black Box at the present speed of your board. Before the Black
-Box is full for the first time, one alarming picture is never enough. A gap or a late
-picture does not change this.
+Box is full for the first time, one alarming picture is never enough. After you
+change a setting that changes this speed, for example **Min. Check Interval (s)**, it
+is not enough for 10 pictures. A gap or a late picture does not change this.
 
 **Two or more alarming pictures** need no full Black Box. PiNozCam compares them
 with at least 20 pictures, or with the pictures of 30 seconds if these are more. If a

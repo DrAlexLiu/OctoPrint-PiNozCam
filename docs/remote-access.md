@@ -216,6 +216,14 @@ restart does not change it.
 **Use several devices.** Browsers and apps can connect at the same time, for
 example Chrome on a computer and an app on a phone.
 
+**Stop a print during an upload or a video.** A large file, or a video that fills
+your internet line, gets a second connection from your board to the gateway. So
+**Pause** and **Cancel** do not wait behind it. On a slow line (2 Mbit/s) they
+usually need about half a second during an upload. With one connection they need
+about four seconds. The board opens the second connection by itself, and closes it
+10 seconds after the end. Each time this uses one request of the daily limit. If
+it does not open, everything uses the first connection.
+
 **See who is connected.** The label with a globe on the PiNozCam tab says
 "ready", or the name of the connected app or browser. "Chrome · Mac +2" means that
 two more are connected. Move the mouse over the label to see all of them. An
@@ -224,8 +232,13 @@ make a new password.
 
 **Make a new password.** If somebody saw the address for apps, press
 **New password**, then **Save**. This logs out all browsers and apps of this
-printer at once. Then give your apps the new address or the new password. A new
-login name does the same.
+printer at once. Then give your apps the new address or the new password. The
+board also gets a new key for the gateway: a copy of its SD card cannot connect
+any more. A new login name does the same.
+
+**Get the alerts on your phone.** With remote access on, your phone or computer
+can show each alert as a notification, without Telegram or Discord. See
+[Browser notifications](notifications.md#browser-notifications).
 
 ### Log in with a passkey
 
@@ -274,11 +287,14 @@ Names, logins and addresses stay. Open pages sometimes connect again.
 2. Enter the new name and press **Rename this printer**.
 3. Give the new address to every app, or scan the new QR code.
 
-The old address stops working. Login name, password and passkeys stay. If the new name is
+The old address stops working. Login name, password, passkeys and the devices with
+browser notifications stay. If the new name is
 taken, the old one stays in use.
 
 If you restore a backup of OctoPrint from before a rename, the printer keeps the
 name that it has on the gateway. Open **Remote Control** in the settings one time.
+If you also changed the password after the backup, press **New password**, then
+**Save**. The name on the gateway stays then, too.
 
 ## Remove it: Unlock
 
@@ -330,13 +346,28 @@ video is direct.
 
 - Your board opens the connection to Cloudflare. No port of your home network
   is open for it.
-- **A backup of OctoPrint has your secrets in it:** the Cloudflare token, the login of
-  the gateway, and the bot tokens of Telegram and Discord. Give a backup file to
-  nobody. If somebody has one, make a new password here, and make new tokens at
-  Cloudflare, Telegram and Discord.
+- **A backup of OctoPrint and a copy of the SD card have your secrets in them:**
+  the Cloudflare token, the login of the gateway, the key of your board, and the
+  bot tokens of Telegram and Discord. Give them to nobody.
+- **If somebody has an old backup or card,** a new password makes the login and
+  the key of the board in it useless. It does not change the tokens. You must
+  change them at their services. Use this order:
+    1. At Cloudflare, delete the token and make a new one
+       ([step 2](#step-2-make-a-token)).
+    2. In PiNozCam, press **New password**, then **Test**. Cloudflare refuses the
+       old token, so the page asks for the new one. Paste it into
+       **Cloudflare API Token** and press **Test** again.
+    3. In **Monitoring & Alerts → Browser Notifications**, remove every device that
+       you do not know. A new password does not remove a device, and each device on
+       the list gets every alert.
+    4. Make new bot tokens at Telegram and Discord, and enter them in
+       the settings.
 - The login of the gateway comes first. Then OctoPrint asks for its own login.
 - **The camera needs only the login of the gateway.** Everybody who has it can
   see the camera pictures without an OctoPrint login.
+- **The link to the picture of an alert needs no login.** It exists only if you
+  select [**Send Picture Link**](notifications.md#a-link-to-the-picture). It shows
+  one picture and ends after 16 hours.
 - After five different wrong passwords the gateway makes that visitor wait 1
   minute. After five more the wait is 5 minutes, then 15 and 60 minutes, 4
   hours, and one day. A new password ends every wait. A passkey works during a
@@ -390,13 +421,14 @@ The board answers too slowly. Apps wait only a few seconds.
 | **Configured; remote access is off** | Select **Enable Remote Access**. Perhaps **Turn off after** switched it off. |
 | **The gateway reaches this board, but OctoPrint does not answer** | OctoPrint starts or is very busy. Wait and test again. |
 | **The gateway refused the saved login** | Press **Test** again. If the message stays, save a new password. |
+| **The gateway refused this board's key** | You see this after you restored an old backup. Press **New password**, then **Save**. |
 | **Too many wrong passwords** | Wait, or save a new password. After five different wrong passwords the gateway [makes visitors wait](#privacy). |
 | **The gateway cannot work now** | Today's [free limit](#what-it-costs) is probably used up. Look at **Daily usage**. |
 | Your browser says **Not found** | The printer name in the address is missing or wrong. |
 | **The API token lacks a permission**, or **This API token reaches more than one account** | Make a new token as in [step 2](#step-2-make-a-token), for one account only. |
 | **A Worker with this name already exists** | Your account has another program with the name `pinozcam`. PiNozCam does not change it. Use another account, or delete that program at Cloudflare if you do not need it. |
-| **Another printer on this gateway already uses this name** | Enter another printer name. |
-| **Another board connected with this printer's identity** | Somebody copied the SD card, or used a backup on a second board. On the original press **This is** with its name. On the copy press **This is another printer**. |
+| **Another printer on this gateway already uses this name** | Enter another printer name, or rename the other printer. |
+| **Another board connected with this printer's identity** | Somebody copied the SD card, or used a backup on a second board. On the original press **This is** with its name. On the copy press **This is another printer**. If you do not know the other board, press **New password** on the original after that, then **Save**. The other board can then not connect any more. |
 | **Removal not confirmed** | Press **Unlock** again. |
 | An app never asks for a login and never connects | The app has no login. Use the **Address for apps**, or the fields for the login. |
 | Pages work, but there is no camera picture | Look at the camera address in OctoPrint's webcam settings. Remote access shows only cameras that are set up there. |

@@ -150,7 +150,7 @@ class LifecycleMixin:
                 # alert either lands before the clear (which removes it)
                 # or is discarded (DetectMixin._verdict_is_current,
                 # _alert_is_current). Lock order: action_gate, then lock.
-                with self.action_gate, self.lock:
+                with self.action_tracker.starting(), self.action_gate, self.lock:
                     self.run_generation += 1
                     # A new print: its "AI cannot start" / "AI has
                     # started" notices start over (one of each per print;

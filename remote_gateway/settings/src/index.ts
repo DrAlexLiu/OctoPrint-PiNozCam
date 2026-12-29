@@ -14,3 +14,4 @@ export type { RemoteHooks, RemoteMembers } from "./model.ts";
 export { parseOp, parsePlan, parseState, parseTest, SUBDOMAIN_DASHBOARD, URLS } from "./api.ts";
 export type { GatewayState, Op, UnlockPlan, TestResult } from "./api.ts";
 export type { Host } from "./host.ts";
+export { attachPush } from "./push.ts";

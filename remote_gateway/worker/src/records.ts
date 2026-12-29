@@ -34,13 +34,16 @@ export interface ActiveRecord extends Common {
   passSalt: string;
   passHash: string;
   credVersion: number;
+  // The credVersion that brought this board key; 0: the key from Lock, or a
+  // plugin that never changes it (before gateway build 12).
+  keyVersion: number;
   cookieKey: string;
 }
 export type InstallRecord = LockedRecord | ActiveRecord;
 
 export type RecordProblem =
   | "json" | "binding_name" | "not_object" | "version" | "install_mismatch" | "board_key" | "cred_version"
-  | "field_type" | "locked_not_empty" | "state" | "printer" | "login" | "credential_format";
+  | "field_type" | "locked_not_empty" | "state" | "printer" | "login" | "credential_format" | "key_version";
 
 // 1 to 32 ASCII letters and digits, because apps mangle punctuation in the
 // user part of a URL. The plugin and the settings page have the same rule.
@@ -80,8 +83,11 @@ export function parseRecord(name: string, text: string): { record: InstallRecord
     return { problem: "credential_format" };
   }
   if (cred < 1 || cred > MAX_CRED_VERSION) return { problem: "cred_version" };
+  const key = r["keyVersion"] === undefined ? 0 : r["keyVersion"];
+  if (typeof key !== "number" || !Number.isInteger(key) || key < 0 || key > cred) return { problem: "key_version" };
   return { record: { v: 1, install: m[1] as string, boardKey: r["boardKey"], state: "active", printer: s("printer"),
-    login: s("login"), passSalt: s("passSalt"), passHash: s("passHash"), credVersion: cred, cookieKey: s("cookieKey") } };
+    login: s("login"), passSalt: s("passSalt"), passHash: s("passHash"), credVersion: cred, keyVersion: key,
+    cookieKey: s("cookieKey") } };
 }
 
 export function b64url(bytes: Uint8Array): string {
@@ -155,6 +161,14 @@ export function loginIdOf(record: ActiveRecord): Promise<string> {
 export function viewSignature(record: ActiveRecord, camera: string, end: string, user: string): Promise<string> {
   return hmac(new TextEncoder().encode(record.boardKey),
     `pzview.v1.page.${record.printer}.${record.credVersion}.${camera}.${end}.${user}`);
+}
+
+// The signature of the link to an alert's picture (picture.ts), made by
+// gateway/pictures.py: as viewSignature, over
+// "pzpicture.v1.<printer>.<credVersion>.<id>.<end>".
+export function pictureSignature(record: ActiveRecord, id: string, end: string): Promise<string> {
+  return hmac(new TextEncoder().encode(record.boardKey),
+    `pzpicture.v1.${record.printer}.${record.credVersion}.${id}.${end}`);
 }
 
 export async function gateCookieValue(record: ActiveRecord, exp: number): Promise<string> {

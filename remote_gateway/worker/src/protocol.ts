@@ -2,8 +2,10 @@
 // What each one means: remote_gateway/README.md, "Wire protocol". The other
 // side is octoprint_pinozcam/gateway/board.py.
 //
-//   to the board:   hello, req, req_end, ws, ws_close, cancel, pause, resume, note
-//   from the board: res, end, err, credit, ws_close, drop_clients, state
+//   to the board:   hello, req, req_end, ws, ws_close, cancel, pause, resume, note, push, data
+//   from the board: res, end, err, credit, ws_close, drop_clients, state, push, data
+//
+// On the data link (datalink.ts) only req_end, end, err and bodies.
 //
 // Unknown ops and unknown fields from the board are ignored.
 
@@ -32,16 +34,26 @@ export interface Hello {
   build: number;
 }
 
+// The rest of the body `id` changes to the data link (datalink.ts): `at` bytes
+// of it came here. `ok`: the other side's answer.
+type Move = { op: "data"; id: number; at: number } | { op: "data"; id: number; ok: boolean };
+
 export type ToBoard =
   | Hello
-  | ({ op: "req"; method: string; body: boolean } & RequestMeta)
+  // length: of the client's body, only for a board that opens a data link.
+  | ({ op: "req"; method: string; body: boolean; length?: number } & RequestMeta)
   | { op: "req_end"; id: number }
   | ({ op: "ws" } & RequestMeta)
   | { op: "ws_close"; id: number }
   | { op: "cancel"; id: number }
   | { op: "pause"; id: number }
   | { op: "resume"; id: number }
-  | { op: "note"; msg: string };
+  | { op: "note"; msg: string }
+  // What came of the board's push with this id: of each browser, or of all of it.
+  | { op: "push"; id: number; results?: Record<string, string>; error?: string }
+  // What the board has to show when it opens its data link.
+  | { op: "data"; ticket: string }
+  | Move;
 
 export type FromBoard =
   // length: of the body, if the board passes it on as OctoPrint sends it.
@@ -53,7 +65,10 @@ export type FromBoard =
   // code: OctoPrint's own; none if its socket broke or never opened.
   | { op: "ws_close"; id: number; code?: number }
   | { op: "drop_clients" }
-  | { op: "state"; state: string };
+  | { op: "state"; state: string }
+  // A notification for browsers; push.ts reads the rest of it.
+  | { op: "push"; id: number; raw: Record<string, unknown> }
+  | Move;
 
 export function encode(m: ToBoard): string {
   return JSON.stringify(m);
@@ -94,12 +109,18 @@ export function parseFromBoard(text: string): FromBoard | null {
     case "credit":
       return isId(o["id"]) && isSize(o["got"]) && isSize(o["n"])
         ? { op: "credit", id: o["id"], got: o["got"], n: o["n"] } : null;
+    case "data":
+      if (!isId(o["id"])) return null;
+      if (typeof o["ok"] === "boolean") return { op: "data", id: o["id"], ok: o["ok"] };
+      return isSize(o["at"]) ? { op: "data", id: o["id"], at: o["at"] } : null;
     case "ws_close":
       return isId(o["id"]) ? { op: "ws_close", id: o["id"], ...(isSize(o["code"]) ? { code: o["code"] } : {}) } : null;
     case "drop_clients":
       return { op: "drop_clients" };
     case "state":
       return typeof o["state"] === "string" ? { op: "state", state: o["state"] } : null;
+    case "push":
+      return isId(o["id"]) ? { op: "push", id: o["id"], raw: o } : null;
     default:
       return null;
   }

@@ -4,15 +4,17 @@
 // claim of the printer's name. Nothing in one instance reaches another, so a
 // printer going offline, reconnecting or changing its password leaves every
 // other printer alone. One more instance, idFromName("__control"), holds the
-// removal freeze, and one for each installation its newest login and its
-// passkeys (passkeystore.ts); those never see client traffic.
+// removal freeze, and one for each installation its newest login, its passkeys
+// (passkeystore.ts) and its push key (push.ts); those never see client traffic.
 //
 // The Worker authenticates before it wakes an instance; what it routed
 // arrives in the internal route header (route.ts).
 import { DurableObject } from "cloudflare:workers";
-import { fromOtherWebsite } from "./auth.ts";
+import { fromOtherWebsite, sameSecret } from "./auth.ts";
 import { BOARD_STALL_MS, BROWSER_TIMEOUT_MS, CHUNK, CLAIM_GRACE_S, CRED_GRACE_S, FREEZE_S, HEAD_TIMEOUT_MS, HIGH_BYTES,
-  LINK_POLL_MS, LOW_BYTES, NULL_BODY, SILENT_MS, UPLOAD_IDLE_MS } from "./constants.ts";
+  LINK_POLL_MS, LOW_BYTES, MOVE_BYTES, NULL_BODY, SILENT_MS, UPLOAD_IDLE_MS } from "./constants.ts";
+import { DataLinks, newTicket } from "./datalink.ts";
+import type { DataAttachment } from "./datalink.ts";
 import { installationStub } from "./env.ts";
 import type { Env } from "./env.ts";
 import { answers, boardHeaders } from "./filter.ts";
@@ -23,12 +25,14 @@ import { Logins } from "./passkeystore.ts";
 import type { Login, LoginAnswer, NewPasskey, Owner, Passkey, Problem } from "./passkeystore.ts";
 import { closeCode, encode, parseFromBoard } from "./protocol.ts";
 import type { FromBoard, RequestMeta, ToBoard } from "./protocol.ts";
+import { PUSH_KEY, PUSH_PATH, Push, pushKey } from "./push.ts";
 import { registry, soleRecord } from "./registry.ts";
 import { CONFLICT_MSG, authRequired, notFound, text, tooManyWrong, unavailable, viewEnded, waitText } from "./responses.ts";
 import type { Unavailable } from "./responses.ts";
 import { OUTDATED_HEADER, WAIT_HEADER, readRoute } from "./route.ts";
 import type { RouteMeta } from "./route.ts";
 import { GATEWAY_BUILD, GATEWAY_PROTOCOL } from "./version.ts";
+import type { PushKey } from "./webpush.ts";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -38,7 +42,12 @@ const nowS = (): number => Math.floor(Date.now() / 1000);
 type Attachment =
   // view: what the board said last about signed camera addresses. credit: it
   // gives credit for uploads, and each may start with so many bytes.
-  | { role: "board"; gen: number; printer: string; install: string; view?: boolean; credit?: number }
+  // credVersion: of the record that its key was compared with. pictures: it
+  // serves the pictures of alerts. data: it can open a data link, and shows
+  // this ticket for it.
+  | { role: "board"; gen: number; printer: string; install: string; credVersion?: number; view?: boolean; credit?: number;
+      pictures?: true; data?: string }
+  | DataAttachment
   // install and credVersion: the credentials the socket was opened under.
   | { role: "app"; id: number; install: string; credVersion: number; printer: string };
 
@@ -49,10 +58,12 @@ export interface Claim {
   printer: string;
 }
 
-// The newest credentials version a Worker named for this printer, and when.
+// The newest credentials version a Worker named for this printer, and when;
+// keyVersion: the version that brought the board key it has (records.ts).
 interface Seen {
   install: string;
   credVersion: number;
+  keyVersion?: number;
   at: number;
 }
 // The removal freeze, in the __control instance.
@@ -94,8 +105,18 @@ interface StreamState {
   limit: number | null;
   free: number;
   creditCame: () => void;
+  // The data link that the rest of the answer comes on, and the one that the
+  // rest of the upload goes to (datalink.ts); null: the board link. received:
+  // of the answer. stays: the board said that the upload does not change to it.
+  down: WebSocket | null;
+  up: WebSocket | null;
+  stays: WebSocket | null;
+  received: number;
+  moveSaid: (ok: boolean) => void;
   resolveHead: (m: Head) => void;
 }
+
+const BROKEN: EndReason = { status: 502, msg: "the connection for large transfers broke" };
 
 function attachment(ws: WebSocket): Partial<Attachment> & { role?: string } {
   return (ws.deserializeAttachment() as Attachment | null) || {};
@@ -124,6 +145,7 @@ export class Gateway extends DurableObject<Env> {
   // When a board link last brought a message. In memory only: this object
   // sleeps after 10 s of silence, so its last ping is about as new.
   private heard = new WeakMap<WebSocket, number>();
+  private readonly data = new DataLinks(this.ctx);
   // The stored Seen; undefined until it was read.
   private seen: Seen | null | undefined;
   // False: `seen` could not be written yet (learn).
@@ -148,9 +170,9 @@ export class Gateway extends DurableObject<Env> {
   }
 
   // A probe also says which credentials version its Worker has.
-  claimOwner(install?: string, credVersion?: number): string | null {
+  claimOwner(install?: string, credVersion?: number, keyVersion?: number): string | null {
     const owner = this.claimRecord()?.owner ?? null;
-    if (owner !== null && owner === install && credVersion) this.learn(install, credVersion);
+    if (owner !== null && owner === install && credVersion) this.learn(install, credVersion, keyVersion);
     return owner;
   }
 
@@ -177,14 +199,30 @@ export class Gateway extends DurableObject<Env> {
 
   // A new version ends the older ones at once. Its own requests fail until it
   // is written: put() throws, and the Worker answers "unavailable".
-  learn(install: string, credVersion: number): void {
+  learn(install: string, credVersion: number, keyVersion = 0): void {
     if (credVersion < this.credFloor(install)) return;
-    const s = this.seenCred();
-    if (s && s.install === install && s.credVersion === credVersion && this.seenStored) return;
-    this.seen = { install, credVersion, at: nowS() };
+    const s = this.seenCred(), mine = s?.install === install ? s : null, had = mine?.keyVersion ?? 0;
+    const same = mine?.credVersion === credVersion && this.seenStored;
+    // Not every caller names the key: what is known about it stays.
+    const key = Math.max(keyVersion, had <= credVersion ? had : 0);
+    if (same && key === had) return;
+    this.seen = { install, credVersion, keyVersion: key, at: same ? mine.at : nowS() };
     this.seenStored = false;
     this.ctx.storage.kv.put(SEEN_KEY, this.seen);
     this.seenStored = true;
+    // A new board key: whoever holds the link with the old one, a copy of the
+    // board's SD card for example, loses it now and not at the next request.
+    this.pruneBoards();
+  }
+
+  // Whether the board key that a Worker compared with a record of this
+  // credentials version was replaced since: the newest version that this
+  // object knows, from its env or from a Worker, names the one that brought
+  // the key which counts.
+  keyReplaced(install: string, printer: string, credVersion: number): boolean {
+    const rec = soleRecord(registry(this.env), printer), floor = this.credFloor(install);
+    const newest = rec && rec.install === install && rec.credVersion >= floor ? rec : floor ? this.seenCred() : null;
+    return credVersion < (newest?.keyVersion ?? 0);
   }
 
   // ------------------------------------------------------------ wrong passwords
@@ -269,6 +307,16 @@ export class Gateway extends DurableObject<Env> {
     return null;
   }
 
+  // ------------------------------------------------------------ notifications
+  private readonly push = new Push((install, make) => installationStub(this.env, install).pushKey(make));
+
+  // The board's {op: "push"}. Its link waits for nothing meanwhile.
+  private async sendPush(m: Extract<FromBoard, { op: "push" }>, ws: WebSocket): Promise<void> {
+    const att = attachment(ws) as Extract<Attachment, { role: "board" }>;
+    const answer = await this.push.send(m.raw, att.printer, att.install);
+    try { ws.send(encode({ op: "push", id: m.id, ...answer })); } catch { /* the link is gone; the board asks again */ }
+  }
+
   // Stale: the owner has no active record for the name in the env this
   // version sees, and the grace for its record to arrive has passed.
   claimStale(c: Claim, now: number): boolean {
@@ -303,8 +351,8 @@ export class Gateway extends DurableObject<Env> {
   // Only used on the instance of an installation.
   private readonly logins = new Logins(this.ctx.storage.kv);
 
-  newestLogin(seen: Login | null): Login | null {
-    return this.logins.newest(seen);
+  newestLogin(seen: Login | null, own?: boolean): Login | null {
+    return this.logins.newest(seen, own);
   }
 
   passkeysOf(who: Owner): { id: string; name: string }[] {
@@ -319,8 +367,13 @@ export class Gateway extends DurableObject<Env> {
     return this.logins.login(who, given, nowS);
   }
 
+  pushKey(make: boolean): Promise<PushKey | null> {
+    return pushKey(this.ctx.storage.kv, make);
+  }
+
   forget(): void {
     this.logins.forget();
+    this.ctx.storage.kv.delete(PUSH_KEY);
   }
 
   // ------------------------------------------------------------ freeze
@@ -355,12 +408,14 @@ export class Gateway extends DurableObject<Env> {
   // ------------------------------------------------------------ board link
 
   // Whether a board link still speaks for its printer: its installation is
-  // the printer's one active record in this version's env and owns the claim.
+  // the printer's one active record in this version's env and owns the claim,
+  // and its key was not replaced.
   boardValid(ws: WebSocket): boolean {
     const att = attachment(ws);
     if (att.role !== "board" || !att.printer) return false;
     const rec = soleRecord(registry(this.env), att.printer);
-    return rec !== null && rec.install === att.install && this.claimOwner() === att.install;
+    return rec !== null && rec.install === att.install && this.claimOwner() === att.install
+      && !this.keyReplaced(att.install, att.printer, att.credVersion ?? 0);
   }
 
   // Whether the board's power or network is gone: such a link closes nothing
@@ -408,6 +463,84 @@ export class Gateway extends DurableObject<Env> {
       }
       try { b.close(valid ? 1001 : 1008, valid ? "no sign of life" : "identity changed"); } catch { /* closing */ }
     }
+    if (!this.board()) this.endData("board offline");
+  }
+
+  // ------------------------------------------------------------ data link
+
+  dataLink(): WebSocket | null {
+    const board = this.board();
+    return board && this.data.of(boardGen(board));
+  }
+
+  // Only for the holder of the printer's present board link: a copy of the
+  // board, and an older link of this one, do not know its ticket.
+  acceptData(meta: Extract<RouteMeta, { kind: "data" }>): Response {
+    const board = this.board();
+    const ticket = board && (attachment(board) as { data?: string }).data;
+    if (!ticket || !sameSecret(meta.ticket, ticket) || this.claimOwner() !== meta.install) return text(403, "forbidden\n");
+    this.endData("replaced"); // the board had lost it
+    return this.data.accept(boardGen(board));
+  }
+
+  // The data link ends, and what is on it with it: nobody can say how much of
+  // a body arrived.
+  endData(reason: string, only?: WebSocket): void {
+    for (const ws of only ? [only] : this.data.all()) {
+      if (!this.data.end(ws, 1001, reason)) continue;
+      for (const st of [...this.streams.values()]) if (st.down === ws || st.up === ws) this.endStream(st, BROKEN, true);
+    }
+  }
+
+  // Before a piece of an upload is sent: the rest of a large one changes to the
+  // data link, if there is one. False once the request has ended.
+  private async moveUpload(st: StreamState, size: number | undefined): Promise<boolean> {
+    if (st.up || (size === undefined ? st.sent : size - st.sent) <= MOVE_BYTES) return true;
+    const link = this.dataLink();
+    if (!link || link === st.stays) return true;
+    let timer: number | null = null;
+    const said = new Promise<boolean | null>((resolve) => {
+      st.moveSaid = resolve;
+      timer = setTimeout(() => resolve(null), BOARD_STALL_MS);
+    });
+    if (!this.toBoard({ op: "data", id: st.id, at: st.sent })) {
+      this.endStream(st, { status: 502, msg: "the board went offline during the upload" }, false);
+    }
+    const ok = await Promise.race([said, st.uploadStopped]);
+    clearTimeout(timer);
+    if (st.headSeen) return false;
+    // The board means the one it has now: it may have opened a new one since.
+    if (ok) st.up = this.dataLink();
+    else if (ok === false) st.stays = link;
+    if (ok === null || ok && !st.up) this.endStream(st, BROKEN, true);
+    return !st.headSeen;
+  }
+
+  // The board's word on that; or it says that the rest of an answer comes on
+  // the data link. This object has all of it that was sent before.
+  private moved(st: StreamState, m: Extract<FromBoard, { op: "data" }>): void {
+    if ("ok" in m) return st.moveSaid(m.ok);
+    if (st.down || st.received !== m.at) return this.endStream(st, BROKEN, true);
+    st.down = st.writer && this.dataLink();
+    this.toBoard({ op: "data", id: st.id, ok: st.down !== null });
+  }
+
+  private fromData(message: string | ArrayBuffer, ws: WebSocket): void {
+    if (typeof message === "string") {
+      const m = parseFromBoard(message);
+      if ((m?.op === "end" || m?.op === "err") && this.streams.get(m.id)?.down === ws) this.control(m, ws);
+      return;
+    }
+    const f = parseFrame(message);
+    if (f?.kind === KIND_BODY) this.body(f.id, f.payload, ws);
+  }
+
+  // A piece of an answer's body; `link`: the data link it came on, or null.
+  private body(id: number, payload: Uint8Array, link: WebSocket | null): void {
+    const st = this.streams.get(id);
+    if (!st) this.toBoard({ op: "cancel", id });
+    else if (st.down !== link) this.endStream(st, BROKEN, true);
+    else this.write(st, payload);
   }
 
   // Whether an app's socket was opened under credentials that still count:
@@ -425,8 +558,7 @@ export class Gateway extends DurableObject<Env> {
     return false;
   }
 
-  toBoard(payload: ToBoard | Uint8Array): boolean {
-    const b = this.board();
+  toBoard(payload: ToBoard | Uint8Array, b: WebSocket | null = this.board()): boolean {
     if (!b) return false;
     try {
       b.send(payload instanceof Uint8Array ? payload : encode(payload));
@@ -447,6 +579,7 @@ export class Gateway extends DurableObject<Env> {
     const meta = readRoute(request.headers);
     if (!meta) return notFound();
     if (meta.kind === "board") return this.acceptBoard(request, meta);
+    if (meta.kind === "data") return this.acceptData(meta);
     // Before anything else: whatever another answer said would tell that the
     // password was right.
     const until = meta.from === undefined ? 0 : this.rightLogin(meta.install, meta.credVersion, meta.from);
@@ -455,11 +588,16 @@ export class Gateway extends DurableObject<Env> {
       refused.headers.set(WAIT_HEADER, String(until));
       return refused;
     }
-    if (this.claimOwner(meta.install, meta.credVersion) !== meta.install) return unavailable("conflict", CONFLICT_MSG);
+    if (this.claimOwner(meta.install, meta.credVersion, meta.keyVersion) !== meta.install) return unavailable("conflict", CONFLICT_MSG);
     if (meta.credVersion < this.credFloor(meta.install)) {
       const refused = authRequired(meta.printer);
       refused.headers.set(OUTDATED_HEADER, "1");
       return refused;
+    }
+    // Also while the board is away: a browser looks for a new service worker.
+    if (meta.path.startsWith(PUSH_PATH)) {
+      if (meta.note) this.toBoard({ op: "note", msg: meta.note });
+      return this.push.page(request.method, meta.path, meta.printer, meta.install);
     }
     this.pruneBoards();
     const board = this.board();
@@ -471,6 +609,10 @@ export class Gateway extends DurableObject<Env> {
       const on = (attachment(board) as { view?: boolean }).view;
       if (on === false) return viewEnded();
       if (!on) return unavailable("offline", "the board does not serve signed camera addresses");
+    }
+    // An older board would ask OctoPrint for the address.
+    if (meta.picture && !(attachment(board) as { pictures?: true }).pictures) {
+      return unavailable("offline", "the board does not serve pictures of alerts");
     }
     const url = new URL(request.url);
     const rm: RequestMeta = {
@@ -494,7 +636,8 @@ export class Gateway extends DurableObject<Env> {
       this.toBoard({ op: "note", msg: `${request.method} refused, another website sent it: ${origin.slice(0, 100)}` });
       return text(403, "PiNozCam: the gateway refused this request, because another website sent it.\n");
     }
-    return this.relayRequest(request, rm, (attachment(board) as { credit?: number }).credit);
+    const { credit, data } = attachment(board) as { credit?: number; data?: string };
+    return this.relayRequest(request, rm, credit, data !== undefined);
   }
 
   // Why there is no board: it said remote access is off before it closed,
@@ -511,9 +654,12 @@ export class Gateway extends DurableObject<Env> {
 
   acceptBoard(request: Request, meta: Extract<RouteMeta, { kind: "board" }>): Response {
     // Only the installation that owns the printer's claim may serve it.
-    if (this.claimOwner() !== meta.install) {
+    if (this.claimOwner(meta.install, meta.credVersion, meta.keyVersion) !== meta.install) {
       return text(409, "PiNozCam: this printer name belongs to another installation\n");
     }
+    // The Worker compared the key. One that still runs the version before did
+    // it with the old record, so a key that was replaced comes this far.
+    if (this.keyReplaced(meta.install, meta.printer, meta.credVersion)) return text(403, "forbidden\n");
     const pair = new WebSocketPair();
     const client = pair[0], server = pair[1];
     const old = this.ctx.getWebSockets("board");
@@ -527,8 +673,12 @@ export class Gateway extends DurableObject<Env> {
       gen = Math.max(gen, boardGen(b) + 1);
       try { b.close(4000, "replaced"); } catch { /* already closing */ }
     }
+    this.endData("replaced");
     this.ctx.acceptWebSocket(server, ["board"]);
-    server.serializeAttachment({ role: "board", gen, printer: meta.printer, install: meta.install } satisfies Attachment);
+    server.serializeAttachment({
+      role: "board", gen, printer: meta.printer, install: meta.install, credVersion: meta.credVersion,
+      ...(meta.pictures ? { pictures: true } : {}),
+    } satisfies Attachment);
     this.ctx.storage.kv.delete(OFF_KEY);
     const url = new URL(request.url);
     // Before anything else: the board checks this against its own config.
@@ -555,13 +705,14 @@ export class Gateway extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  async relayRequest(request: Request, meta: RequestMeta, credit?: number): Promise<Response> {
+  async relayRequest(request: Request, meta: RequestMeta, credit?: number, opensData = false): Promise<Response> {
     let resolveUploadStopped: () => void = () => {};
     const uploadStopped = new Promise<void>((resolve) => { resolveUploadStopped = resolve; });
     const st: StreamState = {
       id: meta.id, writer: null, readable: null, noBody: request.method === "HEAD", queued: 0, paused: false, done: false,
       headSeen: false, reader: null, uploadTimer: null, headTimer: null, uploadStopped, resolveUploadStopped,
       sent: 0, got: 0, limit: credit ?? null, free: credit ?? 0, creditCame: () => {},
+      down: null, up: null, stays: null, received: 0, moveSaid: () => {},
       resolveHead: () => {},
     };
     const head = new Promise<Head>((resolve) => {
@@ -580,12 +731,14 @@ export class Gateway extends DurableObject<Env> {
     this.streams.set(meta.id, st);
 
     const hasBody = request.body !== null && request.method !== "GET" && request.method !== "HEAD";
-    if (!this.toBoard({ op: "req", method: request.method, body: hasBody, ...meta })) {
+    const size = /^\d{1,15}$/.test(request.headers.get("content-length") ?? "") ? Number(request.headers.get("content-length")) : undefined;
+    const length = opensData && hasBody && size !== undefined ? { length: size } : {};
+    if (!this.toBoard({ op: "req", method: request.method, body: hasBody, ...length, ...meta })) {
       const state = this.downState();
       this.endStream(st, { status: 503, state, msg: state === "off" ? "PiNozCam remote access is off on this printer"
         : "the printer's board is offline" }, false);
     } else if (hasBody && request.body) {
-      await this.upload(st, request.body);
+      await this.upload(st, request.body, size);
     }
     if (!st.headSeen) {
       // OctoPrint answers a large upload only after it wrote its own copy to a slow SD card.
@@ -649,6 +802,7 @@ export class Gateway extends DurableObject<Env> {
       if (now < before) moved = Date.now();
       else if (Date.now() - moved >= BOARD_STALL_MS) {
         this.endStream(st, { status: 504, msg: "the board takes nothing of the upload" }, true);
+        if (st.up) this.endData("no sign of life", st.up);
       }
       before = now;
     }
@@ -663,7 +817,7 @@ export class Gateway extends DurableObject<Env> {
   // off, UPLOAD_IDLE_MS without a byte from the client, or a board that takes
   // no more. Returns when the board has all of it: the time for its answer
   // starts there.
-  async upload(st: StreamState, body: ReadableStream<Uint8Array>): Promise<void> {
+  async upload(st: StreamState, body: ReadableStream<Uint8Array>, size?: number): Promise<void> {
     const reader = body.getReader();
     st.reader = reader;
     const idle = (): void => {
@@ -682,8 +836,8 @@ export class Gateway extends DurableObject<Env> {
         for (let off = 0; off < value.byteLength; off += CHUNK) {
           const part = value.subarray(off, off + CHUNK);
           const held = (): boolean => st.limit === null ? this.behind(st) > HIGH_BYTES : st.sent + part.byteLength > st.limit;
-          if (!await this.taken(st, held)) return;
-          if (!this.toBoard(frame(KIND_BODY, st.id, part))) {
+          if (!await this.moveUpload(st, size) || !await this.taken(st, held)) return;
+          if (!this.toBoard(frame(KIND_BODY, st.id, part), st.up ?? undefined)) {
             return this.endStream(st, { status: 502, msg: "the board went offline during the upload" }, false);
           }
           st.sent += part.byteLength;
@@ -700,9 +854,16 @@ export class Gateway extends DurableObject<Env> {
       try { reader.releaseLock(); } catch { /* workerd refuses it while a read is pending */ }
     }
     if (st.headSeen) return;
-    if (!this.toBoard({ op: "req_end", id: st.id })) {
+    // It ended without an error, but it is not as long as the client said.
+    if (size !== undefined && st.sent !== size) {
+      return this.endStream(st, { status: 400, msg: "upload interrupted" }, true);
+    }
+    if (!this.toBoard({ op: "req_end", id: st.id }, st.up ?? undefined)) {
       return this.endStream(st, { status: 502, msg: "the board went offline during the upload" }, false);
     }
+    // The board closes the data link when it has nothing more for it, and says
+    // so if this did not arrive.
+    st.up = null;
     // For what fits into the free bytes the board does not write a credit.
     await this.taken(st, () => st.limit === null ? this.behind(st) > CHUNK : st.sent > st.free && st.got < st.sent);
   }
@@ -746,8 +907,9 @@ export class Gateway extends DurableObject<Env> {
   }
 
   write(st: StreamState, payload: Uint8Array): void {
-    if (!st.writer) return; // before the head, or an answer without a body
     const n = payload.byteLength;
+    st.received += n;
+    if (!st.writer) return; // before the head, or an answer without a body
     st.queued += n;
     st.writer.write(payload).then(() => {
       st.queued -= n;
@@ -773,6 +935,12 @@ export class Gateway extends DurableObject<Env> {
       if (!this.boardValid(ws)) return this.pruneBoards();
       return this.fromBoard(message, ws);
     }
+    if (att.role === "data") {
+      const link = this.dataLink();
+      if (link === ws) this.fromData(message, ws);
+      else if (!link) this.pruneBoards(); // its board link does not count any more
+      return;
+    }
     if (att.role === "app" && att.id !== undefined) {
       if (!this.currentApp(ws)) return;
       this.toBoard(typeof message === "string"
@@ -784,29 +952,24 @@ export class Gateway extends DurableObject<Env> {
   async fromBoard(message: string | ArrayBuffer, ws: WebSocket): Promise<void> {
     if (typeof message === "string") {
       const m = parseFromBoard(message);
+      if (m?.op === "push") return this.sendPush(m, ws);
       if (m) this.control(m, ws);
       return;
     }
     const f = parseFrame(message);
     if (!f) return;
-    if (f.kind === KIND_BODY) {
-      const st = this.streams.get(f.id);
-      if (!st) {
-        this.toBoard({ op: "cancel", id: f.id });
-        return;
-      }
-      return this.write(st, f.payload);
-    }
+    if (f.kind === KIND_BODY) return this.body(f.id, f.payload, null);
     for (const app of this.ctx.getWebSockets("a" + f.id)) {
       if (!this.currentApp(app)) continue;
       try { app.send(f.kind === KIND_TEXT ? dec.decode(f.payload) : f.payload); } catch { /* closing */ }
     }
   }
 
-  control(m: FromBoard, ws: WebSocket): void {
+  control(m: Exclude<FromBoard, { op: "push" }>, ws: WebSocket): void {
     if (m.op === "drop_clients") {
       // The app password was changed: nobody keeps a connection made with the old one.
       this.endAll(503, "the app password changed", true, 4001, "credentials changed");
+      this.endData("credentials changed");
       return;
     }
     if (m.op === "state") {
@@ -819,6 +982,11 @@ export class Gateway extends DurableObject<Env> {
       }
       const credit = /^credit (\d{1,9})$/.exec(m.state);
       if (credit) ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attachment), credit: Number(credit[1]) });
+      if (m.state === "data") {
+        const data = newTicket();
+        ws.serializeAttachment({ ...(ws.deserializeAttachment() as Attachment), data });
+        this.toBoard({ op: "data", ticket: data }, ws);
+      }
       return;
     }
     if (m.op === "ws_close") {
@@ -829,8 +997,12 @@ export class Gateway extends DurableObject<Env> {
       return;
     }
     const st = this.streams.get(m.id);
+    // An answer that wants to change its link and has no client any more.
+    if (!st && m.op === "data" && "at" in m) this.toBoard({ op: "cancel", id: m.id });
     if (!st) return;
-    if (m.op === "credit") {
+    if (m.op === "data") {
+      this.moved(st, m);
+    } else if (m.op === "credit") {
       st.got = Math.max(st.got, m.got);
       if (st.limit !== null) st.limit = Math.max(st.limit, m.n);
       st.creditCame();
@@ -838,7 +1010,7 @@ export class Gateway extends DurableObject<Env> {
       this.openBody(st, m.status, m.length);
       st.resolveHead(m);
     } else if (m.op === "end") {
-      this.endStream(st, null, false);
+      this.endStream(st, st.down && st.down !== ws ? BROKEN : null, false);
     } else if (m.op === "err") {
       // Before the head it is the answer (cancelled back, as for any error
       // answer); after it, the body breaks off. OctoPrint unreachable before
@@ -863,11 +1035,14 @@ export class Gateway extends DurableObject<Env> {
     const att = attachment(ws);
     if (att.role === "app" && att.id !== undefined) {
       this.toBoard({ op: "ws_close", id: att.id });
+    } else if (att.role === "data") {
+      this.endData("closed", ws);
     } else if (att.role === "board") {
       this.gone.add(ws);
       if (this.replaced(ws)) return;
       // The current board connection is gone (a replaced one was dealt with in acceptBoard).
       this.endAll(503, "the board went offline", false, 1012, "board offline");
+      this.endData("board offline");
     }
   }
 

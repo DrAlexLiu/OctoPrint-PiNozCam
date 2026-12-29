@@ -2,6 +2,9 @@
 // and authenticated: one internal header, set after every client header with
 // the gateway's prefixes was dropped (filter.ts), so a client cannot forge it.
 export const ROUTE_HEADER = "x-pinozcam-route";
+// What a board can do that older ones cannot, on its link: words with spaces
+// between them. "pictures": it serves the pictures of alerts (picture.ts).
+export const CAN_HEADER = "x-pinozcam-can";
 // Set on the object's answer to a request whose credentials it knows to be
 // replaced: the Worker that let it in still runs the version before.
 export const OUTDATED_HEADER = "x-pinozcam-outdated";
@@ -13,11 +16,16 @@ export type RouteMeta =
   // An authenticated client request; `path` is what the board gets. `view`:
   // it has no login but a signed camera address (view.ts). `note`: something
   // for the board's log. `from`: it got in by the password alone, and from
-  // which address (guard.ts).
+  // which address (guard.ts). `picture`: the link to one picture let it in.
+  // `keyVersion`: which credVersion brought the board key (records.ts); not
+  // there for 0.
   | { kind: "client"; printer: string; install: string; credVersion: number; path: string; view?: true; note?: string;
-    from?: string }
+    from?: string; picture?: true; keyVersion?: number }
   // A board link whose key and installation matched the printer's record.
-  | { kind: "board"; printer: string; install: string; credVersion: number };
+  // `pictures`: from CAN_HEADER.
+  | { kind: "board"; printer: string; install: string; credVersion: number; keyVersion?: number; pictures?: true }
+  // The same for its data link; ticket: what the board shows for it (datalink.ts).
+  | { kind: "data"; printer: string; install: string; credVersion: number; keyVersion?: number; ticket: string };
 
 export function readRoute(headers: Headers): RouteMeta | null {
   let m: unknown;
@@ -28,6 +36,7 @@ export function readRoute(headers: Headers): RouteMeta | null {
     return null;
   }
   if (o["kind"] === "board") return o as RouteMeta;
+  if (o["kind"] === "data" && typeof o["ticket"] === "string") return o as RouteMeta;
   if (o["kind"] === "client" && typeof o["path"] === "string") return o as RouteMeta;
   return null;
 }

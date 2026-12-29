@@ -18,6 +18,7 @@ from pinozcam.mask import (
 )
 
 from .api import ApiMixin
+from .browser_push import BrowserPushMixin
 from .camera import CameraMixin
 from .config import ConfigMixin
 from .octoprint_host import OctoPrintHostMixin, contract_event
@@ -38,6 +39,7 @@ class PinozcamPlugin(PinozcamCore,
                      ApiMixin,
                      RemoteAccessMixin,
                      FixedRemoteMixin,
+                     BrowserPushMixin,
                      OctoPrintHostMixin,
                      octoprint.plugin.StartupPlugin,
                      octoprint.plugin.ShutdownPlugin,

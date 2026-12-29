@@ -843,6 +843,20 @@
 .pinozcam-subdomain .btn {
     margin-left: 8px;
 }
+/* The devices for browser notifications: a text may be as wide as the row, and
+   buttons that do not fit beside each other stay apart. */
+.pinozcam-push {
+    flex: 1;
+    min-width: 0;
+    padding-top: 5px;
+    overflow-wrap: anywhere;
+}
+.pinozcam-push li {
+    margin-bottom: 6px;
+}
+.pinozcam-push > .btn {
+    margin: 0 6px 6px 0;
+}
 .pinozcam-qr {
     margin-top: 6px;
     line-height: 0;

@@ -84,8 +84,8 @@ these rules are permanent:
     `setup.py` differ.
 
     ```bash
-    old=1.1.2rc1
-    new=1.1.2rc2
+    old=1.1.2rc2
+    new=1.1.2rc3
     grep -rl "$old" setup.py README.md .github/workflows \
       remote_gateway/worker/src/version.ts | xargs sed -i "s/$old/$new/g"
     npm run build        # development repository: the gateway has this version too
@@ -115,8 +115,8 @@ these rules are permanent:
 ## 2. Tag
 
 ```bash
-git tag -a 1.1.2rc2 -m "PiNozCam 1.1.2rc2"
-git push origin 1.1.2rc2
+git tag -a 1.1.2rc3 -m "PiNozCam 1.1.2rc3"
+git push origin 1.1.2rc3
 ```
 
 Push this one tag by its name. Never use `git push --tags`: it makes every tag of
@@ -128,7 +128,10 @@ metadata, source commit and digests. Then it makes a **draft** release with the
 Wheels and `CHECKSUMS.txt`. A tag with `rc` becomes a pre-release. If the tag
 already has a release, the job stops and changes nothing.
 
-To build a version again, name the tag:
+If a job failed because GitHub had no free machine, run the failed jobs again:
+`gh run rerun RUN --failed`. A new run that you start by hand makes no draft, also
+not with a tag: `publish-pypi.yml` takes the Wheels only from the run of the pushed
+tag. Use such a run to try a build:
 `gh workflow run build-runtime-release.yml --ref refs/tags/1.1.2 -f version=1.1.2`.
 Without `--ref` GitHub builds the default branch. Every checksum then differs,
 because the Wheels record their source commit.

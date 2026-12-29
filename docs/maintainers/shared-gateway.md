@@ -92,10 +92,19 @@ The cloud and the board cannot change at the same moment. Thus the board writes
   the old name for 10 minutes, and the board can put it back.
 - A restored backup can be from before a rename. If the gateway has the same login
   (`loginId`) under a later name, the board takes this name. If it has another
-  login, the user saves a new password. If another printer has the old name now,
-  the board saves the password under the later name.
+  login, the user saves a new password. The board first asks which name the
+  gateway has for this printer, and saves the password under that name.
+- An open change notes if it is a new login (`form`) or only a new name. If the
+  board finishes a new login later, the settings get this login. A new name does
+  not change the login in the settings.
+- While a change is open, each save of the settings sends it again. It never
+  replaces a newer login on the gateway. Only a login that the user typed does.
+- A new password also brings a new board key. Then the gateway refuses the key of
+  an older backup, and the board says at once that the gateway has a newer login.
+  A new password and Save first write a record with a new key and without a login,
+  with the Cloudflare token. After that, Save continues as usual.
 - An answer counts only if it comes within the time that the board waits.
-- A gateway of before build 11 does not say which login it has. A Save and a
+- A gateway of before build 12 does not say which login it has. A Save and a
   rename update it first.
 
 The `hello` of the gateway must name the same printer, address and installation

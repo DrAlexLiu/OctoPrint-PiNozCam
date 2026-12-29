@@ -8,8 +8,10 @@
 //                        login and password, or its signed gate cookie, or
 //                        for one camera's page a signed address (view.ts);
 //                        a browser without them gets a page (login.ts);
+//                        the link to one picture of an alert (picture.ts);
 //                        relayed by Gateway(<printer>) to its board
 // /__board/<printer>/    that printer's board, WebSocket, its own key
+// /__board/<printer>/data/  the board's second WebSocket, for large bodies
 // /__pz/v2/<endpoint>    the plugin's management calls (manage.ts)
 //
 // How it works: remote_gateway/README.md. "npm run build" makes one ES
@@ -22,11 +24,12 @@ import { addressKey } from "./guard.ts";
 import { loginPage, loginStep, opensPage } from "./login.ts";
 import { manage, printerStub } from "./manage.ts";
 import { boardPath, parsePath, rawTarget } from "./path.ts";
+import { isPicture, pictureAnswer, pictureRefusal } from "./picture.ts";
 import type { ActiveRecord } from "./records.ts";
 import { registry } from "./registry.ts";
 import { CONFLICT_MSG, authRequired, badPath, noObject, notFound, redirect, text, tooManyWrong, unavailable,
   viewEnded } from "./responses.ts";
-import { OUTDATED_HEADER, ROUTE_HEADER, WAIT_HEADER } from "./route.ts";
+import { CAN_HEADER, OUTDATED_HEADER, ROUTE_HEADER, WAIT_HEADER } from "./route.ts";
 import type { RouteMeta } from "./route.ts";
 import { count, takeCounts, viewRefusal } from "./view.ts";
 import { remember, waitsUntil, wrongLogin } from "./waits.ts";
@@ -44,6 +47,10 @@ function forward(request: Request, env: Env, meta: RouteMeta): Promise<Response>
   headers.set(ROUTE_HEADER, JSON.stringify(meta));
   return printerStub(env, meta.printer).fetch(new Request(request, { headers, signal: request.signal }));
 }
+
+// What a printer's object is told about the record a request was let in by.
+const versions = (rec: ActiveRecord): { credVersion: number; keyVersion?: number } =>
+  ({ credVersion: rec.credVersion, ...(rec.keyVersion ? { keyVersion: rec.keyVersion } : {}) });
 
 // Neither the login nor a cookie nor a signed camera address: 401, or 429
 // once too many wrong ones came. A request without a login counts nothing; a
@@ -67,6 +74,7 @@ async function client(request: Request, env: Env, printer: string, rest: string 
   const rec = records[0]!;
   // Another printer's credentials, even with the same login, never pass.
   const now = Math.floor(Date.now() / 1000);
+  if (isPicture(rest)) return picture(request, env, rec, rest, query, now);
   const step = await loginStep(request, env, rec, rest, now);
   if (step) return step;
   const basic = await basicMatches(rec, request.headers.get("Authorization"));
@@ -79,7 +87,7 @@ async function client(request: Request, env: Env, printer: string, rest: string 
   let res: Response;
   try {
     res = await forward(request, env, {
-      kind: "client", printer, install: rec.install, credVersion: rec.credVersion, path: boardPath(rest, query),
+      kind: "client", printer, install: rec.install, ...versions(rec), path: boardPath(rest, query),
       ...(note === null ? {} : { note }), ...(from === null ? {} : { from }),
     });
   } catch {
@@ -115,7 +123,7 @@ async function view(request: Request, env: Env, rec: ActiveRecord, rest: string,
   let res: Response;
   try {
     res = await forward(request, env, {
-      kind: "client", printer: rec.printer, install: rec.install, credVersion: rec.credVersion, path: rest, view: true,
+      kind: "client", printer: rec.printer, install: rec.install, ...versions(rec), path: rest, view: true,
       ...(note === null ? {} : { note }),
     });
   } catch {
@@ -128,7 +136,22 @@ async function view(request: Request, env: Env, rec: ActiveRecord, rest: string,
   return out;
 }
 
-async function boardLink(request: Request, env: Env, printer: string): Promise<Response> {
+// One picture of an alert, for whoever has its link (picture.ts).
+async function picture(request: Request, env: Env, rec: ActiveRecord, rest: string, query: string | null,
+  now: number): Promise<Response> {
+  const refused = await pictureRefusal(request, rec, rest, query, now);
+  if (refused) return refused;
+  try {
+    // A new request: nothing of the client's goes along.
+    return pictureAnswer(await forward(new Request(request.url, { signal: request.signal }), env, {
+      kind: "client", printer: rec.printer, install: rec.install, ...versions(rec), path: rest, picture: true,
+    }));
+  } catch {
+    return noObject();
+  }
+}
+
+async function boardLink(request: Request, env: Env, printer: string, kind: "board" | "data"): Promise<Response> {
   const reg = registry(env);
   if (!reg.byPrinter.get(printer)?.length) return notFound();
   if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") return text(426, "expected websocket\n");
@@ -137,11 +160,14 @@ async function boardLink(request: Request, env: Env, printer: string): Promise<R
   if (!rec || rec.state !== "active" || rec.printer !== printer || !boardKeyOk(request, rec)) {
     return text(403, "forbidden\n");
   }
-  return forward(request, env, { kind: "board", printer, install: rec.install, credVersion: rec.credVersion });
+  const who = { printer, install: rec.install, ...versions(rec) };
+  if (kind === "data") return forward(request, env, { kind, ...who, ticket: request.headers.get("X-PiNozCam-Ticket") ?? "" });
+  const can = (request.headers.get(CAN_HEADER) ?? "").split(" ");
+  return forward(request, env, { kind, ...who, ...(can.includes("pictures") ? { pictures: true } : {}) });
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const target = rawTarget(request.url);
     // Cloudflare answers http:// too. Nothing is served there and no login
     // asked for, so no password crosses the network in clear text. (Browsers
@@ -153,8 +179,8 @@ export default {
     switch (route.kind) {
       case "bad": return badPath();
       case "not_found": return notFound();
-      case "board": return boardLink(request, env, route.printer);
-      case "manage": return manage(request, env, route.endpoint);
+      case "board": case "data": return boardLink(request, env, route.printer, route.kind);
+      case "manage": return manage(request, env, ctx, route.endpoint);
       case "printer": return client(request, env, route.printer, route.rest, target.query);
     }
   },

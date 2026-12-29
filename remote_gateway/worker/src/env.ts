@@ -14,6 +14,6 @@ export interface Env {
 // part of a printer name, so it cannot collide.
 export const CONTROL = "__control";
 // The object of an installation, whatever name its printer has: its newest
-// login and its passkeys (passkeystore.ts).
+// login, its passkeys (passkeystore.ts) and its push key (push.ts).
 export const installationStub = (env: Env, install: string) =>
   env.GATEWAY.get(env.GATEWAY.idFromName("__install." + install));

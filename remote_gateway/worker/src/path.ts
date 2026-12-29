@@ -7,8 +7,8 @@ import { isPrinterName } from "../../shared/names.ts";
 export type Route =
   | { kind: "bad" }
   | { kind: "not_found" }
-  // /__board/<printer>/ : a board link.
-  | { kind: "board"; printer: string }
+  // /__board/<printer>/ : a board link; /__board/<printer>/data/ : its data link (datalink.ts).
+  | { kind: "board" | "data"; printer: string }
   // /__pz/v2/<endpoint> : a management call from the plugin.
   | { kind: "manage"; endpoint: string }
   // /<printer> (rest null: no trailing slash) or /<printer>/... (rest starts with "/").
@@ -44,8 +44,9 @@ export function parsePath(path: string): Route {
   const first = slash > 0 ? path.slice(1, slash) : path.slice(1);
   const rest = slash > 0 ? path.slice(slash) : null;
   if (first === "__board") {
-    const m = /^\/([^/]+)\/$/.exec(rest ?? "");
-    return m && isPrinterName(m[1] as string) ? { kind: "board", printer: m[1] as string } : { kind: "not_found" };
+    const m = /^\/([^/]+)\/(data\/)?$/.exec(rest ?? "");
+    return m && isPrinterName(m[1] as string) ? { kind: m[2] ? "data" : "board", printer: m[1] as string }
+      : { kind: "not_found" };
   }
   if (first === "__pz") {
     const m = /^\/v2\/([a-z]+)$/.exec(rest ?? "");

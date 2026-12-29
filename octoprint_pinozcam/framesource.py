@@ -166,8 +166,15 @@ _STOP_POLL_INTERVAL = 0.1
 _JPEG_SOI = b"\xff\xd8"
 
 
-def _arrived(response, max_bytes):
-    """The body of an endless response, each piece as soon as it arrives.
+# The camera fills the buffers when nobody has read for this long, and they
+# are empty when a read took this long.
+READ_LATE_SECONDS = 0.01
+
+
+def _arrived(response, max_bytes, since):
+    """The body of an endless response, each piece as soon as it arrives,
+    and a time before which nothing of that piece was here. `since` is that
+    of the request.
 
     Not iter_content(): it waits until a piece is full, so the end of each
     picture came with the next one, 200 ms late at 5 pictures/s. It also
@@ -177,13 +184,24 @@ def _arrived(response, max_bytes):
     # http.client's response: only new versions of urllib3 have a read1().
     read1 = getattr(getattr(response.raw, "_fp", None), "read1", None)
     if read1 is None or response.headers.get("Content-Encoding"):
-        yield from response.iter_content(chunk_size=min(max_bytes, 1024))
+        # It keeps what it has read or unpacked, and does not tell when.
+        for piece in response.iter_content(chunk_size=min(max_bytes, 1024)):
+            yield piece, since
         return
+    late, left_at = False, time.monotonic()
     while True:
+        asked_at = time.monotonic()
+        if not late and asked_at - left_at > READ_LATE_SECONDS:
+            late, since = True, left_at
         piece = read1(max_bytes)
         if not piece:
             return
-        yield piece
+        left_at = time.monotonic()
+        if left_at - asked_at > READ_LATE_SECONDS:
+            late = False
+        if not late:
+            since = asked_at
+        yield piece, since
 
 
 def _looks_like_jpeg(data):
@@ -393,9 +411,8 @@ class MjpegFrameSource(FrameSource):
         """One connection attempt: connect, parse, publish, until the
         stream ends for any reason or stop() fires."""
         # When the part that comes now began at the earliest: with the
-        # connection, or when the piece that has the end of the one before
-        # was asked for.
-        began_at = asked_at = time.monotonic()
+        # request, or with the piece that has the end of the one before.
+        began_at = time.monotonic()
         response = requests.get(
             self._spec.url, stream=True,
             timeout=(self._connect_timeout, self._stall_timeout))
@@ -408,7 +425,8 @@ class MjpegFrameSource(FrameSource):
             parser = mjpegstream.MultipartParser(
                 boundary, max_part_bytes=self._max_part_bytes)
             consecutive_invalid = 0
-            for chunk in _arrived(response, self._chunk_size):
+            for chunk, since in _arrived(response, self._chunk_size,
+                                         began_at):
                 if self._stop.is_set():
                     return
                 if not chunk:
@@ -431,8 +449,7 @@ class MjpegFrameSource(FrameSource):
                                 "consecutive invalid parts",
                                 self._spec.identity, consecutive_invalid)
                             return
-                    began_at = asked_at
-                asked_at = time.monotonic()
+                    began_at = since
         finally:
             response.close()
             with self._resp_lock:
@@ -694,7 +711,7 @@ class StaticFileFrameSource(FrameSource):
         # _closed is also the wake-up primitive for waiters.
         self._lock = threading.Lock()
         self._jpeg_bytes = None
-        self._start_monotonic = None
+        self._start_monotonic = self._read_at = None
         self._counts = dict(received=0, yielded=0, dropped=0, errors=0,
                             reconnects=0)
         self._closed = threading.Event()
@@ -707,6 +724,7 @@ class StaticFileFrameSource(FrameSource):
                     "cannot start() a closed StaticFileFrameSource")
             if self._jpeg_bytes is not None:
                 return
+            self._read_at = time.monotonic()
             jpeg_bytes = self._read_and_validate()
             self._jpeg_bytes = jpeg_bytes
             self._start_monotonic = time.monotonic()
@@ -740,12 +758,12 @@ class StaticFileFrameSource(FrameSource):
                 if sequence > last_sequence:
                     with self._lock:
                         self._counts["yielded"] += 1
-                    captured_at = self._captured_at(sequence, start_monotonic)
                     provider = self._spec.geometry_provider
                     return EncodedFrame(
-                        jpeg_bytes, captured_at, sequence,
+                        jpeg_bytes,
+                        self._captured_at(sequence, start_monotonic), sequence,
                         provider() if callable(provider) else None,
-                        captured_at)
+                        self._read_at)
             if stop is not None and stop.is_set():
                 return None
             remaining = deadline - time.monotonic()

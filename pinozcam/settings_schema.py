@@ -252,7 +252,7 @@ SETTINGS = (
     Setting("scoresThreshold", "scores_threshold", float, default=0.87,
             lo=0.0, hi=1.0, resets=True,
             board_default=_board_sensitivity("scoresThreshold")),
-    # The one-hour maximum fits the bounded 20,000-result history.
+    # votes.py counts all pictures of an hour, however fast the board is.
     Setting("countTime", "count_time", int, default=120, lo=10, hi=3600,
             resets=True),
     Setting("frameSampleInterval", "frame_sample_interval", int,
@@ -301,6 +301,8 @@ SETTINGS = (
             secret=True, detection=False,
             note="whoever has the address can start the automation behind it"),
     Setting("webhookPicture", "webhook_picture", bool, default=False,
+            detection=False),
+    Setting("webhookPictureLink", "webhook_picture_link", bool, default=False,
             detection=False),
 
     # Remote access through the user's own Cloudflare account.

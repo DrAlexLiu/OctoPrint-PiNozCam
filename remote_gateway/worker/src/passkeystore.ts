@@ -36,10 +36,12 @@ export interface NewPasskey extends Used {
 }
 
 // A login: `credVersion` says which is the newer one, not which one it is: a
-// version can be given twice (by a plugin before build 11, from a backup).
+// version can be given twice (by a plugin before build 12, from a backup).
 export interface Login {
   credVersion: number;
   loginId: string;
+  // The name that the installation had last, where a server knows that it is its own.
+  printer?: string;
 }
 // Whose passkeys: the credentials a Worker acts for, and its host name.
 export interface Owner extends Login {
@@ -86,16 +88,21 @@ export class Logins {
   // Every login that a server shows is told here, and the answer names the
   // newest of them: a server that lags behind has an old record and cannot
   // know it. Kept for ever, not for CRED_GRACE_S: it keeps no visitor out.
-  newest(seen: Login | null): Login | null {
+  // `own`: the name in that record is the installation's now. Then it counts
+  // for the same login with a lower version, too: a rename was taken back.
+  newest(seen: Login | null, own = false): Login | null {
     const kept = this.kv.get<Login>(NEWEST) ?? null;
-    if (!seen || (kept && (kept.credVersion > seen.credVersion
-      || (kept.credVersion === seen.credVersion && kept.loginId === seen.loginId)))) return kept;
-    const { credVersion, loginId } = seen;
-    this.kv.put(NEWEST, { credVersion, loginId });
+    if (!seen) return kept;
+    const printer = seen.printer ?? kept?.printer, same = kept?.loginId === seen.loginId;
+    const ahead = kept ? kept.credVersion - seen.credVersion : -1, renamed = same && kept?.printer !== printer;
+    if (ahead > 0 ? !(own && renamed) : ahead === 0 && same && !renamed) return kept;
+    const loginId = seen.loginId, credVersion = same && kept ? Math.max(kept.credVersion, seen.credVersion) : seen.credVersion;
+    const login = { credVersion, loginId, ...(printer ? { printer } : {}) };
+    this.kv.put(NEWEST, login);
     // A new password removes the passkeys. With an equal version it is not
     // clear which login is the newer one, so they stay, and only do not count.
     if (kept && kept.credVersion < credVersion && this.kv.get<Stored>(KEY)?.loginId !== loginId) this.kv.delete(KEY);
-    return { credVersion, loginId };
+    return login;
   }
 
   // What there is for this login. null: another one is newer, so the server

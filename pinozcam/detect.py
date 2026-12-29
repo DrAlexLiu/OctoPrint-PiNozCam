@@ -451,9 +451,8 @@ class DetectMixin(ImageMixin):
         state drift. Caller must hold self.lock.
         """
         cutoff = time.monotonic() - self.count_time
-        while self.ai_results and self.ai_results[0]['time'] < cutoff:
-            self.ai_results.popleft()
-        self.count = sum(1 for entry in self.ai_results if entry['alarming'])
+        self.ai_results.expire(cutoff)
+        self.count = self.ai_results.alarms()
         # Evidence is a tiny bounded heap; rebuild it after filtering.
         self.evidence = [
             item for item in self.evidence if item[2]['time'] >= cutoff
@@ -477,7 +476,7 @@ class DetectMixin(ImageMixin):
         """True once there is enough evidence to judge anything: the warm-up
         is over, and the ratio is not over the threshold only because the
         window holds fewer pictures than usual (_least_pictures)."""
-        seen, alarms = len(self.ai_results), max(self.count, self.alarm_run)
+        seen, alarms = self.ai_results.seen, max(self.count, self.alarm_run)
         return self._warmed_up(now) and not (
             seen and alarms / self._least_pictures(alarms)
             < self.failure_ratio <= self.count / seen)
@@ -505,7 +504,7 @@ class DetectMixin(ImageMixin):
             step = max(step, getattr(self, "detection_interval", 0))
             enough = min(max(INIT_MIN_FRAMES, 1 + int(INIT_MIN_SECONDS / step)),
                          int(self.count_time / step))
-        return max(1, len(self.ai_results), enough)
+        return max(1, self.ai_results.seen, enough)
 
     def _restart_warm_up_after_gap(self, now, judged_for, buf):
         """Start the warm-up again when no picture was counted for long.
@@ -546,7 +545,9 @@ class DetectMixin(ImageMixin):
         interval = getattr(self, "detection_interval", 0)
         mean = self.pace.mean               # without this step
         self.pace.picture(None if interrupted else now - last,
-                          self.count_time)
+                          self.count_time,
+                          (interval, getattr(self, "cpu_speed_control", None),
+                           getattr(self.backend, "kind", None)))
         if interval >= self.count_time:
             return None
         gap = now - judged_for - last
@@ -581,8 +582,7 @@ class DetectMixin(ImageMixin):
         """
         return (ratio >= failure_ratio
                 or self.alarm_run > -EPISODE_END_FRAMES
-                or any(entry['alarming'] for entry in self.ai_results
-                       if entry['time'] >= self.interrupted_at))
+                or self.ai_results.alarm_since(self.interrupted_at))
 
     def _decide(self, now):
         """One criterion, one threshold. Caller holds lock.
@@ -592,7 +592,7 @@ class DetectMixin(ImageMixin):
         """
         ratio = 0.0
         if self.ai_results:
-            ratio = self.count / float(len(self.ai_results))
+            ratio = self.count / float(self.ai_results.seen)
         self.last_ratio = ratio
         if not self._armed(now):
             return False, ratio
@@ -1591,9 +1591,13 @@ class DetectMixin(ImageMixin):
             # camera: the new address and the new permission are for pictures
             # that began later.
             picture_to = (self.webhook_url
-                          if getattr(self, "webhook_picture", False)
+                          if (getattr(self, "webhook_picture", False)
+                              or getattr(self, "webhook_picture_link", False))
                           and candidate.began_at > self.webhook_changed_at
                           else "")
+            # The same for the link that a browser gets.
+            linked = (getattr(self, "webhook_picture_link", False)
+                      and candidate.began_at > self.picture_link_changed_at)
         try:
             if not retired:
                 # The frame from here on: the verdict, the live view, the
@@ -1706,13 +1710,13 @@ class DetectMixin(ImageMixin):
                 threshold_met, ratio = self._decide(now)
                 warming_up = not self._armed(now)
                 thin = (now - self.interrupted_at < self.count_time and
-                        len(self.ai_results) < self._least_pictures(0))
+                        self.ai_results.seen < self._least_pictures(0))
                 decided_action = self.action
                 # The alert's facts, fixed here: what is drawn, told
                 # and kept later says what THIS verdict saw, whatever
                 # the window or the settings have become by then.
                 failure_count = self.count
-                window_frames = len(self.ai_results)
+                window_frames = self.ai_results.seen
                 count_time = self.count_time
                 failure_ratio = self.failure_ratio
                 # Three edges derived from the same threshold:
@@ -1841,11 +1845,13 @@ class DetectMixin(ImageMixin):
             over = False
 
             def is_job(file):
-                """Asked directly before the command. The end of the print
-                counts in the core at once, and then waits for this gate."""
+                """Asked directly before the command. The end of the print,
+                or the start of the next one, counts in the core at once, and
+                then waits for this gate."""
                 with self.lock:
                     runs = self._verdict_is_current(run, epoch)
                 return (runs and self.action_tracker.mark()[1] != "ended"
+                        and not self.action_tracker.starts
                         and other_job(print_file, file) is None)
             if act and settings_moved:
                 self._logger.info(
@@ -1990,7 +1996,7 @@ class DetectMixin(ImageMixin):
             self._send_outlived_alert(
                 run, annotated, measured, print_file,
                 did if acted else None, action_failed, own_quota,
-                own_attempts, picture_to)
+                own_attempts, picture_to, linked)
         # Push evidence once per episode even if retry/act edges repeat.
         # Drawing and encoding take long enough for the print to end and
         # the next one to start meanwhile: the check and the writes are one
@@ -2178,7 +2184,7 @@ class DetectMixin(ImageMixin):
                 caption = caption_with(carried)
                 about = notify.About(
                     print_file, act and moved and not own_action,
-                    picture_to)
+                    picture_to, linked=linked)
                 if will_send or held:
                     # An alert that no chat got goes again with a later
                     # frame: still the same alert to the webhook, unless this
@@ -2218,7 +2224,8 @@ class DetectMixin(ImageMixin):
             self._dispatch_alert(alert_id, caption, notify_image, attempt)
 
     def _send_outlived_alert(self, run, image, measured, print_file, did,
-                             failure, quota_open, attempts, picture_to=""):
+                             failure, quota_open, attempts, picture_to="",
+                             linked=False):
         """Send the alert of our own printer action after the next print
         started. Never under a lock.
 
@@ -2251,7 +2258,7 @@ class DetectMixin(ImageMixin):
             self._alert_resends()[alert_id] = AlertResend(
                 run.serial, caption, image, attempts + 1,
                 about=notify.About(print_file, picture_to=picture_to,
-                                   id=notify.MessageId()))
+                                   id=notify.MessageId(), linked=linked))
         self._logger.info(
             "Sending the alert of PiNozCam's own printer action on the "
             "previous print; the print running now is not affected.")

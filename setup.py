@@ -9,8 +9,8 @@ import threading
 from setuptools import setup
 from setuptools.command.build_py import build_py as _build_py
 
-plugin_version = "1.1.2rc2"
-runtime_version = "1.1.2rc2"
+plugin_version = "1.1.2rc3"
+runtime_version = "1.1.2rc3"
 plugin_license = "AGPL-3.0-only"
 plugin_url = "https://github.com/DrAlexLiu/OctoPrint-PiNozCam"
 

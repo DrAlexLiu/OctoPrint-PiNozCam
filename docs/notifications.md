@@ -1,12 +1,14 @@
-# Telegram, Discord and webhook setup
+# Telegram, Discord, webhook and browser setup
 
 [← Back to README](../README.md)
 
 With Telegram or Discord you get alerts on your phone. You can also look at the
 camera and control the print from the chat. A [custom webhook](#custom-webhook)
 sends the alerts to Home Assistant, Node-RED, n8n or your own server.
+[Browser notifications](#browser-notifications) show the alerts on your phone or
+computer without any of these, if you use Remote Control.
 
-All three are off on a new install. You can use one or more of them.
+All of them are off on a new install. You can use one or more of them.
 
 These buttons are under the messages in Telegram and Discord:
 
@@ -109,9 +111,15 @@ only sends: it has no buttons and no commands.
 2. In OctoPrint open **Settings → PiNozCam → Monitoring & Alerts** and select
    **Enable Webhook**. Enter the address in **Webhook URL**. The eye button shows
    the hidden address.
-3. If your program can use the picture of the alert, select **Send Picture**.
+3. If your program can use the picture of the alert, select **Send Picture**. If it
+   needs an address of the picture, for example for a notification on your phone,
+   select [**Send Picture Link**](#a-link-to-the-picture).
 4. Press **Test webhook** and make sure that the test message arrived in your
    program. Then press **Save**.
+
+If you change the address or **Send Picture** during a print, older pictures do not go
+to the webhook. The alert then has only text. For a picture from a file (`file://`)
+and for a compressed MJPEG stream this is true until the print starts or resumes.
 
 The address is a secret, like a password: everybody who knows it can send
 messages to it. Do not use an address from an example. In your home network an
@@ -134,6 +142,7 @@ PiNozCam sends a JSON object in UTF-8, with `Content-Type: application/json`:
 | `time` | the local time, for example `2026-12-28T15:20:00-05:00` |
 | `version` | the version of PiNozCam |
 | `image` | only with **Send Picture**, and only if the message has a picture: the JPEG as base64 text. In an alert it has the boxes of the AI. The JPEG has at most 180 kB: PiNozCam makes a larger one smaller. |
+| `picture_url` | only with **Send Picture Link**, only if the message has a picture, and only if remote access is on: the address of the same JPEG. It works for 16 hours. Your program must also work without this key. |
 
 | Event | When PiNozCam sends it |
 |---|---|
@@ -158,6 +167,30 @@ PiNozCam tries 3 times. After that it can send the alert again, see
 [How many alerts](#how-many-alerts). The same alert can then arrive several times,
 always with the same `id`: ignore a message if you already have its `id`. PiNozCam
 does not follow a redirect.
+
+### A link to the picture
+
+With **Send Picture Link** the message has the address of its picture. Your phone
+can then show the picture in a notification, also away from home. The box counts
+for the webhook and for [browser notifications](#browser-notifications). For browser
+notifications alone you do not need **Enable Webhook**. The default is off.
+
+You need [remote access](remote-access.md). Under **Remote Control**, select
+**Enable Remote Access**. If the button **Update gateway** is there, press it. If
+remote access is off or the gateway is too old, the message arrives without the
+link. Press **Save** before you test it: until then, the test message has no link.
+
+- **Everybody who has the link can see this one picture**, without a login. The
+  link opens nothing else: no other picture, no video and not OctoPrint.
+- The link ends after 16 hours. You can then still see the picture of an evening
+  alert in the morning.
+- PiNozCam keeps the last 10 pictures on your board. The link of an older picture
+  ends earlier.
+- All links end at once when you clear **Send Picture Link** and press **Save**,
+  when remote access goes off, when the gateway gets a new password, and after
+  **Unlock**.
+- The picture goes through your Cloudflare account to the person who opens the
+  link. PiNozCam does not write the link to the log.
 
 ### <img src="../assets/images/logo-home-assistant.svg" alt="" width="24">&nbsp;Home Assistant
 
@@ -231,12 +264,48 @@ If the test shows an error:
 - If the address starts with `https://`, the certificate must be valid for the
   name in the address.
 
-#### Alerts on your phone, with a picture
+#### Alerts on your phone, with the picture of the alert
 
-Install the Home Assistant app on your phone. Add the camera to Home Assistant,
-for example with its **OctoPrint** integration. Then open the automation, open the
-menu with the three dots and select **Edit in YAML**. Replace the text from
-`actions:` to `mode: single` with this:
+The phone loads the picture through your remote access, so this also works away
+from home. Home Assistant itself can stay closed to the internet.
+
+1. Set up [remote access](remote-access.md) and select **Send Picture Link** in
+   PiNozCam. Press **Save**.
+2. Install the Home Assistant app on your phone.
+3. In Home Assistant open the automation, open the menu with the three dots and
+   select **Edit in YAML**. Replace the text from `actions:` to `mode: single` with
+   this:
+
+    ```yaml
+    actions:
+      - action: notify.mobile_app_your_phone
+        data:
+          title: "{{ trigger.json.printer }}"
+          message: "{{ trigger.json.message }}"
+          data: >-
+            {% if trigger.json.picture_url is defined %}
+              {{ {'tag': trigger.json.id, 'image': trigger.json.picture_url} }}
+            {% else %}
+              {{ {'tag': trigger.json.id} }}
+            {% endif %}
+    mode: queued
+    ```
+
+4. Press **Save**. In PiNozCam press **Test webhook**. The phone shows the test
+   message with a picture of the camera.
+
+- The name of your phone is under **Settings → Tools → Actions**. Look for
+  `mobile_app`.
+- If a message has no picture or no link, the phone gets the text only.
+- With `tag`, a repeated alert replaces the first one.
+- With `mode: queued`, an alert waits until Home Assistant has done the one before
+  it. With `mode: single` it is lost.
+
+#### Alerts on your phone, with a camera of Home Assistant
+
+This way needs no remote access. Install the Home Assistant app on your phone. Add
+the camera to Home Assistant, for example with its **OctoPrint** integration. Then
+replace the text from `actions:` to `mode: single` with this:
 
 ```yaml
 actions:
@@ -256,8 +325,6 @@ actions:
 mode: queued
 ```
 
-- The name of your phone is under **Settings → Tools → Actions**. Look for
-  `mobile_app`.
 - The phone shows the picture of the camera at this moment, without the boxes of
   the AI.
 - Keep the line `continue_on_error: true`. With it, the text also arrives when the
@@ -266,12 +333,9 @@ mode: queued
   only if you can open Home Assistant from there.
 - Text on the phone needs no paid service. If you want only text, remove the
   action `camera.snapshot` and the line with `image:`.
-- With the line `tag:`, a repeated alert replaces the first one.
-- With `mode: queued`, an alert waits until Home Assistant has done the one
-  before it. With `mode: single` it is lost.
 
-**Send Picture** does not help here: the phone can only load a picture from an
-address. The picture with the boxes of the AI is on the page of Home Assistant,
+**Send Picture** does not help on the phone: the phone can only load a picture from
+an address. The picture with the boxes of the AI is on the page of Home Assistant,
 under **Notifications**.
 
 #### Only some alerts
@@ -321,6 +385,76 @@ class Alerts(BaseHTTPRequestHandler):
 HTTPServer(("", 8000), Alerts).serve_forever()
 ```
 
+## Browser notifications
+
+Your phone or computer shows each alert as a notification, also when OctoPrint is
+closed there. You need no account at a chat service and no app. You need
+[Remote Control](remote-access.md), because the alerts go through its gateway.
+
+A notification has a title, the text of the alert and the time. It has no
+buttons. Press it to open your printer. It has the picture of the alert only if you
+select [**Send Picture Link**](#a-link-to-the-picture) and press **Save**. Some
+browsers, for example Safari, show only the text.
+
+### Add a device
+
+Do this on each phone or computer that must get the alerts. The list can have 10
+devices.
+
+1. On an iPhone or iPad, first do the steps [below](#iphone-and-ipad).
+2. Open OctoPrint through its remote address, for example
+   `https://pinozcam.example.workers.dev/cm4`. Log in as an administrator of
+   OctoPrint.
+3. Open **Settings → PiNozCam → Monitoring & Alerts** and go to **Browser
+   Notifications**.
+4. Press **Notify this device**. If the browser asks, allow notifications.
+5. The first notification comes at once. If it does not come, the device is not
+   on the list, and the page says why.
+
+You do not need **Save** for this. **Send a test** sends a message to all devices
+on the list. **Remove** takes one off the list. Both work from every computer.
+
+At home, through `http://octopi.local` or an IP address, there is no **Notify this
+device** button. Browsers allow notifications only for `https` addresses.
+
+### iPhone and iPad
+
+You need iOS 16.4 or newer. Apple allows notifications only for a page on the
+Home Screen:
+
+1. In Safari open the remote address and log in, until you see OctoPrint.
+2. Press **Share**, then **Add to Home Screen**.
+3. Open the new icon. Log in once more, because the icon does not have the login
+   of Safari.
+4. Continue with step 3 above.
+
+### Good to know
+
+- **Remote Access must be on.** If you switch it off, or if **Turn off after**
+  ends it, no device gets an alert.
+- You get the messages about a failure, a pause or stop, the camera, the AI and a
+  lost connection to the printer.
+- If a phone is off, it gets the message later, for up to one day. The last line
+  of the message is the time of the alert. The picture opens only for 16 hours.
+- A computer gets a message only while its browser runs. Some browsers run also
+  without an open window.
+- On Android, the battery settings of the phone can delay notifications. Allow the
+  browser to run in the background.
+- If a browser does not take messages any more, PiNozCam removes it from the
+  list, and the page tells you. This happens when you block the notifications or
+  delete the data of the website. Then add the device again.
+- **Unlock** ends the notifications of all devices. After **Rename** they
+  continue. On an iPhone, then delete the old icon and add the new address.
+- With several printers, add the device on each printer.
+- A backup of OctoPrint has the list of devices in it. After you restore a backup,
+  look at the list: devices that you removed later are there again.
+
+If the page says that the gateway is too old, press **Update gateway** under
+**Remote Control**.
+
+In Brave, notifications work only after you switch on **Use Google services for
+push messaging** in its privacy settings.
+
 ## How many alerts
 
 - One failure gives one alert, also when it continues for a long time.
@@ -342,9 +476,12 @@ It sends the messages about the camera, the AI and the lost connection again in
 the same way. The first two stop when the camera or the AI works again. If one
 of Telegram and Discord got a message, the other one does not get it again.
 
-If the webhook is the only one that is on, the same rules apply to it. If Telegram
-or Discord is on too, only these two count: PiNozCam repeats the alert while no
-chat gets it. The webhook gets the repeated alert only if it did not accept the
+The same rules apply to browser notifications. PiNozCam tries three times for each
+device. If one device got the alert, PiNozCam does not repeat it.
+
+If Telegram and Discord are off, the same rules apply to the webhook. If one of
+them is on, the webhook does not count: PiNozCam repeats the alert while no chat and
+no device gets it. The webhook gets the repeated alert only if it did not accept the
 alert before.
 
 ## Monitoring several printers
@@ -380,11 +517,30 @@ If there is no camera, PiNozCam sends a drawn picture in its place.
 The **webhook** gets the alerts, the connection test and the other messages of
 this table, but no **Check** and no first message. They go only to the address
 that you enter, with [these data](#what-the-message-contains). They have a
-picture only if you select **Send Picture**.
+picture only if you select **Send Picture**, and a link to it only if you select
+**Send Picture Link**. Everybody who has [the link](#a-link-to-the-picture) can see
+this one picture for 16 hours.
 
 If you switched on **Message Content Intent**, the bot also gets the messages of
 every channel that it can see. PiNozCam reads only the commands in your channel
 and ignores the rest.
+
+**Browser notifications** go this way: from your board to the gateway in your own
+Cloudflare account, then to the push service of the browser, then to your device.
+The push service belongs to Google (Chrome), Apple (Safari), Mozilla (Firefox) or
+Microsoft (Edge).
+
+- The gateway encrypts the text for each device. The push service cannot read it.
+  It sees to which device a message goes, when, and how long it is.
+- Inside the gateway the text is readable, as everything that passes it.
+- The text is the same as in a chat. No picture leaves the board for a
+  notification, unless you selected **Send Picture Link**. Then the notification
+  has the [link](#a-link-to-the-picture), and your device loads the picture from the
+  gateway.
+- The list of devices is on your board. The gateway keeps only the key that signs
+  the messages.
+- A locked phone can show the text of a notification. You can change this in the
+  settings of the phone.
 
 **Remote access is separate.** It has its own switch and uses your own
 Cloudflare account. See [what is encrypted there](remote-access.md#privacy).

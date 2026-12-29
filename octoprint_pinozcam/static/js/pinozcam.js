@@ -385,6 +385,8 @@ $(function () {
         self.showWebhookURL = ko.observable(false);
         self.currentWebhookPicture = ko.observable();
         self.newWebhookPicture = ko.observable();
+        self.currentWebhookPictureLink = ko.observable();
+        self.newWebhookPictureLink = ko.observable();
 
         self.currentEnableRemote = ko.observable();
         self.newEnableRemote = ko.observable();
@@ -392,6 +394,7 @@ $(function () {
         self.newDebugLogging = ko.observable();
         // "Alert only" with no alert channel on sends nothing anywhere: the
         // settings page says so under Action on Failure.
+        self.pushStatus = ko.observable("UNSET");
         self.alertOnlyNoChannel = ko.pureComputed(function () {
             function on(enabled, token, id) {
                 return !!enabled() && !!trimmedString(token()) && !!trimmedString(id());
@@ -399,7 +402,8 @@ $(function () {
             return self.newAction() === "0"
                 && !on(self.newEnableTelegram, self.newTelegramBotToken, self.newTelegramChatId)
                 && !on(self.newEnableDiscord, self.newDiscordBotToken, self.newDiscordChannelID)
-                && !(self.newEnableWebhook() && trimmedString(self.newWebhookURL()));
+                && !(self.newEnableWebhook() && trimmedString(self.newWebhookURL()))
+                && (self.pushStatus() === "UNSET" || self.pushStatus() === "OFF");
         });
 
         self.aiImage = ko.observable("");
@@ -1229,13 +1233,18 @@ $(function () {
             stored(value);
             return !saving;
         }
+        // Whether a reading of the server came before `last`, an earlier one.
+        // The server's clock starts again with OctoPrint: another `boot`.
+        function older(reading, last) {
+            return reading.boot === last.boot && reading.at < last.at;
+        }
         // From /check and from pushes; only a newer reading than the last
         // one applied may change the form. Every change pushes afterwards,
         // so the last word is always the server's current one.
-        self._switchesAt = 0;
+        self._switchesAt = {at: 0};
         self._setSwitches = function (sw) {
-            if (!sw || typeof sw.at !== "number" || sw.at <= self._switchesAt) return;
-            self._switchesAt = sw.at;
+            if (!sw || typeof sw.at !== "number" || older(sw, self._switchesAt)) return;
+            self._switchesAt = {at: sw.at, boot: sw.boot};
             var on = sw.enabled || {};
             var telegram = syncSwitch(on.telegram, self.currentEnableTelegram,
                                       self.newEnableTelegram, "enableTelegram");
@@ -1299,6 +1308,26 @@ $(function () {
         });
         self.webhookChipClick = function () {
             self.openSettingsAt("notify", "pinozcam-section-webhook");
+        };
+
+        // Browsers that get notifications (octoprint_pinozcam/browser_push.py).
+        // Off with remote access; the chip is hidden without a device (UNSET).
+        self.pushChipText = ko.computed(function () {
+            return WEBHOOK_LABEL[self.pushStatus()] || "not set";
+        });
+        self.pushChipClass = ko.computed(function () {
+            return "chip " + (WEBHOOK_CLASS[self.pushStatus()] || "chip-off")
+                + (self.canSwitch() ? " chip-click" : "");
+        });
+        self.pushChipTitle = ko.computed(function () {
+            var s = self.pushStatus();
+            return "Browser notifications"
+                + (s === "ERROR" ? ": the last one failed"
+                    : s === "OFF" ? ": remote access is off" : "")
+                + (self.canSwitch() ? OPEN_HINT : "");
+        });
+        self.pushChipClick = function () {
+            self.openSettingsAt("notify", "pinozcam-section-push");
         };
 
         function tester(url, busy, result, okFlag, badFlag, draft) {
@@ -1402,6 +1431,7 @@ $(function () {
             self.testWebhookOk, self.testWebhookBad,
             {webhookURL: self.newWebhookURL,
              webhookPicture: self.newWebhookPicture,
+             webhookPictureLink: self.newWebhookPictureLink,
              customSnapshotURL: self.newCustomSnapshotURL});
 
         // The PiNozCam tab's remote-access chip (remote_fixed.py's state,
@@ -1428,13 +1458,25 @@ $(function () {
                 document: typeof document !== "undefined" ? document : null
             })
             : null;
+        // The devices that get notifications, in the same script.
+        var push = remote && PinozcamRemote.attachPush && typeof window !== "undefined"
+            ? PinozcamRemote.attachPush(self, {ko: ko, $: $, get: getFromPlugin, window: window})
+            : null;
+        // A new password ends every login, but no notification of a device.
+        self.pushLookAtDevices = ko.pureComputed(function () {
+            var op = remote && self.remoteRegisterOp();
+            return !!op && !op.running && !op.error && self.pushStatus() !== "UNSET";
+        });
+        function notifyTabInView() {
+            if (push && self.canSwitch() && $("#pinozcam_pane_notify").is(":visible")) push.shown();
+        }
         self.remoteState = ko.observable(null);   // pushed on change; /check too
-        self._remoteAt = 0;
+        self._remoteAt = {at: 0};
         // A poll answered before a push can arrive after it: keep the newer.
         self._setRemoteState = function (s) {
             if (s && s.at) {
-                if (s.at < self._remoteAt) return;
-                self._remoteAt = s.at;
+                if (older(s, self._remoteAt)) return;
+                self._remoteAt = {at: s.at, boot: s.boot};
             }
             self.remoteState(s || null);
         };
@@ -1572,10 +1614,12 @@ $(function () {
             if (e.target.id === "settings_dialog" && remote && self._remoteTabInView()) {
                 self.onRemoteTabShown();
             }
+            if (e.target.id === "settings_dialog") notifyTabInView();
         };
         self._onPluginPageShown = function () {
             self.refreshBackends();
             if (remote && self._remoteTabInView()) self.onRemoteTabShown();
+            notifyTabInView();
         };
         var TG_LABEL = {unconfigured: "not set",
                         off: "off",
@@ -1884,6 +1928,7 @@ $(function () {
             enableWebhook: flag,
             webhookURL: trimmedString,
             webhookPicture: flag,
+            webhookPictureLink: flag,
             enableRemote: flag,
             debugLogging: flag
         };
@@ -1898,6 +1943,7 @@ $(function () {
             enableDiscord: flag,
             enableWebhook: flag,
             webhookPicture: flag,
+            webhookPictureLink: flag,
             enableRemote: flag,
             debugLogging: flag
         };
@@ -2084,6 +2130,7 @@ $(function () {
                                     || r.telegramState === "starting");
                     self.discordStatus(r.discordStatus || "UNSET");
                     self.webhookStatus(r.webhookStatus || "UNSET");
+                    self.pushStatus(r.pushStatus || "UNSET");
                     self._setRemoteState(r.remote || null);
                     self._setSwitches(r.switches);
                     self.cpuTemperature(r.cpuTemperature);
@@ -2306,6 +2353,7 @@ $(function () {
         self.onStartupComplete = function() {
             self.handleHelpButtons();
             $('a[href="#pinozcam_pane_remote"]').on("shown", self.onRemoteTabShown);
+            $('a[href="#pinozcam_pane_notify"]').on("shown", notifyTabInView);
             $("#settings_dialog").on("shown", self._onSettingsDialogShown);
             $("#settings_dialog").on("hide", self._onSettingsDialogHide);
             $('#settings_dialog a[href="#settings_plugin_pinozcam"]').on("shown", self._onPluginPageShown);

@@ -73,6 +73,9 @@ export interface GatewayInfo {
   deployedVersion: string;
   bundledVersion: string;
   outdated: boolean;
+  // This board can show that the identity is its own, or the user said so: a
+  // new login may then be saved also while another board has the link.
+  own: boolean;
 }
 
 export interface PrinterInfo {
@@ -208,6 +211,7 @@ export function parseState(raw: unknown): GatewayState | null {
     deployedVersion: str(version["deployed"]),
     bundledVersion: str(version["bundled"]),
     outdated: g["outdated"] === true,
+    own: g["own"] === true,
   };
   const registered = p["state"] === "registered";
   const printer: PrinterInfo = {

@@ -561,6 +561,30 @@ class Host:
         """Send a live update to open pages. No page, nothing to do."""
         return None
 
+    def picture_link(self, jpeg_bytes: bytes) -> Optional[str]:
+        """An address that opens this one picture from anywhere, without a
+        login and for a limited time, for a message that can only carry an
+        address. None when the platform has none to give. Everybody who has
+        the address can see the picture, so ask only for a message whose user
+        chose it, and never write the address to a log."""
+        return None
+
+    def push_ready(self) -> bool:
+        """Whether a browser is registered for notifications (push_send) and
+        can be reached now."""
+        return False
+
+    def push_send(self, message: dict, done: set) -> int:
+        """Send one notification to the registered browsers.
+
+        ``message`` has "title", "body", "time" (ms), "tag" (the same for
+        every repetition) and, if there is one, "image" (an address). The
+        browsers in ``done`` have it already; each one that takes it is added
+        there. Returns how many others can still get it at another try.
+        Raises HostError with the reason when nothing could be sent.
+        """
+        return 0
+
     def runtime_roots(self) -> Tuple[str, ...]:
         """Directories a source checkout may keep static/bin + static/models
         in, for running without an installed runtime Wheel. () for none."""
@@ -575,7 +599,8 @@ REQUIRED_HOOKS = (
     "data_folder",
 )
 OPTIONAL_HOOKS = (
-    "instance_name", "plugin_version", "push_to_page", "runtime_roots",
+    "instance_name", "plugin_version", "push_to_page", "picture_link",
+    "push_ready", "push_send", "runtime_roots",
 )
 
 

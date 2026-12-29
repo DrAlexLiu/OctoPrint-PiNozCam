@@ -138,6 +138,14 @@ def differs(stored, now):
     return bool(stored["macs"] and now["macs"]) and not set(stored["macs"]) & set(now["macs"])
 
 
+def same(stored, now):
+    """True only if both name the same fact: this is that board. Nothing to
+    compare proves nothing."""
+    if stored["id"] and now["id"]:
+        return stored["id"] == now["id"]
+    return bool(set(stored["macs"]) & set(now["macs"]))
+
+
 def merged(stored, now):
     """What to keep for the same board: today's facts and the adapters seen
     before (one may be missing at boot)."""

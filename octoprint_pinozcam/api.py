@@ -376,6 +376,7 @@ class ApiMixin:
             "telegramState": self._telegram_state(),
             "discordStatus": self._discord_status(),
             "webhookStatus": self._webhook_status(),
+            "pushStatus": self.push_status(),
             # Who is using the fixed remote address right now (names only).
             "remote": self.remote_fixed_state(),
             # The switches a chip click can change, so an open settings
@@ -386,7 +387,7 @@ class ApiMixin:
             "failureRatio": None if self.last_ratio is None
             else round(self.last_ratio, 3),
             "failureRatioThreshold": self.failure_ratio,
-            "windowFrames": len(self.ai_results),
+            "windowFrames": self.ai_results.seen,
             "countTime": self.count_time,
             "evidence": evidence,
             # The warm-up is complete. A resumed print keeps its warm-up,
@@ -662,7 +663,7 @@ class ApiMixin:
         posted = self._draft("telegramBotToken", "telegramChatID",
                              "discordBotToken", "discordChannelID",
                              "webhookURL", "webhookPicture",
-                             "customSnapshotURL")
+                             "webhookPictureLink", "customSnapshotURL")
         # ONE snapshot of the saved settings. Everything below works from
         # it and from the posted values, never from self again: fetching the
         # picture can block, and a Save arriving meanwhile must not change
@@ -676,12 +677,14 @@ class ApiMixin:
                      "discordChannelID": self.discord_channel_id or "",
                      "webhookURL": self.webhook_url or "",
                      "webhookPicture": bool(self.webhook_picture),
+                     "webhookPictureLink": bool(self.webhook_picture_link),
                      "customSnapshotURL": self.custom_snapshot_url or ""}
             enabled = {"telegram": bool(self.enable_telegram),
                        "discord": bool(self.enable_discord)}
-        if "webhookPicture" in posted:
-            posted["webhookPicture"] = settings_schema.parse_bool(
-                posted["webhookPicture"], saved["webhookPicture"])
+        for flag in ("webhookPicture", "webhookPictureLink"):
+            if flag in posted:
+                posted[flag] = settings_schema.parse_bool(
+                    posted[flag], saved[flag])
         # What this test sends with: the posted value where the page sent
         # one, the snapshot where it did not.
         use = dict(saved, **posted)
@@ -715,7 +718,8 @@ class ApiMixin:
         # for the saved URL, not for an unsaved one.
         image = None
         if wanted != "webhook" or (use["webhookURL"]
-                                   and use["webhookPicture"]):
+                                   and (use["webhookPicture"]
+                                        or use["webhookPictureLink"])):
             image = self.notification_image(
                 "PiNozCam test", url_override=use["customSnapshotURL"],
                 record_geometry="customSnapshotURL" not in draft)
@@ -807,14 +811,32 @@ class ApiMixin:
             admin = Permissions.ADMIN.can()
             host = webhook.place(use["webhookURL"]) if admin else "The webhook"
             try:
-                self.webhook_post(
-                    use["webhookURL"], self.webhook_payload(
-                        "test", "PiNozCam test message. Failure alerts from "
-                        "this printer can reach this address."),
-                    image if use["webhookPicture"] else None)
+                payload = self.webhook_payload(
+                    "test", "PiNozCam test message. Failure alerts from "
+                    "this printer can reach this address.")
+                picture = None
+                if image is not None and (use["webhookPicture"]
+                                          or use["webhookPictureLink"]):
+                    picture = self._encoded("webhook", image, webhook.jpeg)
+                # Not before Save: a Save without a change does not come here,
+                # so nothing would end the link of a box that is clear again.
+                linked = use["webhookPictureLink"] and self.webhook_picture_link
+                if picture and linked:
+                    payload = self.webhook_picture_url(payload, picture)
+                self.webhook_post(use["webhookURL"], payload,
+                                  picture if use["webhookPicture"] else None)
                 results["webhook"] = "sent"
                 webhook_text = "Working: {} accepted the test message.".format(
                     host if admin else "the webhook")
+                if picture and use["webhookPictureLink"] and not linked:
+                    webhook_text += (
+                        " It has no link to the picture yet. Press Save, "
+                        "then press Test webhook again.")
+                elif picture and linked and "picture_url" not in payload:
+                    webhook_text += (
+                        " It has no link to the picture. Make sure that "
+                        "remote access is on and that the gateway is up to "
+                        "date (Remote Control).")
                 if "/api/webhook/" in use["webhookURL"]:
                     webhook_text += (
                         " Home Assistant also accepts an unknown webhook ID. "

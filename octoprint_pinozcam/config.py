@@ -5,6 +5,7 @@ Reading, cleaning and applying the values is the core's
 them and how they are stored.
 """
 
+import copy
 import time
 
 import octoprint.plugin
@@ -88,13 +89,15 @@ class ConfigMixin:
         data = self._without_hidden(data)
         with self._switch_lock:
             remote_was_on = self._settings.get_boolean(["enableRemote"])
+            had_links = self.webhook_picture_link
+            remote_form = self.remote_form()
             self.save_settings(data, self._store_posted_settings)
-            self.remote_settings_saved(remote_was_on)
-        # The event makes the other open pages read the settings again.
-        # OctoPrint's own save follows and sends it only if it has something
-        # to write, which it has not after a save of the plugin above (the
-        # signature of an Undetect Zone, a changed remote switch).
-        self._settings.save(force=True, trigger_event=True)
+            if had_links and not self.webhook_picture_link:
+                self.remote_forget_pictures()   # the user wants no link any more
+            self.remote_settings_saved(remote_was_on, remote_form)
+        # What was corrected since (_store_posted_settings has written the
+        # rest). Writes nothing when nothing was.
+        self._settings.save(trigger_event=True)
 
     def _without_hidden(self, data):
         """`data` without the settings that OctoPrint hides from this user.
@@ -114,8 +117,12 @@ class ConfigMixin:
                 if key not in hidden}
 
     def _store_posted_settings(self, data):
-        """save_settings()'s `store`: OctoPrint merges the cleaned values
-        and writes config.yaml once the settings request is done."""
+        """save_settings()'s `store`: OctoPrint merges the cleaned values,
+        and config.yaml has them before the detection uses them.
+
+        A full disk makes the save fail. Then the old values are back: else a
+        Save that showed an error would stop the next print, and a restart
+        would undo it without a word."""
         # A provider plugin may have been enabled since startup. First: it
         # reads no setting, and when it fails nothing is merged yet, so
         # the stored and the runtime values cannot part.
@@ -123,5 +130,18 @@ class ConfigMixin:
         # One change for a lease renewal, which reads both under this lock:
         # the old start with the new time could be over already.
         with self._remote_control_lock:
-            octoprint.plugin.SettingsPlugin.on_settings_save(
-                self, self.remote_clock_restarted(data, time.time()))
+            before = copy.deepcopy(self._settings.get_all_data(
+                merged=False, incl_defaults=False))
+            try:
+                octoprint.plugin.SettingsPlugin.on_settings_save(
+                    self, self.remote_clock_restarted(data, time.time()))
+                # The event makes the other open pages read the settings
+                # again. OctoPrint's own save, which follows, sends it only
+                # if it has something to write.
+                self._settings.save(force=True, trigger_event=True)
+            except BaseException:
+                if before:
+                    self._settings.set([], before)
+                else:
+                    self._settings.clean_all_data()
+                raise

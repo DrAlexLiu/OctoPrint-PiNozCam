@@ -17,13 +17,14 @@ setting, press the small **i** beside it.
 The **Undetect Zone** is not in the settings. Draw it on the PiNozCam tab, with
 the button that shows a crossed-out eye.
 
-**Custom Webhook** in **Monitoring & Alerts** has three settings:
+**Custom Webhook** in **Monitoring & Alerts** has four settings:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | **Enable Webhook** | off | PiNozCam sends each alert to the **Webhook URL**: to Home Assistant, Node-RED, n8n or your own server. See [how to set it up](../notifications.md#custom-webhook). |
 | **Webhook URL** | empty | The address that gets the alerts. It starts with `http://` or `https://`. Keep it secret. |
 | **Send Picture** | off | PiNozCam adds the picture of the alert, as base64 text. Leave it off for Home Assistant. |
+| **Send Picture Link** | off | PiNozCam adds a link to the picture, for a notification on your phone. It counts for browser notifications too, also without **Enable Webhook**. It needs remote access. Everybody who has [the link](../notifications.md#a-link-to-the-picture) can see this one picture for 16 hours. |
 
 **Debug Logging** writes every step to the log files. Select it only while you
 look for an error, because it writes a lot to the SD card. It starts when you

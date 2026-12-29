@@ -140,7 +140,7 @@ class MaskMixin(SettingsStoreMixin, ImageMixin):
 
     State the plugin class sets up: mask_lock, lock (the core state
     lock, taken after mask_lock), mask_image_data, mask_warning,
-    frame_geometry, _mask_before_retarget, _mask_signature_unsaved and
+    frame_geometry, _masks_before_retarget, _mask_signature_unsaved and
     _mask_retry_at (both None).
     """
 
@@ -469,7 +469,7 @@ class MaskMixin(SettingsStoreMixin, ImageMixin):
         with self.lock:
             self.mask_image_data = realigned
             epoch = buffer.bump_epoch()
-        self._mask_before_retarget = previous
+        self._masks_before_retarget.add(previous)
         self._mask_signature_unsaved = None
         self._logger.info(
             "Undetect Zone realigned from %s to %s; the transform is exact, "

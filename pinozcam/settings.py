@@ -152,7 +152,7 @@ class SettingsMixin(SettingsStoreMixin):
                 old_custom_snapshot_url = self.custom_snapshot_url
 
                 data = self._sanitise_settings(data)
-                for key in schema.SERVER_OWNED:
+                for key in schema.SERVER_OWNED + ("maskSignature",):
                     data.pop(key, None)
 
                 previous_mask = self.mask_image_data
@@ -183,7 +183,7 @@ class SettingsMixin(SettingsStoreMixin):
                 if mask_redrawn:
                     # A redrawn mask belongs to the frame shown by the editor.
                     self.mask_warning = None
-                    self._mask_before_retarget = None
+                    self._masks_before_retarget.clear()
                     self._store_mask_signature(
                         dict(self.frame_geometry) if self.frame_geometry
                         else self._camera_signature())
@@ -225,8 +225,17 @@ class SettingsMixin(SettingsStoreMixin):
         # platform's save of the posted values would write it as it is
         # now: the save fails instead.
         self._settle_owed(skip=data)
-        # Captured before the platform merges the posted values.
-        previous_signature = self._stored_mask_signature()
+        previous_mask = self.mask_image_data
+        posted_mask = data.get("maskImageData", previous_mask)
+        if posted_mask != previous_mask \
+                and posted_mask in self._masks_before_retarget:
+            # Reject a stale editor echo after automatic mask realignment.
+            # Before the platform stores it: it would be on the disk with the
+            # signature of the new one.
+            self._logger.info(
+                "Ignoring an Undetect Zone echoed from a page that was "
+                "loaded before the mask was realigned.")
+            data["maskImageData"] = posted_mask = previous_mask
         store(data)
         self._replaced_owed(data)
 
@@ -240,19 +249,6 @@ class SettingsMixin(SettingsStoreMixin):
                     "Could not remove the retired setting %s: %s",
                     retired_key, exc)
 
-        if self._stored_mask_signature() != previous_signature:
-            self.setting_set("maskSignature", previous_signature or {})
-
-        previous_mask = self.mask_image_data
-        posted_mask = data.get("maskImageData", previous_mask)
-        if posted_mask != previous_mask \
-                and posted_mask == self._mask_before_retarget:
-            # Reject a stale editor echo after automatic mask realignment.
-            self._logger.info(
-                "Ignoring an Undetect Zone echoed from a page that was "
-                "loaded before the mask was realigned.")
-            self.setting_set("maskImageData", previous_mask)
-            posted_mask = previous_mask
         return posted_mask
 
     def _publish_settings(self, data, old_custom_snapshot_url,
@@ -290,6 +286,9 @@ class SettingsMixin(SettingsStoreMixin):
         new_webhook_picture = schema.parse_bool(
             data.get("webhookPicture", self.webhook_picture),
             self.webhook_picture)
+        new_webhook_picture_link = schema.parse_bool(
+            data.get("webhookPictureLink", self.webhook_picture_link),
+            self.webhook_picture_link)
         new_action = int(data.get("action", self.action))
         new_ai_start_delay = int(data.get("aiStartDelay", self.ai_start_delay))
         new_img_sensitivity = float(data.get(
@@ -393,10 +392,14 @@ class SettingsMixin(SettingsStoreMixin):
             self.discord_channel_id = new_discord_channel_id
             self.enable_webhook = new_enable_webhook
             if (new_webhook_url != self.webhook_url
-                    or new_webhook_picture != self.webhook_picture):
+                    or new_webhook_picture != self.webhook_picture
+                    or new_webhook_picture_link != self.webhook_picture_link):
                 self.webhook_changed_at = time.monotonic()
+            if new_webhook_picture_link != self.webhook_picture_link:
+                self.picture_link_changed_at = time.monotonic()
             self.webhook_url = new_webhook_url
             self.webhook_picture = new_webhook_picture
+            self.webhook_picture_link = new_webhook_picture_link
             # Rebuild the active source only when its URL changes.
             if camera_source_changed:
                 self._camera_source_generation += 1
@@ -463,18 +466,24 @@ class SettingsMixin(SettingsStoreMixin):
                               channel.capitalize(), "on" if on else "off")
         return True
 
+    def page_stamp(self):
+        """When a reading for the page was taken, so that the page keeps the
+        newest one. The clock of the day may be set back, so this is the
+        other one. `boot` tells the page that it started again."""
+        return {"at": time.monotonic(), "boot": self.frames.boot}
+
     def switch_state(self):
         """The switches a chip changes, stamped so a page keeps the newest:
         the time is taken BEFORE the values are read, so a reading that
         raced a change carries an older stamp than the push that change
         sends afterwards."""
-        at = time.time()
-        return {"at": at,
-                "enabled": {"telegram": bool(self.enable_telegram),
-                            "discord": bool(self.enable_discord),
-                            "webhook": bool(self.enable_webhook),
-                            "remote": schema.parse_bool(
-                                self.setting_get("enableRemote"), False)}}
+        stamp = self.page_stamp()
+        return dict(stamp, enabled={
+            "telegram": bool(self.enable_telegram),
+            "discord": bool(self.enable_discord),
+            "webhook": bool(self.enable_webhook),
+            "remote": schema.parse_bool(
+                self.setting_get("enableRemote"), False)})
 
     def _push_switches(self):
         """Tell open pages the switches now (called at the end of each

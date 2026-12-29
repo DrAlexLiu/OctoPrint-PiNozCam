@@ -4,7 +4,6 @@ import os
 import secrets
 import threading
 import time
-from collections import deque
 
 from . import settings_schema as schema
 from .channels import ChannelManager
@@ -16,6 +15,7 @@ from .lifecycle import LifecycleMixin
 from .mask import MASK_GRID, MaskMixin
 from .notify import ActionTracker, NotifyMixin
 from .settings import SettingsMixin
+from .votes import Votes
 
 # Lower bound of the per-process evidence id start (see evidence_seq).
 EVIDENCE_ID_BASE = 1 << 31
@@ -108,7 +108,9 @@ class PinozcamCore(ConfirmMixin, MaskMixin, DetectMixin, NotifyMixin,
         self.frame_geometry = None
         # The mask as it was BEFORE an automatic realignment, so a browser
         # echoing back its stale grid can be told apart from a redraw.
-        self._mask_before_retarget = None
+        # The zones that were realigned since the user drew one: an open page may
+        # still have one of them. A flip and a rotation make 8 at most.
+        self._masks_before_retarget = set()
         # A mask signature the platform could not save yet, and when to
         # try an unfinished reconciliation again (mask.py).
         self._mask_signature_unsaved = None
@@ -148,8 +150,8 @@ class PinozcamCore(ConfirmMixin, MaskMixin, DetectMixin, NotifyMixin,
         # Camera-outage watch (detect.py _camera_watch).
         self.camera_ok_at = time.monotonic()
         self.camera_alerted = False
-        # Time-pruned history sized for the maximum configured window.
-        self.ai_results = deque(maxlen=20000)
+        # The judged pictures of the Black Box (votes.py).
+        self.ai_results = Votes()
         # Candidate frames waiting for the detector; see framebuffer.py.
         self.frame_buffer = FrameBuffer(
             capacity=self.frame_buffer_capacity,
@@ -214,7 +216,7 @@ class PinozcamCore(ConfirmMixin, MaskMixin, DetectMixin, NotifyMixin,
         self.webhook_failed = False
         # When its address or Send Picture was changed last. An older picture
         # does not go to it (DetectMixin._process_one_frame).
-        self.webhook_changed_at = 0.0
+        self.webhook_changed_at = self.picture_link_changed_at = 0.0
         # ChannelManager decides when a channel is rebuilt. It has the
         # generation of each channel, the pending markers, the two locks and
         # the worker. This object supplies only what a channel is: how to
