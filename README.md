@@ -51,8 +51,8 @@ How to find a good sensitivity:
 
 > **Important:** PiNozCam helps you, but it is not a safety system. It can miss
 > a failure, and it can send a false alert. Start with **Alert only** and watch
-> some prints. Then decide if PiNozCam can pause or stop a print. Do not leave a
-> printer alone only because PiNozCam is on.
+> some prints. Then decide if PiNozCam can pause or stop a print. If you
+> cannot watch and control your printer from away, do not leave it alone.
 
 ## 🔔 2. Alerts and control on your phone
 
