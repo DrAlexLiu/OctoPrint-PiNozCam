@@ -179,7 +179,10 @@ def same_job(a, b):
 
     The same name on the other storage is another job. So is another file,
     except on the printer's own storage: its firmware opens files there
-    within one job (PrintFile.on_printer). Nothing known is no difference.
+    within one job (PrintFile.on_printer). Nothing known is no difference:
+    a reading that failed does not switch the detection's action off, and an
+    event without a file is the open print's. A chat's request needs more
+    (NotifyMixin._is_print).
     """
     if a is None or b is None:
         return True
@@ -189,6 +192,15 @@ def same_job(a, b):
     if (a.path or a.name) == (b.path or b.name):
         return True
     return None if stores == {True} else False
+
+
+def other_job(expected, current):
+    """The PrintFile `current`, which the platform shows, when it is another
+    job than `expected`; else None. A start of unknown storage may be any
+    (DetectMixin._platform_job_moved)."""
+    if expected is None or expected.on_printer is None:
+        return None
+    return current if same_job(expected, current) is False else None
 
 
 @dataclass(frozen=True)

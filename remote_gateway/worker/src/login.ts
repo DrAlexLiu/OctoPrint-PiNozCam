@@ -18,6 +18,7 @@ import { addressKey } from "./guard.ts";
 import { printerStub } from "./manage.ts";
 import { page } from "./loginpage.ts";
 import { newChallenge, readLogin, readNewPasskey, userHandle } from "./passkey.ts";
+import { ownerOf } from "./passkeystore.ts";
 import type { Owner, Problem } from "./passkeystore.ts";
 import type { ActiveRecord } from "./records.ts";
 import { json, waitText } from "./responses.ts";
@@ -112,9 +113,10 @@ const ACTIONS: Record<string, (asked: Asked) => Promise<Response>> = {
 };
 
 // The answer to a request below LOGIN, or null: it is not one of the page's.
-export async function loginStep(request: Request, env: Env, rec: ActiveRecord, rest: string, now: number): Promise<Response | null> {
+// `began`: when the request came.
+export async function loginStep(request: Request, env: Env, rec: ActiveRecord, rest: string, began: number): Promise<Response | null> {
   if (rest !== LOGIN && !rest.startsWith(LOGIN + "/")) return null;
-  if (rest === LOGIN || rest === LOGIN + "/") return opensPage(request, rest) ? loginPage(request, rec, now) : null;
+  if (rest === LOGIN || rest === LOGIN + "/") return opensPage(request, rest) ? loginPage(request, rec, began) : null;
   const action = Object.hasOwn(ACTIONS, rest.slice(LOGIN.length + 1)) ? ACTIONS[rest.slice(LOGIN.length + 1)] : undefined;
   const url = new URL(request.url), h = request.headers;
   // Only from the page itself. JSON from another site would need a preflight,
@@ -126,8 +128,10 @@ export async function loginStep(request: Request, env: Env, rec: ActiveRecord, r
   let body: unknown;
   try { body = await request.json(); } catch { return refused(400, "malformed"); }
   if (typeof body !== "object" || body === null) return refused(400, "malformed");
+  // The body may have taken minutes to come: every end is looked at from here.
+  const now = Math.floor(Date.now() / 1000);
   return action({
     env, rec, url, now, body: body as Record<string, unknown>, from: addressKey(h.get("CF-Connecting-IP")),
-    who: { install: rec.install, credVersion: rec.credVersion, host: url.hostname },
+    who: await ownerOf(rec, url.hostname),
   });
 }

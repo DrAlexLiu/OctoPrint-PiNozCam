@@ -18,7 +18,8 @@ import queue
 import threading
 import time
 import uuid
-from collections import deque, namedtuple
+import weakref
+from collections import namedtuple
 from io import BytesIO
 
 from . import credentials, webhook
@@ -30,7 +31,9 @@ from .host import (
     PrinterActionUnconfirmed,
     PrinterState,
     PrintEvent,
+    PrintFile,
     Temperature,
+    other_job,
     printer_status_or_unknown,
     same_job,
 )
@@ -57,11 +60,31 @@ TELL_AGAIN_ROUNDS = 60
 # PrintFile of the print it tells of, None the job that the platform shows.
 # `refused`: PiNozCam found a failure in that print and did not touch the
 # printer, because it runs another job by now. `picture_to`: the webhook
-# address when the picture was made, the only one that may get it (None: the
-# address when the message is queued). `id`: the same for every repetition of
-# the message, so that a receiver can drop doubles (None: it has none).
+# address when the picture was taken, the only one that may get it, or "" if
+# Send Picture was off then (None: the address when the message is queued).
+# `id`: the MessageId, the same for every repetition of the message, so that a
+# receiver can drop doubles (None: it has none).
 About = namedtuple("About", "file refused picture_to id",
                    defaults=(None, False, None, None))
+
+
+class MessageId(str):
+    """The webhook's `id` of one message. It knows the addresses that have
+    accepted the message, and lives as long as somebody keeps it: the notice
+    that can still send the message again."""
+
+    def __new__(cls, value=None):
+        self = super().__new__(cls, value or uuid.uuid4())
+        self.accepted = set()               # under the core's self.lock
+        return self
+
+
+def job_of(metadata):
+    """The PrintFile that get_printer_status() read, or None."""
+    if "on_printer" not in metadata:
+        return None
+    return PrintFile(metadata["name"], metadata["path"],
+                     metadata["on_printer"])
 
 
 class AlertReceipt:
@@ -188,7 +211,9 @@ class ActionTracker:
         self.generations = {}
 
     def add(self, event, channel, follow_up, deadline, file):
-        """Register a watch for a request about to be made."""
+        """Register a watch for a request about to be made. If the core or
+        the platform does not know its file, it is about the open print:
+        only the text of the outcome depends on it, not the request."""
         with self.lock:
             current = (self.phase == "open"
                        and same_job(file, self.file) is not False)
@@ -469,10 +494,7 @@ class NotifyMixin:
                 reply_buttons=0, disable_notification=True)
         # Printer state, not message bookkeeping, authorises actions.
         elif call.data in ("pause", "stop"):
-            paused = self._printer_state() == PrinterState.PAUSED
-            action = "resume" if (call.data == "pause" and paused) \
-                else call.data
-            problem = self._action_state_problem(action)
+            action, nonce, problem = self._ask_confirm(call.data, "telegram")
             if problem is not None:
                 self._logger.info(
                     "Telegram %s offer refused: %s", action, problem)
@@ -485,7 +507,7 @@ class NotifyMixin:
             self.telegram_send_with_reply(
                 caption=f"Are you sure you want to {action} the print job?",
                 reply_buttons=2, disable_notification=True,
-                confirm=(action, self._issue_confirm(action, "telegram")))
+                confirm=(action, nonce))
         return None
 
     def telegram_verify(self):
@@ -742,7 +764,9 @@ class NotifyMixin:
             keyboard = telegram_buttons(
                 paused=self._printer_state() == PrinterState.PAUSED,
                 muted=self.alerts_muted)
-        message_id = bot.send(caption=caption, image=image,
+        message_id = bot.send(caption=caption,
+                              image=self._jpeg_file("telegram", image,
+                                                    quality="web_low"),
                               keyboard=keyboard,
                               silent=disable_notification, chat_id=chat_id)
         return message_id is not None
@@ -817,10 +841,47 @@ class NotifyMixin:
         `bot` and `chat_id` pin the client and destination a caller has
         just checked; see TelegramBot.send.
         """
-        return bool(self.telegram_send_with_reply(
+        sent = bool(self.telegram_send_with_reply(
             image=image, caption=caption,
             reply_buttons=4 if buttons else 0,
             disable_notification=silent, bot=bot, chat_id=chat_id))
+        return self._how_sent("telegram", image, sent)
+
+    def _encoded(self, name, image, encode):
+        """encode(image), the JPEG of `image` for the medium `name`, or None
+        when that fails: then the message goes out as text, in the same try.
+
+        An error in here is none of the network. It does not count as a try,
+        and another one would only repeat it: the picture remembers that this
+        medium has none of it, for the next try and for the next round.
+        """
+        without = image.__dict__.setdefault("pinozcam_no_jpeg", set())
+        if name in without:
+            return None
+        try:
+            return encode(image)
+        except Exception as exc:                          # noqa: BLE001
+            without.add(name)
+            self._logger.error("Could not make the picture for %s; the "
+                               "message goes as text: %s", name, exc)
+            return None
+
+    def _jpeg_file(self, name, image, **options):
+        """The picture for a chat as an open JPEG file, or None."""
+        def encode(image):
+            stream = BytesIO()
+            image.convert("RGB").save(stream, format="JPEG", **options)
+            stream.seek(0)
+            return stream
+        return None if image is None else self._encoded(name, image, encode)
+
+    def _how_sent(self, name, image, sent):
+        """What a sender returns: SENT_AS_TEXT when a message went out
+        without its picture (_encoded)."""
+        if sent and image is not None and name in getattr(
+                image, "pinozcam_no_jpeg", ()):
+            return self.SENT_AS_TEXT
+        return sent
 
     def _send_discord(self, caption, image, buttons, silent, bot=None):
         """One message to Discord. Returns False on failure.
@@ -836,8 +897,9 @@ class NotifyMixin:
                 self.printer_id,
                 paused=self._printer_state() == PrinterState.PAUSED,
                 muted=self.alerts_muted)
-        return self.discord_deliver(bot=bot, image=image, caption=caption,
-                                    components=components, silent=silent)
+        return self._how_sent("discord", image, self.discord_deliver(
+            bot=bot, image=image, caption=caption, components=components,
+            silent=silent))
 
     def _send_webhook(self, caption, image, buttons, silent, payload,
                       picture_to):
@@ -854,18 +916,18 @@ class NotifyMixin:
         with self.lock:
             on, url = self.enable_webhook, self.webhook_url
             allowed = self.webhook_picture and url == picture_to
-            accepted = self.__dict__.setdefault("_webhook_accepted",
-                                                deque(maxlen=32))
-            message = (url, payload.get("id"))
-            if on and message in accepted:
+            accepted = getattr(payload.get("id"), "accepted", set())
+            if on and url in accepted:
                 return self.SENT_BEFORE
         if not (on and url):
             return False
-        self.webhook_post(url, payload, image if allowed else None)
-        if message[1]:
-            with self.lock:
-                accepted.append(message)
-        return True if allowed or image is None else self.SENT_AS_TEXT
+        picture = None
+        if allowed and image is not None:
+            picture = self._encoded("webhook", image, webhook.jpeg)
+        self.webhook_post(url, payload, picture)
+        with self.lock:
+            accepted.add(url)
+        return True if picture or image is None else self.SENT_AS_TEXT
 
     def webhook_payload(self, event, caption, earlier=False, about=None):
         """The JSON object of one message, without its picture.
@@ -892,8 +954,8 @@ class NotifyMixin:
             file = self.print_file or file
         if earlier:
             state = file = None
-        elif (about.refused
-                or self._platform_job_moved(about.file) is not None):
+        elif about.refused or other_job(about.file, file) is not None:
+            # Of the reading that `state` is from.
             state = None
         file = about.file or file
         if about.refused:
@@ -905,14 +967,18 @@ class NotifyMixin:
             action, self.plugin_version(), about.id or str(uuid.uuid4()))
 
     def _message_id(self, *key):
-        """The webhook's `id` of the message that `key` names: the same for
-        the same key, and another one after a restart."""
+        """The MessageId of the message that `key` names: the same for the
+        same key, and another one after a restart. Who can send the message
+        again keeps it: what it knows is gone with the last reference."""
         space = self.__dict__.setdefault("_message_ids", uuid.uuid4())
-        return str(uuid.uuid5(space, repr(key)))
+        messages = self.__dict__.setdefault("_messages",
+                                            weakref.WeakValueDictionary())
+        name = str(uuid.uuid5(space, repr(key)))
+        return messages.setdefault(name, MessageId(name))
 
     def webhook_post(self, url, payload, image):
-        """POST one message to `url`, a saved or an unsaved address. Raises
-        webhook.WebhookError."""
+        """POST one message to `url`, a saved or an unsaved address, with the
+        picture `image` or its JPEG bytes. Raises webhook.WebhookError."""
         failed = True
         try:
             webhook.send(url, payload, image)
@@ -1129,11 +1195,12 @@ class NotifyMixin:
             else:
                 self._tell_later(again)
         self._tell_no_more(again)               # this notice is the newest
+        message_id = self._message_id(event, self.print_serial, state, text)
+        # Kept for its repetitions, until `again` has another notice.
+        self.__dict__.setdefault("_lasting_ids", {})[again] = message_id
         attempted, _ = self.notify_all(text, buttons=True, wait=False,
                                        on_settled=settled, event=event,
-                                       about=About(id=self._message_id(
-                                           event, self.print_serial, state,
-                                           text)))
+                                       about=About(id=message_id))
         if not attempted and self.alerts_muted:
             self._tell_later(again, muted=True)
 
@@ -1264,11 +1331,7 @@ class NotifyMixin:
             bot = self.discord_bot
         if bot is None:
             return False
-        stream = None
-        if image is not None:
-            stream = BytesIO()
-            image.save(stream, format="JPEG")
-            stream.seek(0)
+        stream = self._jpeg_file("discord", image)
         # Buttons only while the gateway is up. A button whose click goes
         # nowhere is worse than no button: Discord answers the user with
         # "The application did not respond in time", which reads as a broken
@@ -1319,27 +1382,59 @@ class NotifyMixin:
         return None
 
     def _print_now(self):
-        """The print a question asked now is about: the core's number of
-        it, the tracker's mark and the file the platform shows. The file is
-        read last: should the print change meanwhile, the three do not
-        match and _is_print refuses."""
-        return (getattr(self, "print_serial", 0), self.action_tracker.mark(),
-                printer_status_or_unknown(self, self._logger).file)
+        """The print a question asked now is about, and the printer's state:
+        ((the core's number of the print, the tracker's mark, the file that
+        the platform shows), state). State and file are of one status read,
+        so they are of one print. The numbers are read before it: should the
+        print change meanwhile, the three do not match and _is_print
+        refuses."""
+        serial = getattr(self, "print_serial", 0)
+        mark = self.action_tracker.mark()
+        status = printer_status_or_unknown(self, self._logger)
+        return (serial, mark, status.file), status.state
+
+    def _ask_confirm(self, command, channel):
+        """Make the Yes/No question for the button `command` ("pause" or
+        "stop"). Returns (action, nonce, problem): Pause is Resume while the
+        printer is paused, and `problem` says why nothing is asked.
+
+        No offer for a printer that cannot honour it: a Yes/No over an idle
+        printer is a live Stop button waiting for the NEXT print to start
+        inside its TTL. And none for a print that the platform cannot name:
+        its Yes could be for any print.
+        """
+        asked, state = self._print_now()
+        action = ("resume" if command == "pause"
+                  and state == PrinterState.PAUSED else command)
+        problem = self._state_problem(action, state)
+        if problem is None and not self._known_file(asked[2]):
+            problem = self._state_problem(action, PrinterState.UNKNOWN)
+        if problem is not None:
+            return action, None, problem
+        return action, self._issue_confirm(action, channel, asked), None
+
+    @staticmethod
+    def _known_file(file):
+        return file is not None and bool(file.path or file.name)
 
     def _is_print(self, asked, file):
         """True while the print of _print_now() still runs, `file` being
         what the platform shows now. **Caller holds action_gate**, so no
         print starts in the core meanwhile.
 
-        Stricter than a printer action of the detection: another file on
-        the printer's own storage may be the same job (same_job), but here
-        the user can answer again, and a wrong stop cannot be undone. The
-        same file printed again is not told apart until its start, or the
-        end before it, has reached the core.
+        Stricter than a printer action of the detection (same_job): there,
+        what nobody knows is no difference, and another file on the
+        printer's own storage may be the same job. Here both files must be
+        known and the same, and the platform must say the same of their
+        storage: the user can answer again, and a wrong stop cannot be
+        undone. The same file printed again is not told apart until its
+        start, or the end before it, has reached the core.
         """
         serial, mark, asked_file = asked
         return (serial == getattr(self, "print_serial", 0)
                 and mark == self.action_tracker.mark()
+                and self._known_file(asked_file) and self._known_file(file)
+                and asked_file.on_printer == file.on_printer
                 and same_job(asked_file, file) is True)
 
     def _request_action(self, action, channel, reply, follow_up, asked):
@@ -1364,7 +1459,8 @@ class NotifyMixin:
             with self.action_gate:
                 status = printer_status_or_unknown(self, self._logger)
                 problem = (self._state_problem(action, status.state)
-                           if self._is_print(asked, status.file)
+                           if status.state == PrinterState.UNKNOWN
+                           or self._is_print(asked, status.file)
                            else self.CONFIRM_STALE_TEXT)
                 if problem is None:
                     # Registered before the request: a platform may deliver
@@ -1522,11 +1618,7 @@ class NotifyMixin:
         """
         def reply(text, components=None, image=None):
             """Send one reply to an interaction or channel."""
-            stream = None
-            if image is not None:
-                stream = BytesIO()
-                image.save(stream, format="JPEG")
-                stream.seek(0)
+            stream = self._jpeg_file("discord", image)
             bot = self.discord_bot
             if interaction is not None and bot is not None:
                 bot.followup(interaction, text, components=components,
@@ -1607,16 +1699,10 @@ class NotifyMixin:
             # A confirmation step, for the same reason the Telegram path has
             # one: a mis-tap should not end a nine-hour print. The buttons
             # make it one more tap rather than a typed word.
-            paused = self._printer_state() == PrinterState.PAUSED
-            action = "resume" if (command == "pause" and paused) else command
-            # No offer for a printer that cannot honour it: a Yes/No over
-            # an idle printer is a live Stop button waiting for the NEXT
-            # print to start inside its TTL.
-            problem = self._action_state_problem(action)
+            action, token, problem = self._ask_confirm(command, "discord")
             if problem is not None:
                 reply(problem)
                 return
-            token = self._issue_confirm(action, "discord")
             reply(f"Confirm: {action} the print? "
                   f"(valid for {self.CONFIRM_TTL}s)",
                   components=discord_confirm_buttons(
@@ -1723,7 +1809,8 @@ class NotifyMixin:
         progress = f"{progress:.1f}%" if progress is not None else "0.0%"
         nozzle_temp = (status.temperatures.get("tool0") or Temperature()).actual
         bed_temp = (status.temperatures.get("bed") or Temperature()).actual
-        file_metadata = ({"name": status.file.name, "path": status.file.path}
+        file_metadata = ({"name": status.file.name, "path": status.file.path,
+                          "on_printer": status.file.on_printer}
                          if status.file is not None else {})
         return (title, state, progress,
                 0 if nozzle_temp is None else nozzle_temp,

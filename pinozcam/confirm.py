@@ -37,8 +37,10 @@ class ConfirmMixin:
             self.confirm_tokens.clear()
         self._notify_confirm_resolved()
 
-    def _issue_confirm(self, action, channel):
+    def _issue_confirm(self, action, channel, asked=None):
         """Mint a single-use nonce for `action` on `channel`, and return it.
+        `asked` is the print that the question is about, by default the one
+        that runs now (NotifyMixin._print_now).
 
         The key is (channel, action), because Telegram and Discord are
         independent conversations. A Stop offered on one must not end the
@@ -49,8 +51,9 @@ class ConfirmMixin:
         first: pressing Stop twice leaves one live token, not two.
         """
         nonce = secrets.token_urlsafe(8)
-        # Before confirm_lock: it asks the platform.
-        asked = self._print_now()
+        if asked is None:
+            # Before confirm_lock: it asks the platform.
+            asked = self._print_now()[0]
         with self.confirm_lock:
             self.confirm_tokens[(channel, action)] = (
                 nonce, time.monotonic(), self.confirm_scope, asked)

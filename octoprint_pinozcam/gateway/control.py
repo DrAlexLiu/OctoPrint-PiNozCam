@@ -55,6 +55,10 @@ GatewayError = cf.GatewayError
 POLL_S = 3  # probe interval while waiting for Cloudflare
 PROPAGATION_S = 90  # how long a record may take to show
 FREEZE_WAIT_S = 20  # in-flight Locks finish or hit the freeze
+FREEZE_S = 300  # how long a freeze holds (worker/src/constants.ts)
+# So much of it must be left when the Worker is deleted: the time of that call, and some more.
+FREEZE_RESERVE_S = 2 * cf.TIMEOUT
+FREEZE_TRIES = 3
 PLAN_S = 600  # the answer to an Unlock question counts for so long
 CHANGED = (
     "The printers on this gateway changed, so PiNozCam removed nothing. "
@@ -63,6 +67,10 @@ CHANGED = (
 PLAN_OLD = (
     "This question is too old, so PiNozCam removed nothing. "
     "Answer the new question, or load this page again."
+)
+TOO_SLOW = (
+    "The last check of the printers on this gateway took too long, so PiNozCam removed "
+    "nothing. Try again later."
 )
 NOT_LISTED = (
     "The gateway does not list this printer, so PiNozCam cannot remove the gateway from this "
@@ -100,8 +108,21 @@ NOT_SAVED = (
     "This board could not write a file, so PiNozCam changed nothing. "
     "Make sure that the disk has free space, then try again."
 )
+LOGIN_OPEN = (
+    "The gateway does not show the login that you saved last, so PiNozCam did not rename "
+    "the printer. Press Test to save the login again. Then rename the printer."
+)
+LOGIN_NEWER = (
+    "The gateway has a newer login than this board, for example after a restored backup. "
+    "PiNozCam did not rename the printer. Enter a new password and press Test. "
+    "Then rename the printer."
+)
+VERSION_UNKNOWN = (
+    "The gateway did not say which login it has, so PiNozCam changed nothing. "
+    "Try again in a minute."
+)
 _INSTALL = re.compile(r"[0-9a-f]{32}\Z")
-_BOARD_KEY = re.compile(r"[A-Za-z0-9_-]{43}\Z")
+_BOARD_KEY = _COOKIE_KEY = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 # Problems that make a Save fail before any cloud call.
 FIELD_STATUS = {
     "name_invalid": 400,
@@ -132,6 +153,15 @@ def public_error(exc):
 def _request_error(cls, message=None, **extra):
     """A refusal before anything ran (validation, busy, not locked)."""
     return GatewayError(cls, message, request=True, **extra)
+
+
+def steady():
+    """Seconds of a clock that nobody sets, and that also counts while the
+    computer sleeps, where the system has one."""
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError):
+        return time.monotonic()
 
 
 class WorkerClient(object):
@@ -263,6 +293,7 @@ class Controller(object):
         hostname="printer",
         clock=time.time,
         sleep=time.sleep,
+        steady=steady,
         spawn=None,
         machine_facts=machine.facts,
     ):
@@ -278,6 +309,7 @@ class Controller(object):
         self._hostname = hostname
         self._clock = clock
         self._sleep = sleep
+        self._steady = steady
         self._spawn = spawn or (
             lambda fn: threading.Thread(target=fn, name="pinozcam-gateway-op", daemon=True).start()
         )
@@ -390,7 +422,8 @@ class Controller(object):
 
     def registration(self):
         """The credentials in effect (written after a confirmed register):
-        {"printer", "login", "password", "credVersion", "install"}, or None."""
+        {"printer", "login", "password", "cookieKey", "credVersion",
+        "install"}, or None. An older PiNozCam wrote no cookieKey."""
         printer = self.registered_printer()
         if not printer:
             return None
@@ -624,7 +657,11 @@ class Controller(object):
     def _start(self, kind, flow):
         with self._lock:
             op = self._new_op(kind)
-            snapshot = dict(op)
+        return self._run(op, flow)
+
+    def _run(self, op, flow):
+        """Run the new operation `op` in the background."""
+        snapshot = dict(op)
         self._publish(snapshot)
         self._spawn(lambda: self._execute(op, flow))
         return snapshot
@@ -996,12 +1033,62 @@ class Controller(object):
                 problem="unchanged",
             )
         token = self._token(token, "rename this printer")
-        return self._start(
-            "rename",
-            lambda op: self._register_flow(op, printer, reg["login"], reg["password"], token),
-        )
+        return self._start("rename", lambda op: self._rename_flow(op, printer, token))
+
+    def _rename_flow(self, op, printer, token):
+        reg = self._settled(op)
+        if reg["printer"] != printer:  # else an open rename to this very name was finished
+            self._register_flow(op, printer, reg["login"], reg["password"], token)
+
+    def _settled(self, op):
+        """The credentials in effect, once the gateway shows them. A new name
+        sends the login once more, and so does the way back when that fails:
+        with an old login, one that the user has replaced would count again.
+        So an open change (_unfinished) is finished first."""
+        self._step(op, "verifying")
+        client, sent, reg = self._worker_client(), self._unfinished(), self.registration()
+        possible, answered = [reg], []
+        if sent is not None:
+            # An open rename has the login in effect: it does not matter which of the two is there.
+            keeps = (reg["login"], reg["password"]) == (sent["login"], sent["password"])
+            keeps = keeps and self._cookie_key(reg) in (None, sent.get("cookieKey"))
+            possible = [reg, sent] if keeps else []
+
+        def arrived(probe):
+            return self._shows(probe, sent) and probe["claim"].get("owner") is True
+
+        def known(probe):
+            answered.append(probe)
+            newest = max(r["credVersion"] for r in (reg, sent or reg))
+            if ((probe.get("install") or {}).get("credVersion") or 0) > newest:
+                raise GatewayError("cloudflare_error", LOGIN_NEWER)
+            return any(self._shows(probe, r) for r in possible) or (sent and arrived(probe))
+
+        try:
+            probe = self._wait_probe(client, known)
+        except GatewayError as exc:
+            if exc.cls != "propagation_timeout":
+                raise
+            raise GatewayError(exc.cls, LOGIN_OPEN if answered else VERSION_UNKNOWN) from exc
+        if sent and arrived(probe):
+            try:
+                self._finish_flow(op, sent, client)
+            except OSError as exc:
+                self._log.error("Remote gateway: the open change could not be saved (%s)", exc)
+                raise GatewayError("cloudflare_error", NOT_SAVED) from exc
+        return self.registration()
+
+    @staticmethod
+    def _cookie_key(reg):
+        """The cookie key that goes along with a printer's new name; None: it
+        gets a new one, and its passkeys end."""
+        key = reg.get("cookieKey")
+        return key if isinstance(key, str) and _COOKIE_KEY.match(key) else None
 
     def _register_flow(self, op, printer, login, password, token):
+        """New credentials, or a new name for those in effect. The cookie key
+        stays only with a new name: the Worker binds the passkeys to it
+        (worker/src/passkeystore.ts), and a version can be given twice."""
         account, name = (
             self._get("cloudflareAccountId"),
             self._get("remoteWorkerName") or "pinozcam",
@@ -1030,11 +1117,20 @@ class Controller(object):
         try:
             self._step(op, "writing_credentials")
             cred = self._next_version(client)
-            record = records.active_record(install, key, printer, login, password, cred)
+            record = records.active_record(
+                install,
+                key,
+                printer,
+                login,
+                password,
+                cred,
+                cookie_key=self._cookie_key(old) if renamed else None,
+            )
             sent = {
                 "printer": printer,
                 "login": login,
                 "password": password,
+                "cookieKey": record["cookieKey"],
                 "credVersion": cred,
                 "install": install,
             }
@@ -1118,18 +1214,25 @@ class Controller(object):
     def _next_version(self, client):
         """One more than every version sent for this installation: the one in
         effect, the noted one, and the gateway's, for settings that are older
-        than the gateway (a restored backup)."""
-        known = [int(self._get("remoteCredVersion", 0) or 0)]
-        known.append((self._sent() or {}).get("credVersion", 0))
-        try:
-            seen = ((client.probe() or {}).get("install") or {}).get("credVersion")
-        except GatewayError as exc:
-            if exc.cls == "frozen":
-                raise
-            seen = None  # the two on this board are enough
-        if type(seen) is int:
-            known.append(seen)
-        return max(known) + 1
+        than the gateway (a restored backup). Without the gateway's no login
+        is sent: it could get the version of another one."""
+
+        def seen():
+            try:
+                mine = (client.probe() or {}).get("install") or {}
+            except GatewayError as exc:
+                if exc.cls == "frozen":
+                    raise
+                return None
+            version = mine.get("credVersion")
+            known = mine.get("id") == self._get("remoteInstallId") and type(version) is int
+            return version if known else None
+
+        gateways = self._until_known(seen)
+        if gateways is None:
+            raise GatewayError("propagation_timeout", VERSION_UNKNOWN)
+        noted = (self._sent() or {}).get("credVersion", 0)
+        return max(int(self._get("remoteCredVersion", 0) or 0), noted, gateways) + 1
 
     # The note: {"install", "credVersion": the highest version used, "open":
     # the credentials that the gateway may have, if this is not known}.
@@ -1227,7 +1330,13 @@ class Controller(object):
         Whether the cloud took it."""
         install, key = self._get("remoteInstallId"), self._get("remoteBoardKey")
         record = records.active_record(
-            install, key, old["printer"], old["login"], old["password"], old["credVersion"]
+            install,
+            key,
+            old["printer"],
+            old["login"],
+            old["password"],
+            old["credVersion"],
+            cookie_key=self._cookie_key(old),
         )
         try:
             api.put_record(account, name, record)
@@ -1541,16 +1650,14 @@ class Controller(object):
         if scope == "printer":
             return self._start("unlock", lambda op: self._unlock_printer(op, token))
         asked = None
-        if plan is not None:
-            with self._lock:
-                asked = self._plans.get(plan) if isinstance(plan, str) else None
-            if asked is None or not 0 <= self._clock() - asked[0] <= PLAN_S:
-                raise _request_error("shared", PLAN_OLD, problem="changed")
-            asked = asked[1]
-        op = self._start("unlock", lambda op: self._unlock_worker(op, token, asked))
-        with self._lock:
-            self._plans.pop(plan, None)  # one answer to one question
-        return op
+        with self._lock:  # one answer to one question: it is taken with the start
+            if plan is not None:
+                when, asked = (isinstance(plan, str) and self._plans.get(plan)) or (None, None)
+                if when is None or not 0 <= self._clock() - when <= PLAN_S:
+                    raise _request_error("shared", PLAN_OLD, problem="changed")
+            op = self._new_op("unlock")
+            self._plans.pop(plan, None)
+        return self._run(op, lambda op: self._unlock_worker(op, token, asked))
 
     def _agreed(self, asked, account, name, installs):
         """Fails unless the user agreed to end remote access for exactly
@@ -1599,6 +1706,23 @@ class Controller(object):
                 )
         self._clear(token)
 
+    def _freeze(self, client):
+        """Freeze the gateway; until when (self._steady) that holds at least.
+        It counts from before the question: the answer can take long."""
+        asked = []
+
+        def freeze():
+            asked.append(self._steady())
+            return client.freeze()
+
+        if self._until_known(freeze) is None:
+            raise GatewayError(
+                "cloudflare_error",
+                "The gateway did not recognise this printer, so it cannot be "
+                "removed safely; nothing was deleted.",
+            )
+        return asked[-1] + FREEZE_S
+
     def _unlock_worker(self, op, token, asked):
         api = self._api(token)
         self._step(op, "checking_account")
@@ -1610,38 +1734,44 @@ class Controller(object):
         if self._get("remoteInstallId") not in registered:
             raise GatewayError("cloudflare_error", NOT_LISTED)
         self._agreed(asked, account, name, registered)
-        client = self._worker_client()
-        self._step(op, "freezing")
-        if self._until_known(client.freeze) is None:
-            raise GatewayError(
-                "cloudflare_error",
-                "The gateway did not recognise this printer, so it cannot be "
-                "removed safely; nothing was deleted.",
-            )
+        client, before, until = self._worker_client(), self._get("remoteGatewayState"), None
         try:
-            if self._board is not None:
-                self._board.stop()
-            self._sleep(FREEZE_WAIT_S)
-            # The authoritative list and the deployed version, read again
-            # after the freeze: a newcomer, or a newer plugin that took the
-            # Worker over meanwhile, keeps it.
-            installs = api.installs(account, name)
-            again = api.worker(account, name)
-            if again.kind != "ours":
-                self._require(again)
-                raise GatewayError("removal_unconfirmed", cause="worker_changed")
-            self._agreed(asked, account, name, self._whole(installs, again))
+            for tries_left in reversed(range(FREEZE_TRIES)):
+                self._step(op, "freezing")
+                until = self._freeze(client)
+                if self._board is not None:
+                    self._board.stop()
+                self._sleep(FREEZE_WAIT_S)
+                # The authoritative list and the deployed version, read again
+                # after the freeze: a newcomer, or a newer plugin that took the
+                # Worker over meanwhile, keeps it.
+                installs = api.installs(account, name)
+                again = api.worker(account, name)
+                if again.kind != "ours":
+                    self._require(again)
+                    raise GatewayError("removal_unconfirmed", cause="worker_changed")
+                self._agreed(asked, account, name, self._whole(installs, again))
+                self._step(op, "removing_worker")
+                self._unconfirmed(token)
+                if until - self._steady() >= FREEZE_RESERVE_S:
+                    break
+                # The freeze can end before the Worker is gone, and a printer
+                # that joins then would lose it: freeze and compare again.
+                self._store.update({"remoteGatewayState": before})
+                if not tries_left:
+                    raise GatewayError("cloudflare_error", TOO_SLOW)
+                self._log.info("Remote gateway: the last check took long; freezing again")
         except GatewayError:
-            try:
-                client.unfreeze()
-            except GatewayError as exc:
-                self._log.info(
-                    "Remote gateway: unfreeze failed (%s); the freeze lapses by itself", exc.cls
-                )
-            self._resume_board()
+            if until is not None:
+                try:
+                    client.unfreeze()
+                except GatewayError as exc:
+                    self._log.info(
+                        "Remote gateway: unfreeze failed (%s); the freeze lapses by itself",
+                        exc.cls,
+                    )
+                self._resume_board()
             raise
-        self._step(op, "removing_worker")
-        self._unconfirmed(token)
         try:
             api.delete_worker(account, name)
             info = api.worker(account, name)

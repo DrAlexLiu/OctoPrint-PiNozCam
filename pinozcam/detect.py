@@ -7,9 +7,9 @@ frames in the rolling window drives both notification and action.
 
 import heapq
 import logging
+import math
 import threading
 import time
-import uuid
 from collections import namedtuple
 
 from pinozcam import cpu_affinity
@@ -37,8 +37,8 @@ from .host import (
     PrinterActionUnconfirmed,
     PrinterState,
     missing_capabilities,
+    other_job,
     printer_status_or_unknown,
-    same_job,
 )
 from .image import AnalysisFrame, ImageMixin
 from .logthrottle import RepeatLimiter
@@ -130,7 +130,7 @@ def _selection_failure(exc, config):
 # (NOTIFY_ATTEMPTS texts failed) or "muted" (Mute kept it back); the last two
 # wait for _alert_again. `attempts` counts its text sends. `serial` and
 # `about`, the print_serial and the notify.About of the print it belongs to,
-# are only in the notices taken for a text (_take_failure_notices).
+# are those of its last text (_take_failure_notices), None before the first.
 FailureNotice = namedtuple("FailureNotice",
                            "key reason state carrier attempts serial about",
                            defaults=(None, None))
@@ -178,6 +178,12 @@ ActionText = namedtuple("ActionText", "serial text attempts held about",
 # `name`: a copy for that chat, sent when the question ends (_deliver_held)
 # while `about`, (print_serial, episode), is still the current one.
 LateCopy = namedtuple("LateCopy", "name about caption image")
+
+# A time without pictures that the window still covers: when it ended, the
+# seconds in which pictures are missing (0 if it started the warm-up again,
+# which is evidence enough), the picture_step before it, and the pictures
+# that the window held before it (DetectMixin._only_over_by_a_gap).
+WindowGap = namedtuple("WindowGap", "end lost step before")
 
 # After a pending Yes/No held a notice or our own alert back: the wait
 # past the question's expiry before it is tried again, and the wait when
@@ -281,12 +287,16 @@ class DetectMixin(ImageMixin):
     # When the first of the warm-ups began that followed each other without
     # an end.
     warm_up_since = None
-    # The usual seconds from one judged picture to the next; None until two
-    # were judged.
-    picture_step = None
-    # (when it ended, its seconds, picture_step before it) of each gap in the
-    # window that started no warm-up (_window_without_gaps).
+    # The seconds from one judged picture to the next, and those of them in
+    # which none is judged: the last few, and the usual ones, None until two
+    # pictures were judged.
+    picture_steps = ()
+    picture_step = picture_wait = None
+    # WindowGap of each gap in the window. Under self.lock.
     window_gaps = ()
+    # Pictures in the window at the last one; while a gap is in it, those
+    # before the gap if they were more.
+    window_before = 0
     # The first picture after the last pause, Enable AI off or start of a
     # warm-up: when it was counted, and the pictures since then with it.
     interrupted_at = None
@@ -451,7 +461,7 @@ class DetectMixin(ImageMixin):
             self.ai_results.popleft()
         self.count = sum(1 for entry in self.ai_results if entry['alarming'])
         self.window_gaps = [gap for gap in self.window_gaps
-                            if gap[0] > cutoff]
+                            if gap.end > cutoff]
         # Evidence is a tiny bounded heap; rebuild it after filtering.
         self.evidence = [
             item for item in self.evidence if item[2]['time'] >= cutoff
@@ -473,8 +483,8 @@ class DetectMixin(ImageMixin):
 
     def _armed(self, now):
         """True once there is enough evidence to judge anything: the warm-up
-        is over, and the ratio is not over the threshold only because a
-        short gap took pictures out of the window."""
+        is over, and the ratio is not over the threshold only because a gap
+        took pictures out of the window."""
         return self._warmed_up(now) and not self._only_over_by_a_gap(now)
 
     def _window_without_gaps(self, now, enough=True):
@@ -485,30 +495,38 @@ class DetectMixin(ImageMixin):
         seen, gaps = len(self.ai_results), self.window_gaps
         if not gaps:
             return seen
-        full = seen + sum(
-            int(min(seconds, max(0.0, end - now + self.count_time)) / step)
-            for end, seconds, step in gaps)
+        # Rounded up: a gap ends between two pictures. (.01: the steps are
+        # measured.)
+        full = seen + max(0, math.ceil(sum(
+            min(gap.lost, max(0.0, gap.end - now + self.count_time)) / gap.step
+            for gap in gaps) - .01))
         if enough:
-            step = self.picture_step or gaps[-1][2]
+            step = self.picture_step or gaps[-1].step
             full = min(full, max(INIT_MIN_FRAMES,
                                  1 + int(INIT_MIN_SECONDS / step)))
         return max(seen, full)
 
     def _only_over_by_a_gap(self, now):
         """Whether the alarms in the window reach the threshold only because
-        a short gap (window_gaps) took pictures out of it.
+        a gap (window_gaps) took pictures out of it.
 
         A pause of 28 s leaves 2 pictures in a window of 30 s: one false
         alarm is then 1 of 3 and would pause or cancel the print, where it is
-        1 of 31 without the pause. So the pictures the gap took count as
+        1 of 31 without the pause. So the pictures a short gap took count as
         pictures without an alarm. That needs no new warm-up: a real failure
-        acts after as many alarms as ever. One alarm alone is compared with
-        the whole window, more than one with what a warm-up collects.
+        acts after as many alarms as ever. More than one alarm is compared
+        with what a warm-up collects at most.
+
+        One alarm alone is no evidence at all if it was too few before the
+        gap: it is compared with the pictures of then, also after a gap that
+        started the warm-up again, until the window is full.
         """
-        seen, alarms = len(self.ai_results), self.count
-        if not (self.window_gaps and seen and alarms):
+        seen, alarms, gaps = len(self.ai_results), self.count, self.window_gaps
+        if not (gaps and seen and alarms):
             return False
         full = self._window_without_gaps(now, enough=alarms > 1)
+        if alarms == 1:
+            full = max([full] + [gap.before for gap in gaps])
         return alarms / full < self.failure_ratio <= alarms / seen
 
     def _restart_warm_up_after_gap(self, now, judged_for, buf):
@@ -528,8 +546,8 @@ class DetectMixin(ImageMixin):
         normally holds more than one. Not for ever: gaps that follow each
         other may do so for WARM_UP_AGAIN_SECONDS.
 
-        Any other gap in which a picture is missing goes to window_gaps
-        (_only_over_by_a_gap).
+        Each gap goes to window_gaps (_only_over_by_a_gap), a camera outage
+        if a picture is missing.
 
         The new warm-up needs no more pictures than a full window holds: at
         an interval of 30 s that is 4, and 20 would take 10 minutes without
@@ -547,22 +565,27 @@ class DetectMixin(ImageMixin):
         if self.detect_started_at is None or last is None:
             self.warm_up_since = self.interrupted_at = now
             self.frames_since = 1
-            self.picture_step, self.window_gaps = None, []
+            self.picture_steps = []
+            self.picture_step = self.picture_wait = None
+            self.window_gaps = []
             return None
         interval = getattr(self, "detection_interval", 0)
         if interval >= self.count_time:
             return None
         gap = now - judged_for - last
-        step = self.picture_step
-        if step:
-            step = max(step, interval)      # a save can have changed it
+        step, wait = self.picture_step, self.picture_wait
+        if step:                            # a save can have changed it
+            step, wait = max(step, interval), max(wait, interval - judged_for)
         if interrupted:
             self.interrupted_at, self.frames_since = now, 1
         elif now > last:
-            # A mean that one long outage does not spoil, and that follows a
+            # Medians: a few outages do not change them, and they follow a
             # camera or a board that has become slower.
-            self.picture_step = (now - last if step is None else step + (
-                min(now - last, 3 * step) - step) / 8)
+            self.picture_steps = [*self.picture_steps[-8:], (now - last, gap)]
+            self.picture_step, self.picture_wait = (
+                sorted(values)[len(values) // 2]
+                for values in zip(*self.picture_steps))
+        lost = gap - wait if step else 0.0
         warming_up = not self._warmed_up(last)
         emptied = ((interrupted or step and gap > 3 * max(interval, step))
                    and max(judged_for, step or 0) < self.count_time
@@ -570,8 +593,9 @@ class DetectMixin(ImageMixin):
         if warming_up and now - self.warm_up_since >= WARM_UP_AGAIN_SECONDS:
             emptied = False
         if gap <= max(INIT_MIN_SECONDS, 3 * interval) and not emptied:
-            if step and gap >= 1.5 * step:
-                self.window_gaps = [*self.window_gaps, (now, gap, step)]
+            if step and lost > (0 if interrupted else step / 2):
+                self.window_gaps = [*self.window_gaps, WindowGap(
+                    now, lost, step, self.window_before)]
             return None
         full = INIT_MIN_FRAMES
         if interval:
@@ -580,7 +604,7 @@ class DetectMixin(ImageMixin):
         if not warming_up:
             self.warm_up_since = now
         self.interrupted_at, self.frames_since = now, 1
-        self.window_gaps = []
+        self.window_gaps = [WindowGap(now, 0.0, 1.0, self.window_before)]
         self.detect_started_at = now
         self.warm_up_frames = max(full,
                                   self.warm_up_frames - self.detect_frames)
@@ -910,7 +934,7 @@ class DetectMixin(ImageMixin):
             self._logger.exception("Could not read the current job before "
                                    "a printer action; acting anyway.")
             return None
-        return current if same_job(expected, current) is False else None
+        return other_job(expected, current)
 
     # Keys of the warnings that repeat on every alarming frame while an
     # episode lasts and the printer keeps refusing its action. The action
@@ -1547,6 +1571,12 @@ class DetectMixin(ImageMixin):
                 # window.
                 epoch = self.measurement_epoch
                 decided_generation = self.settings_generation
+                # Where a picture may go that is taken now: "" is nowhere.
+                # The alert is made after inference, drawing and encoding,
+                # and a save by then speaks of later pictures.
+                picture_to = (getattr(self, "webhook_url", "")
+                              if getattr(self, "webhook_picture", False)
+                              else "")
                 # And the epoch of the buffer it is taken from. A camera
                 # change bumps it (MaskMixin._note_source_frame), and a
                 # save publishes its generation first and retires the
@@ -1708,6 +1738,8 @@ class DetectMixin(ImageMixin):
                     'elapsed_time': elapsed_time,
                 })
                 self._prune_and_count()
+                self.window_before = max([len(self.ai_results)] + [
+                    gap.before for gap in self.window_gaps])
                 threshold_met, ratio = self._decide(now)
                 warming_up = not self._armed(now)
                 thin = self._window_without_gaps(now) > len(self.ai_results)
@@ -1951,7 +1983,7 @@ class DetectMixin(ImageMixin):
                     action_text_id = self._notice_seq
                     self._action_texts()[action_text_id] = ActionText(
                         run.serial, action_text, 1, False,
-                        notify.About(print_file, id=str(uuid.uuid4())))
+                        notify.About(print_file, id=notify.MessageId()))
             if tell:
                 self._send_action_text(action_text_id, action_text, 1)
 
@@ -1981,7 +2013,7 @@ class DetectMixin(ImageMixin):
             self._send_outlived_alert(
                 run, annotated, measured, print_file,
                 did if acted else None, action_failed, own_quota,
-                own_attempts)
+                own_attempts, picture_to)
         # Push evidence once per episode even if retry/act edges repeat.
         # Drawing and encoding take long enough for the print to end and
         # the next one to start meanwhile: the check and the writes are one
@@ -2035,7 +2067,7 @@ class DetectMixin(ImageMixin):
             send_outlived()
             return
 
-        no_status = False
+        no_status, shown = False, None
         try:
             title, state, progress, nozzle_temp, bed_temp, file_metadata = \
                 self.get_printer_status()
@@ -2059,7 +2091,10 @@ class DetectMixin(ImageMixin):
                 name = (print_file.name if print_file is not None
                         else file_metadata.get("name", "Unknown"))
                 status_message += f"\nFile: {name}"
+                # State and figures are those of the job in the same reading.
+                shown = notify.job_of(file_metadata)
         next_job = (job_moved is not None
+                    or other_job(print_file, shown) is not None
                     or self._platform_job_moved(print_file) is not None)
         if next_job:
             # State, progress and temperatures are those of the next job.
@@ -2163,7 +2198,7 @@ class DetectMixin(ImageMixin):
                 caption = caption_with(carried)
                 about = notify.About(
                     print_file, act and next_job and not own_action,
-                    getattr(self, "webhook_url", ""))
+                    picture_to)
                 if will_send or held:
                     # An alert that no chat got goes again with a later
                     # frame: still the same alert to the webhook, unless this
@@ -2177,7 +2212,7 @@ class DetectMixin(ImageMixin):
                             or not tells <= told):
                         self._episode_alert = (
                             (run.serial, episode), frozenset(tells),
-                            str(uuid.uuid4()))
+                            notify.MessageId())
                     about = about._replace(id=self._episode_alert[2])
                 kept = AlertResend(run.serial, caption, notify_image,
                                    attempt, own_action, about)
@@ -2203,7 +2238,7 @@ class DetectMixin(ImageMixin):
             self._dispatch_alert(alert_id, caption, notify_image, attempt)
 
     def _send_outlived_alert(self, run, image, measured, print_file, did,
-                             failure, quota_open, attempts):
+                             failure, quota_open, attempts, picture_to=""):
         """Send the alert of our own printer action after the next print
         started. Never under a lock.
 
@@ -2235,9 +2270,8 @@ class DetectMixin(ImageMixin):
             alert_id = self.alert_seq
             self._alert_resends()[alert_id] = AlertResend(
                 run.serial, caption, image, attempts + 1,
-                about=notify.About(
-                    print_file, picture_to=getattr(self, "webhook_url", ""),
-                    id=str(uuid.uuid4())))
+                about=notify.About(print_file, picture_to=picture_to,
+                                   id=notify.MessageId()))
         self._logger.info(
             "Sending the alert of PiNozCam's own printer action on the "
             "previous print; the print running now is not affected.")
@@ -3057,15 +3091,16 @@ class DetectMixin(ImageMixin):
         else:
             state, carrier, spent = "alert", alert_id, 0
         self.action_failures_told = (
-            self.action_failures_told.difference(waiting)
-            | {n._replace(state=state, carrier=carrier,
-                          attempts=n.attempts + spent) for n in waiting})
+            self.action_failures_told.difference(waiting))
         if alert_id is None:
             about = notify.About(self.print_file, id=self._message_id(
                 "action_failed", self.print_serial, self._episode(),
                 [n.key for n in waiting]))
             waiting = [n._replace(serial=self.print_serial, about=about)
                        for n in waiting]
+        self.action_failures_told |= {
+            n._replace(state=state, carrier=carrier,
+                       attempts=n.attempts + spent) for n in waiting}
         return carrier, tuple(waiting)
 
     def _send_failure_text(self, text_id, notices):

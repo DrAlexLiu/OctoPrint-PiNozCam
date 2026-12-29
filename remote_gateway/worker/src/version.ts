@@ -4,7 +4,7 @@
 // plain top-level constant. Raise GATEWAY_BUILD whenever the bundle changes
 // behaviour.
 export const GATEWAY_PROTOCOL = 2;
-export const GATEWAY_BUILD = 10;
+export const GATEWAY_BUILD = 11;
 // PiNozCam's own version, the same as in setup.py: what the settings page
 // shows. The plugin offers its bundle when the deployed one has a lower build,
 // or the same build and an older version.

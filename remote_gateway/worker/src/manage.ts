@@ -5,6 +5,7 @@ import { printerNameProblem } from "../../shared/names.ts";
 import { boardKeyOk } from "./auth.ts";
 import { CONTROL } from "./env.ts";
 import type { Env } from "./env.ts";
+import { ownerOf } from "./passkeystore.ts";
 import type { InstallRecord } from "./records.ts";
 import { registry } from "./registry.ts";
 import { json, notFound } from "./responses.ts";
@@ -72,12 +73,12 @@ export async function manage(request: Request, env: Env, endpoint: string): Prom
     const stub = printerStub(env, p.printer);
     if (!await stub.claim(p.printer, rec.install)) return json(409, { error: "name_taken" });
     // A printer that has a name claims another one only to be renamed. Its
-    // login stays and its record gets the next version, so its passkeys go
-    // along, before anybody can ask for them there; if the rename fails, the
-    // release of the new name drops them again.
+    // login stays, so its passkeys go along, before anybody can ask for them
+    // there. With another login in the new record none of them counts. If the
+    // rename fails, the release of the new name drops them again.
     if (rec.state === "active" && rec.printer !== p.printer) {
-      const who = { install: rec.install, credVersion: rec.credVersion, host: new URL(request.url).hostname };
-      await stub.takePasskeys({ ...who, credVersion: rec.credVersion + 1 }, await printerStub(env, rec.printer).passkeysOf(who));
+      const who = await ownerOf(rec, new URL(request.url).hostname);
+      await stub.takePasskeys(who, await printerStub(env, rec.printer).passkeysOf(who));
     }
     return json(200, { printer: p.printer, owner: true });
   }

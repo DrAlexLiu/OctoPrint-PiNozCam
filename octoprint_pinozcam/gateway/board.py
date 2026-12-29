@@ -139,6 +139,9 @@ EXTRAS = re.compile(
     r"|/api/plugin/(?:appkeys|file_check|firmware_check|health_check|pi_support|tracking)\Z"
     r"|/plugin/pinozcam/remote/fixed/usage\Z"
 )
+# The one way a file comes to OctoPrint from an app or a slicer: a form, sent with POST. A longer
+# path is a command for a file that is there.
+UPLOADS = re.compile(r"/api/files/[\w-]+\Z")
 # A request that waits counts one level more after each of these (never as an ACT), so none waits
 # for good.
 STEP_SECONDS = 10
@@ -623,6 +626,11 @@ def header_value(pairs, name):
         if isinstance(pair, (list, tuple)) and len(pair) == 2 and str(pair[0]).lower() == name:
             return str(pair[1])
     return None
+
+
+def plain_path(path):
+    """The path as OctoPrint reads it: without the query, and "/api/j%6Fb" is "/api/job"."""
+    return urllib.parse.unquote((path or "").split("?", 1)[0])
 
 
 def header_key(name):
@@ -1744,9 +1752,11 @@ class Room:
     has its own limits, but 64 uploads at once would take 320 MB with those."""
 
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.Condition()
         self.kept = 0  # bytes in Body.data beyond the first CHUNK of each
-        self.queued = 0  # bytes in Body.queue
+        self.queued = 0  # bytes in Body.queue, or let in for it
+        # Until when the link stood still, because a piece waited in let_in().
+        self.held = 0.0
 
     def take(self, size):
         """Whether `size` more bytes may stay in memory; a negative one gives back."""
@@ -1756,9 +1766,29 @@ class Room:
             self.kept += size
             return True
 
-    def queue(self, size):
+    def let_in(self, body, size):
+        """Wait until `size` more bytes may be queued for `body`, and count them. False: it needs
+        them no more. A piece that is longer than all the room is let in alone. While one waits,
+        others have something queued, and whatever ends that wakes this one (give_back)."""
         with self.lock:
+            while not (body.closed or body.broken) and (
+                body.queued
+                and body.queued + size > CREDIT_ONE
+                or self.queued
+                and self.queued + size > CREDIT_BYTES
+            ):
+                self.held = float("inf")
+                self.lock.wait()
+                self.held = time.monotonic()
+            if body.closed or body.broken:
+                return False
             self.queued += size
+            return True
+
+    def give_back(self, size):
+        with self.lock:
+            self.queued -= size
+            self.lock.notify_all()
 
 
 class Body:
@@ -1816,22 +1846,22 @@ class Body:
                     return
                 threading.Thread(target=self._write, daemon=True).start()
                 self.writing = True
-            # Its own thread wakes it, so it waits only while something of its own is queued.
-            while self.queued and (
-                self.queued + len(payload) > CREDIT_ONE
-                or self.room.queued + len(payload) > CREDIT_BYTES
-            ):
-                self.cond.wait()
-                if self.closed or self.broken:
-                    return
+        # Not under self.cond: the thread that makes room needs it.
+        if not self.room.let_in(self, len(payload)):
+            return
+        with self.cond:
+            if self.closed or self.broken:  # since then
+                self.room.give_back(len(payload))
+                return
             self.queue.append(payload)
-            self._count(len(payload))
+            self.queued += len(payload)
             self.cond.notify_all()
 
-    def _count(self, size):
-        """`size` more bytes are queued. Under self.cond."""
-        self.queued += size
-        self.room.queue(size)
+    def _less(self, size):
+        """`size` bytes are queued no more. Under self.cond, and also with none of them when this
+        body ends: add() may wait for that."""
+        self.queued -= size
+        self.room.give_back(size)
 
     def finish(self, then):
         """Nothing more comes: call `then` once all of it is kept."""
@@ -1859,19 +1889,19 @@ class Body:
                     if self.closed:
                         break
                     self.queue.popleft()
-                    self._count(-len(payload))
+                    self._less(len(payload))
                     self.stored += len(payload)
                     self.cond.notify_all()
                 if self.kept is not None:
                     self.kept()
             if self.file is not None and not self.closed:
                 self.file.flush()
-        except (OSError, MemoryError) as exc:
+        except Exception as exc:  # noqa: BLE001 -- whatever it is, others wait for its room
             error = exc
         with self.cond:
             self.writing, self.broken = False, error is not None
             self.queue.clear()
-            self._count(-self.queued)
+            self._less(self.queued)
             closed = self.closed
             self.cond.notify_all()
             if closed:
@@ -1925,7 +1955,7 @@ class Body:
         with self.cond:
             self.closed, self.size = True, 0
             self.queue.clear()
-            self._count(-self.queued)
+            self._less(self.queued)
             self.cond.notify_all()
             if not self.writing:
                 self._drop()
@@ -1987,14 +2017,15 @@ class Stream:
         dispatched and not cancelled, and nothing of it still waits for the
         disk -- it is then marked expired and cancelled, so dispatch can no
         longer claim it, and the caller answers 408. If dispatch (or the
-        upload's end) won, nothing changes."""
+        upload's end) won, nothing changes. The time in which the link stood
+        still does not count: no client was heard then."""
         with self.lock:
             if (
                 self.dispatched
                 or self.ended
                 or self.body.queued
                 or self.cancelled.is_set()
-                or time.monotonic() - self.touched <= seconds
+                or time.monotonic() - max(self.touched, self.body.room.held) <= seconds
             ):
                 return False
             self.expired = True
@@ -3375,7 +3406,7 @@ class Board:
         """ACT: it does something with the printer. STATUS: whether it is
         there and what it does, all that decides if an app says "lost".
         LATER: what fills the settings window and the corners of the page."""
-        path = path.split("?", 1)[0]
+        path = plain_path(path)
         if method not in ("GET", "HEAD") and ACTS.match(path):
             return ACT
         return STATUS if STATES.match(path) else LATER if EXTRAS.match(path) else NORMAL
@@ -3454,13 +3485,19 @@ class Board:
     @staticmethod
     def gave_up(s):
         """`s` waited APP_WAIT_SECONDS: whether it must not run any more. A
-        phone app then shows an error, and a command is too old, whoever sent
-        it. All else of a browser or a slicer, and a file, still waits."""
+        command is too old, whoever sent it and with whatever body. A phone
+        app then shows an error, but for a file that it uploads. All else of a
+        browser or a slicer still waits."""
+        if s.level == ACT:
+            return True
         headers = s.meta.get("headers")
-        return (
-            s.level == ACT
-            or client_label(header_value(headers, "user-agent") or "")[0] in CLIENT_APPS
-        ) and not (header_value(headers, "content-type") or "").lower().startswith("multipart/")
+        if client_label(header_value(headers, "user-agent") or "")[0] not in CLIENT_APPS:
+            return False
+        return not (
+            s.meta.get("method") == "POST"
+            and UPLOADS.match(plain_path(s.meta.get("path")))
+            and (header_value(headers, "content-type") or "").lower().startswith("multipart/")
+        )
 
     def heard(self, s):
         """OctoPrint has done its part of `s`: the next one can start."""

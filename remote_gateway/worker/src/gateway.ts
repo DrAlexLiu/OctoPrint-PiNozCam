@@ -124,8 +124,12 @@ export class Gateway extends DurableObject<Env> {
   private heard = new WeakMap<WebSocket, number>();
   // The stored Seen; undefined until it was read.
   private seen: Seen | null | undefined;
+  // False: `seen` could not be written yet (learn).
+  private seenStored = true;
   // The stored Guard (guard.ts); undefined until it was read.
   private guard: Guard | undefined;
+  // The one with the wrong tries that could not be written yet (wrongLogin).
+  private unsaved: Guard | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -169,20 +173,39 @@ export class Gateway extends DurableObject<Env> {
     return s && s.install === install && nowS() - s.at <= CRED_GRACE_S ? s.credVersion : 0;
   }
 
+  // A new version ends the older ones at once. Its own requests fail until it
+  // is written: put() throws, and the Worker answers "unavailable".
   learn(install: string, credVersion: number): void {
     if (credVersion < this.credFloor(install)) return;
     const s = this.seenCred();
-    if (s && s.install === install && s.credVersion === credVersion) return;
+    if (s && s.install === install && s.credVersion === credVersion && this.seenStored) return;
     this.seen = { install, credVersion, at: nowS() };
+    this.seenStored = false;
     this.ctx.storage.kv.put(SEEN_KEY, this.seen);
+    this.seenStored = true;
   }
 
   // ------------------------------------------------------------ wrong passwords
   // The count (guard.ts) for these credentials; new ones begin at nothing.
+  // Not to be changed: a change is made in a copy, and keep() takes that.
   private guardFor(install: string, credVersion: number): Guard {
-    this.guard ??= this.ctx.storage.kv.get<Guard>(GUARD_KEY);
-    if (this.guard?.install !== install || this.guard.credVersion !== credVersion) this.guard = newGuard(install, credVersion);
-    return this.guard;
+    const g = this.unsaved ?? (this.guard ??= this.ctx.storage.kv.get<Guard>(GUARD_KEY));
+    return g?.install === install && g.credVersion === credVersion ? g : newGuard(install, credVersion);
+  }
+
+  // Written first, and only then what the next login is judged by. When it
+  // cannot be written (Cloudflare's daily limit) put() throws, and the Worker
+  // answers "unavailable", the next time as well.
+  private keep(g: Guard): void {
+    this.ctx.storage.kv.put(GUARD_KEY, g);
+    this.guard = g;
+    this.unsaved = undefined;
+  }
+
+  // Remembers the address of somebody who is let in.
+  private known(g: Guard, from: string, now: number): void {
+    const next = { ...g, known: { ...g.known } };
+    if (right(next, from, now)) this.keep(next);
   }
 
   // Called by the Worker (RPC) for a wrong login: until when the address has
@@ -190,19 +213,24 @@ export class Gateway extends DurableObject<Env> {
   // version before calls the new password wrong: that counts nothing.
   wrongLogin(install: string, credVersion: number, from: string, digest: string): number {
     if (credVersion < this.credFloor(install)) return 0;
-    const now = nowS(), g = this.guardFor(install, credVersion);
-    if (!wrong(g, from, digest, now)) return waiting(g, from, now);
-    this.ctx.storage.kv.put(GUARD_KEY, g);
+    const now = nowS(), g = structuredClone(this.guardFor(install, credVersion));
+    // A try that cannot be written counts all the same.
+    if (wrong(g, from, digest, now)) this.unsaved = g;
+    if (!this.unsaved) return waiting(g, from, now);
+    this.keep(this.unsaved);
     const until = waiting(g, from, now);
     if (until) this.toBoard({ op: "note", msg: `too many wrong passwords, the last from ${from}: no login from there for ${waitText(until - now)}` });
     return until;
   }
 
   // The same for the right login; nothing to wait for remembers the address.
+  // While tries are not written, a wait has the same answer as a wrong login:
+  // none. An address that is known already needs no write.
   private rightLogin(install: string, credVersion: number, from: string): number {
     if (credVersion < this.credFloor(install)) return 0;
     const now = nowS(), g = this.guardFor(install, credVersion), until = waiting(g, from, now);
-    if (!until && right(g, from, now)) this.ctx.storage.kv.put(GUARD_KEY, g);
+    if (!until) this.known(g, from, now);
+    else if (this.unsaved) this.keep(this.unsaved);
     return until;
   }
 
@@ -243,10 +271,9 @@ export class Gateway extends DurableObject<Env> {
   // null: let in. A passkey cannot be guessed, so no wait after wrong
   // passwords (guard.ts) holds it up, and its address is known from then on.
   async passkeyLogin(who: Owner, from: string, given: LoginAnswer): Promise<Problem | "conflict" | null> {
-    const p = this.refuses(who) ?? await this.passkeys.login(who, given, nowS());
+    const p = this.refuses(who) ?? await this.passkeys.login(who, given, nowS);
     if (typeof p === "string") return p;
-    const g = this.guardFor(who.install, who.credVersion);
-    if (right(g, from, nowS())) this.ctx.storage.kv.put(GUARD_KEY, g);
+    this.known(this.guardFor(who.install, who.credVersion), from, nowS());
     this.toBoard({ op: "note", msg: `login with a passkey from ${from}: ${p.name}` });
     return null;
   }

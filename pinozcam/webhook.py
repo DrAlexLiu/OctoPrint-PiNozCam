@@ -87,17 +87,18 @@ def jpeg(image):
 
 
 def send(url, payload, image=None):
-    """POST `payload` to `url`, with the picture `image` if there is one.
-    Raises WebhookError unless the answer is a 2xx. The answer's body is not
-    read.
+    """POST `payload` to `url`, with the picture `image` if there is one: a
+    PIL image, or the bytes of its jpeg(). Raises WebhookError unless the
+    answer is a 2xx. The answer's body is not read.
 
     TIMEOUT counts from one received byte to the next: a server that sends
     its answer byte by byte can hold a call for longer.
     """
     credentials.hide_webhook_url(url)
     if image is not None:
-        payload = dict(payload, image=base64.b64encode(
-            jpeg(image)).decode("ascii"))
+        if not isinstance(image, bytes):
+            image = jpeg(image)
+        payload = dict(payload, image=base64.b64encode(image).decode("ascii"))
     # A name can hold half a character pair; UTF-8 has no code for that.
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8", "replace")
     version = payload["version"]
