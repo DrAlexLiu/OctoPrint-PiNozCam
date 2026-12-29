@@ -36,8 +36,8 @@ PiNozCam checks the pictures of your OctoPrint camera during a print. When the A
 sees spaghetti, it shows the failure with a box. **You** decide what happens then:
 only an alert, a pause or a stop.
 
-- **A small board is enough.** It runs on a Raspberry Pi 5 with 1 GB and on a
-  Raspberry Pi Zero 2 W with 512 MB.
+- **A small board is enough.** It runs on a Raspberry Pi 5 with **1 GB** and on a
+  Raspberry Pi Zero 2 W with **512 MB** of memory.
 - **It uses the NPU, the GPU or the CPU** of your board. It selects the right
   one itself.
 - **Five sensitivity levels**, from strictest to loosest.
@@ -105,7 +105,7 @@ its own address and login.
 | **OctoApp** | iPhone, Android | [App Store](https://apps.apple.com/us/app/octoapp-for-octoprint-klipper/id1658133862) · [Google Play](https://play.google.com/store/apps/details?id=de.crysxd.octoapp) | free, some extras cost money |
 | **Polymer** | iPhone | [App Store](https://apps.apple.com/us/app/polymer-octoprint-3d-printing/id1260531874) | free |
 | **OctoRemote** | Android | [Google Play](https://play.google.com/store/apps/details?id=com.kabacon.octoremote) | free, some extras cost money |
-| **Printoid Premium** | Android | [Google Play](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.premium) | costs money |
+| **Printoid** | Android | [Lite](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.trial) · [Premium](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.premium) | Lite is free; the video needs Premium, which costs money |
 
 Other people make these apps. You need no app: the browser of every phone, tablet
 or computer works too.

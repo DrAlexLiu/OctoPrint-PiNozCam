@@ -139,8 +139,10 @@ without a slash.
 | **OctoApp** | [iPhone](https://apps.apple.com/us/app/octoapp-for-octoprint-klipper/id1658133862), [Android](https://play.google.com/store/apps/details?id=de.crysxd.octoapp) | The **Address for apps**. |
 | **OctoPod**, [open source](https://github.com/gdombiak/OctoPod) | [iPhone](https://apps.apple.com/us/app/octopod-for-octoprint/id1412557625) | The plain **Address**, and login name and password in the reverse-proxy fields. |
 | **Polymer** | [iPhone](https://apps.apple.com/us/app/polymer-octoprint-3d-printing/id1260531874) | Manual Setup, the plain **Address**, and login name and password under HTTP Authentication. |
-| **Printoid Premium** | [Android](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.premium) | The plain **Address**, login name and password in the basic authentication settings, and an API key. |
+| **Printoid** | Android: [Lite](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.trial), [Premium](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.premium) | The plain **Address**, login name and password in the basic authentication settings, and an API key. |
 | **OctoRemote** | [Android](https://play.google.com/store/apps/details?id=com.kabacon.octoremote) | The same as Printoid. |
+
+Printoid Lite is free. The video needs Printoid Premium.
 
 We tested these apps with OctoPrint 2.0.3. Other people make them, and some cost
 money. PiNozCam gets nothing from them.
