@@ -284,8 +284,16 @@ it from the board:
 
 **This is not end-to-end encryption.** Cloudflare can read everything that
 passes the gateway: OctoPrint's pages, your commands, the camera pictures, your
-OctoPrint login and the keys of your apps. Only direct video goes another way.
-If you do not want this, do not use remote access.
+OctoPrint login and the keys of your apps. If you do not want this, do not use
+remote access.
+
+**If the camera picture is what matters most to you, use direct video (WebRTC).**
+Your board encrypts the video and sends it straight to you. It does not go through
+Cloudflare. It needs a camera with camera-streamer
+([direct video](camera.md#direct-video-through-remote-access)). If the direct way
+does not work, you see the normal video, which goes through Cloudflare. On the
+PiNozCam tab the line **Live video, direct from the printer** tells you that the
+video is direct.
 
 - Your board opens the connection to Cloudflare. No port of your home network
   is open for it.

@@ -139,6 +139,9 @@ does not work, you see the normal video
   account. The way to it and from it is encrypted. Cloudflare itself can read the
   data, so this is not end-to-end encryption
   ([details](docs/remote-access.md#privacy)).
+- **A private camera picture:** use direct video (WebRTC). Your board encrypts the
+  video and sends it straight to you. It does not go through Cloudflare
+  ([what it needs](docs/camera.md#direct-video-through-remote-access)).
 
 ### 🛠️ Set it up once
 
@@ -281,6 +284,10 @@ data leave your network only when **you** turn on one of these:
   to Cloudflare and from there to your board. At Cloudflare the data is
   readable, so this is **not** end-to-end encryption.
   [Details](docs/remote-access.md#privacy)
+  - **If the camera picture is what matters most to you, use direct video
+    (WebRTC).** Your board encrypts the video and sends it straight to you. It does
+    not go through Cloudflare. If the direct way does not work, you see the normal
+    video, which goes through Cloudflare.
 
 Keep the bot tokens, the webhook URL, the Cloudflare token and the remote
 password secret.
@@ -293,20 +300,20 @@ PiNozCam adds its own tab to OctoPrint. The settings are under
 ([all settings](docs/octoprint/settings.md)).
 
 <p align="center">
-  <img src="assets/images/tab.jpg" alt="PiNozCam tab in OctoPrint" width="629">
+  <img src="assets/images/interface-tab.png" alt="PiNozCam tab in OctoPrint" width="629">
 </p>
 
 **Everything is fine.** The status shows the AI, the board temperature, Telegram,
 Discord and who is connected:
 
 <p align="center">
-  <img src="assets/images/status.png" alt="PiNozCam status: the AI watches the print, Telegram and Discord are on, three viewers are connected" width="629">
+  <img src="assets/images/interface-status.png" alt="PiNozCam status: the AI watches the print, Telegram and Discord are on, three viewers are connected" width="629">
 </p>
 
 **A failure.** The bar is red, and **Recent detections** shows what the AI saw:
 
 <p align="center">
-  <img src="assets/images/status-failure.png" alt="PiNozCam status with a detected failure and pictures of the last detections" width="629">
+  <img src="assets/images/interface-failure.png" alt="PiNozCam status with a detected failure and pictures of the last detections" width="629">
 </p>
 
 ## 📖 License
