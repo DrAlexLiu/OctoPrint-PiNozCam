@@ -54,6 +54,24 @@ def discord_channel_id_error(value):
     return None
 
 
+# The hosts that http:// may go to: they are in the own network by their look,
+# and few of them have a certificate. A private IP address (100.64.0.0/10 is
+# Tailscale), a name without a dot, or an ending that no public name has. A
+# number alone is an IP address in another spelling. The page has the same
+# pattern, test_webhook.py compares them.
+HOME_HOST = (
+    r"^(?:(?:::ffff:)?(?:(?:10|127)(?:\.[0-9]{1,3}){3}"
+    r"|(?:192\.168|169\.254|172\.(?:1[6-9]|2[0-9]|3[01])"
+    r"|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(?:\.[0-9]{1,3}){2})"
+    r"|::1|(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):.*"
+    r"|(?![0-9]+\.?$|0x)[a-z0-9_-]+\.?"
+    r"|[a-z0-9_.-]+\.(?:local|lan|home|home\.arpa|internal|intranet|private"
+    r"|localdomain|localhost|fritz\.box|ts\.net)\.?)$")
+WEBHOOK_URL_PROBLEM = (
+    "Webhook URL must start with https:// and have a host. http:// works only "
+    "for an address in your own network, for example http://192.168.1.20:8123.")
+
+
 def webhook_url_error(value):
     """Validate a webhook address. The sentence quotes nothing of it.
 
@@ -64,13 +82,16 @@ def webhook_url_error(value):
         return None
     try:
         parts = urlsplit(value)
-        # .port raises ValueError for anything but a port number.
+        # .port raises ValueError for anything but a port number. requests
+        # ends the host at a backslash, urlsplit does not.
         valid = (parts.scheme in ("http", "https") and parts.hostname
-                 and parts.port != 0)
+                 and parts.port != 0 and "\\" not in parts.netloc
+                 and (parts.scheme == "https"
+                      or re.match(HOME_HOST, parts.hostname)))
     except ValueError:
         valid = False
     if not valid:
-        return "Webhook URL must start with http:// or https:// and have a host."
+        return WEBHOOK_URL_PROBLEM
     return None
 
 

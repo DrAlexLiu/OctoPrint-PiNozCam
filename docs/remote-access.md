@@ -326,9 +326,9 @@ it from the board:
 
 | Way | Encrypted? | Who can read it |
 |---|---|---|
-| Your phone to Cloudflare | yes (HTTPS) | nobody on the way |
+| Your phone to Cloudflare | yes (TLS) | nobody on the way |
 | Inside the gateway at Cloudflare | **no** | the gateway, and so Cloudflare can read it |
-| Cloudflare to your board | yes | nobody on the way |
+| Cloudflare to your board | yes (TLS) | nobody on the way |
 | Direct video | yes, straight from the board to the viewer | it does not pass Cloudflare |
 
 **This is not end-to-end encryption.** Cloudflare can read everything that
@@ -363,6 +363,9 @@ video is direct.
     4. Make new bot tokens at Telegram and Discord, and enter them in
        the settings.
 - The login of the gateway comes first. Then OctoPrint asks for its own login.
+- The gateway stores a salted hash of your password, not the password itself. When
+  you log in with a [passkey](#log-in-with-a-passkey), you send no password at all.
+- Use a password for OctoPrint that you use nowhere else.
 - **The camera needs only the login of the gateway.** Everybody who has it can
   see the camera pictures without an OctoPrint login.
 - **The link to the picture of an alert needs no login.** It exists only if you

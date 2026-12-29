@@ -375,13 +375,16 @@ $(function () {
             undefined, {
                 // A scheme, a login if there is one, a host and perhaps a
                 // port, 1 to 65535: as credentials.webhook_url_error. Only
-                // an IPv6 address has brackets.
+                // an IPv6 address has brackets. http:// goes only to
+                // credentials.HOME_HOST.
                 test: function (v) {
-                    var m = /^https?:\/\/(?:[^\/?#\[\]]*@)?(?:\[[\da-f]*:[\da-f]*:[\da-f.:]*(?:%[^\]\/?#\s]+)?\]|[^\/?#@:\s\[\]]+)(?::(\d*))?(?:[\/?#]|$)/i.exec(v);
-                    return !!m && (!m[1] || (+m[1] > 0 && +m[1] < 65536));
+                    var m = /^http(s?):\/\/(?:[^\/?#\[\]\\]*@)?(\[[\da-f]*:[\da-f]*:[\da-f.:]*(?:%[^\]\/?#\s]+)?\]|[^\/?#@:\s\[\]\\]+)(?::(\d*))?(?:[\/?#]|$)/i.exec(v),
+                        home = /^(?:(?:::ffff:)?(?:(?:10|127)(?:\.[0-9]{1,3}){3}|(?:192\.168|169\.254|172\.(?:1[6-9]|2[0-9]|3[01])|100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))(?:\.[0-9]{1,3}){2})|::1|(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):.*|(?![0-9]+\.?$|0x)[a-z0-9_-]+\.?|[a-z0-9_.-]+\.(?:local|lan|home|home\.arpa|internal|intranet|private|localdomain|localhost|fritz\.box|ts\.net)\.?)$/i;
+                    return !!m && (!m[3] || (+m[3] > 0 && +m[3] < 65536))
+                        && (!!m[1] || home.test(m[2].replace(/[\[\]]/g, "")));
                 }
             },
-            "Webhook URL must start with http:// or https:// and have a host.");
+            "Webhook URL must start with https:// and have a host. http:// works only for an address in your own network, for example http://192.168.1.20:8123.");
         self.showWebhookURL = ko.observable(false);
         self.currentWebhookPicture = ko.observable();
         self.newWebhookPicture = ko.observable();

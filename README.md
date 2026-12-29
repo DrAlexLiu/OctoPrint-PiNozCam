@@ -130,7 +130,7 @@ internet provider gives you a new number.
 - **It switches itself off.** Set **Turn off after** to some minutes, hours or days.
   Remote access then ends without you.
 
-### 📱 Works with the apps you know
+### 📱 Works with the apps you know, besides your browser
 
 **iPhone**
 
@@ -183,8 +183,8 @@ does not work, you see the normal video
   password still works, and the apps use it
   ([how to add one](docs/remote-access.md#log-in-with-a-passkey)).
 - **Your own account:** the gateway is a small program in your own Cloudflare
-  account. The way to it and from it is encrypted. Cloudflare itself can read the
-  data, so this is not end-to-end encryption
+  account. The way to it and from it is encrypted (TLS). Cloudflare itself can read
+  the data, so this is not end-to-end encryption
   ([details](docs/remote-access.md#privacy)).
 - **A private camera picture:** use direct video (WebRTC). Your board encrypts the
   video and sends it straight to you. It does not go through Cloudflare
@@ -324,17 +324,19 @@ data leave your network only when **you** turn on one of these:
 - **Telegram or Discord.** Alerts, **Check**, the connection test and the first
   message after a save send a camera picture and text to that service.
   [What each message contains](docs/notifications.md#privacy-notes)
-- **Custom Webhook.** Alerts go to the address that you enter. They have a picture
-  only if you select **Send Picture**, or a link to it with **Send Picture Link**.
+- **Custom Webhook.** Alerts go to the address that you enter. Outside your own
+  network it must be an address with `https://`. They have a picture only if you
+  select **Send Picture**, or a link to it with **Send Picture Link**.
   Everybody who has the link can see this one picture for 16 hours.
 - **Browser notifications.** The text of an alert goes through your own Cloudflare
   account, which encrypts it for your device, and through the push service of
   Google, Apple, Mozilla or Microsoft, which cannot read it. It has the link to the
   picture only with **Send Picture Link**.
 - **Remote Access.** Your OctoPrint pages, your commands and the camera
-  pictures go through your own Cloudflare account. They are encrypted on the way
-  to Cloudflare and from there to your board. At Cloudflare the data is
-  readable, so this is **not** end-to-end encryption.
+  pictures go through the gateway in your own Cloudflare account. All connections
+  between your device, Cloudflare and your board are encrypted (TLS). Cloudflare can
+  read all data that goes through it, for example the camera pictures and your
+  commands. This is **not** end-to-end encryption.
   [Details](docs/remote-access.md#privacy)
   - **If the camera picture is what matters most to you, use direct video
     (WebRTC).** Your board encrypts the video and sends it straight to you. It does

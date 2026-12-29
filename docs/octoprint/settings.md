@@ -22,7 +22,7 @@ the button that shows a crossed-out eye.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | **Enable Webhook** | off | PiNozCam sends each alert to the **Webhook URL**: to Home Assistant, Node-RED, n8n or your own server. See [how to set it up](../notifications.md#custom-webhook). |
-| **Webhook URL** | empty | The address that gets the alerts. It starts with `http://` or `https://`. Keep it secret. |
+| **Webhook URL** | empty | The address that gets the alerts. It starts with `https://`, or in your own network with `http://`. Keep it secret. |
 | **Send Picture** | off | PiNozCam adds the picture of the alert, as base64 text. Leave it off for Home Assistant. |
 | **Send Picture Link** | off | PiNozCam adds a link to the picture, for a notification on your phone. It counts for browser notifications too, also without **Enable Webhook**. It needs remote access. Everybody who has [the link](../notifications.md#a-link-to-the-picture) can see this one picture for 16 hours. |
 

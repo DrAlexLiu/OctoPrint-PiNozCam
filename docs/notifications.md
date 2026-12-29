@@ -122,9 +122,20 @@ to the webhook. The alert then has only text. For a picture from a file (`file:/
 and for a compressed MJPEG stream this is true until the print starts or resumes.
 
 The address is a secret, like a password: everybody who knows it can send
-messages to it. Do not use an address from an example. In your home network an
-address with `http://` is normal. If the program is not in your home network, use
-an address with `https://`.
+messages to it. Do not use an address from an example.
+
+**`http://` or `https://`?** If the program is not in your own network, the address
+must start with `https://`. The alerts are then encrypted (TLS), and PiNozCam checks
+the certificate of the server. PiNozCam refuses `http://` there.
+
+In your own network an address with `http://` is normal. The alerts are then not
+encrypted, so somebody in this network could read them. PiNozCam sees from the
+address that the program is in your network:
+
+- a private IP address, for example `192.168.1.20`, `10.0.0.5` or `172.16.0.5`
+- a name without a dot, for example `homeassistant`
+- a name that ends in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`,
+  `.fritz.box` or `.ts.net`
 
 ### What the message contains
 
@@ -519,7 +530,8 @@ this table, but no **Check** and no first message. They go only to the address
 that you enter, with [these data](#what-the-message-contains). They have a
 picture only if you select **Send Picture**, and a link to it only if you select
 **Send Picture Link**. Everybody who has [the link](#a-link-to-the-picture) can see
-this one picture for 16 hours.
+this one picture for 16 hours. With `https://` they are encrypted on the way.
+`http://` works only in your own network and does not encrypt.
 
 If you switched on **Message Content Intent**, the bot also gets the messages of
 every channel that it can see. PiNozCam reads only the commands in your channel
