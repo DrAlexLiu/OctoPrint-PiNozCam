@@ -142,7 +142,10 @@ because the Wheels record their source commit.
    still a draft. It takes the Wheels from the build of the tag. GitHub keeps them
    for 30 days. A release candidate needs this step too. Without it, a board with
    a PyPI runtime cannot install the version.
-3. Publish the draft. pip cannot download from a draft.
+3. Wait 10 minutes after the last upload. PyPI lets its servers keep the old list
+   of files for that long: 5 minutes after the upload of 1.1.2rc1, pip did not find
+   the new version on one of our machines.
+4. Publish the draft. pip cannot download from a draft.
 
 ## 4. Test on boards
 
@@ -184,7 +187,8 @@ Do not rename the release candidate. Set the version without `rc`, merge to
     done
     ```
 
-5. Only then publish the draft. OctoPrint then offers the version to every stable
+5. Wait 10 minutes (see [Publish the files](#3-publish-the-files)). Only then
+    publish the draft. OctoPrint then offers the version to every stable
     copy. If PyPI does not have exactly this version, the update fails for many
     users. These are all PCs and Macs, each Jetson with a GPU runtime and each
     ARM board of the standard class.

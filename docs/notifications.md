@@ -34,7 +34,7 @@ During a print you also get a short message when
 
 All settings are under **Settings → PiNozCam → Monitoring & Alerts**.
 
-## ✈️ Telegram
+## <img src="../assets/images/logo-telegram.svg" alt="" width="28">&nbsp;Telegram
 
 ### Telegram Bot Token
 
@@ -62,7 +62,7 @@ All settings are under **Settings → PiNozCam → Monitoring & Alerts**.
 Telegram then gives each button press to only one of them, and you do not know
 to which one. The Telegram label on the **PiNozCam** tab then shows "failed".
 
-## 💬 Discord
+## <img src="../assets/images/logo-discord.svg" alt="" width="30">&nbsp;Discord
 
 ### Discord Bot Token
 
@@ -157,7 +157,7 @@ PiNozCam tries 3 times. After that it can send the alert again, see
 [How many alerts](#how-many-alerts). The same alert can then arrive several times.
 PiNozCam does not follow a redirect.
 
-### Home Assistant
+### <img src="../assets/images/logo-home-assistant.svg" alt="" width="24">&nbsp;Home Assistant
 
 The names in these steps are from Home Assistant 2026.12. The page
 [Webhook trigger](https://www.home-assistant.io/triggers/webhook/) of Home
@@ -384,3 +384,8 @@ Keep the bot tokens and the webhook URL secret. PiNozCam does not write them
 into the log. Users of OctoPrint who can change its settings can see them. If you
 made no groups of your own, these are the administrators. Only an administrator
 can test new ones.
+
+---
+
+The logos belong to Telegram, Discord and the Open Home Foundation. PiNozCam is
+not part of them.
