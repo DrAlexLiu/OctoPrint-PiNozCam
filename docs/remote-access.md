@@ -25,7 +25,8 @@ for each day:
 | **Gateway time** | 13,000 GB-seconds: about 28 hours of an open connection |
 
 - The day starts again at midnight UTC.
-- An open phone app uses about 2% of a daily limit in one hour.
+- One hour of video from one camera uses about 4% of a daily limit at 20 fps, and
+  about 6% at 30 fps. [How many hours that is](#video)
 - When nobody is connected, only visits to the address count.
 - At a limit, the address can stop until the day starts again. The print and
   the AI continue.
@@ -133,16 +134,16 @@ The page shows two addresses:
 Use the address exactly as the page shows it. It ends with the printer name,
 without a slash.
 
-| App | Phone | What to enter |
+| App | Phone and store | What to enter |
 |---|---|---|
-| **OctoApp** | iPhone, Android | The **Address for apps**. |
-| **OctoPod** | iPhone | The plain **Address**, and login name and password in the reverse-proxy fields. |
-| **Polymer** | iPhone | Manual Setup, the plain **Address**, and login name and password under HTTP Authentication. |
-| **Printoid** | Android | The plain **Address**, login name and password in the basic authentication settings, and an API key. |
-| **OctoRemote** | Android | The same as Printoid. |
+| **OctoApp** | [iPhone](https://apps.apple.com/us/app/octoapp-for-octoprint-klipper/id1658133862), [Android](https://play.google.com/store/apps/details?id=de.crysxd.octoapp) | The **Address for apps**. |
+| **OctoPod**, [open source](https://github.com/gdombiak/OctoPod) | [iPhone](https://apps.apple.com/us/app/octopod-for-octoprint/id1412557625) | The plain **Address**, and login name and password in the reverse-proxy fields. |
+| **Polymer** | [iPhone](https://apps.apple.com/us/app/polymer-octoprint-3d-printing/id1260531874) | Manual Setup, the plain **Address**, and login name and password under HTTP Authentication. |
+| **Printoid Premium** | [Android](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.premium) | The plain **Address**, login name and password in the basic authentication settings, and an API key. |
+| **OctoRemote** | [Android](https://play.google.com/store/apps/details?id=com.kabacon.octoremote) | The same as Printoid. |
 
-We tested the first four apps with OctoPrint 2.0.3, and OctoRemote only with an
-older form of the address.
+We tested these apps with OctoPrint 2.0.3. Other people make them, and some cost
+money. PiNozCam gets nothing from them.
 
 **The key of OctoPrint**
 
@@ -158,6 +159,16 @@ older form of the address.
 Apps show the camera as MJPEG pictures through the gateway.
 **Video speed (fps)** is the number of pictures each second. The default is 20,
 the maximum is 30, and `0` means no limit. The view at home does not change.
+
+| Video speed | Free video of one camera each day, for one viewer |
+|---|---|
+| 20 fps (default) | about 28 hours: all day and all night |
+| 30 fps | about 18 hours |
+| Direct video (WebRTC) | the video uses nothing of the daily limit |
+
+One view has no time limit. A second viewer or a second printer uses the same
+daily limit. Each picture is one message to the gateway, and 20 messages count as
+one request.
 
 With 20 pictures of 1280x720, each viewer uses about 1.1 MB each second. That is
 9 Mbit/s of your upload at home, and 4 GB in one hour on the phone. If your

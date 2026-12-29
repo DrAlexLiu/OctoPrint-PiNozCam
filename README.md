@@ -1,8 +1,8 @@
 # OctoPrint-PiNozCam
 
-<p align="center"><strong>🔎 Detect failures. 📱 Check your printer. ⏸️ Pause or stop from your phone.</strong></p>
-<p align="center">AI failure detection and phone control for OctoPrint.<br>
-The AI runs on your own board. There is no subscription.</p>
+<p align="center"><strong>🔎 AI sees the failure. 🔔 Your phone tells you. 🌍 Your printer is with you, anywhere.</strong></p>
+<p align="center">Three features in one OctoPrint plugin.<br>
+<strong>Free. Open source. Privacy first.</strong> No subscription and no PiNozCam account.</p>
 
 <div align="center">
   <img src="assets/images/failure_detection1.jpg" alt="PiNozCam detecting a print failure" width="40%">
@@ -16,62 +16,143 @@ The AI runs on your own board. There is no subscription.</p>
   <a href="https://discord.gg/gv4tKJ2ZKr"><img src="https://img.shields.io/discord/1158238902197424251.svg?label=Discord&amp;logo=discord&amp;logoColor=ffffff&amp;color=7389D8&amp;labelColor=555555" alt="Join Discord"></a>
 </p>
 
-PiNozCam watches your print through the camera of OctoPrint. When the AI sees a
-failure, PiNozCam shows it and can send you an alert. It can also pause or stop
-the print. PiNozCam uploads no picture for the AI. Optional parts can send
-pictures: see [Private by default](#-private-by-default).
+| 🔎 [**AI failure detection**](#-1-ai-failure-detection) | 🔔 [**Alerts and control**](#-2-alerts-and-control-on-your-phone) | 🌍 [**Remote access**](#-3-remote-access-your-octoprint-from-anywhere) |
+|---|---|---|
+| The AI watches each print through your camera | Telegram, Discord and Home Assistant | Your whole OctoPrint from anywhere |
+| It runs on your own board, not in a cloud | Each alert can show the picture of the failure | In a browser, and in iPhone and Android apps |
+| It can alert you, pause or stop the print | Check, pause or stop the print from the chat | HD live video at 20 fps, all day |
 
-| 🔎 **AI failure detection** | 📱 **Control from your phone** |
-|---|---|
-| The AI checks the camera pictures during a print | Press **Check** in Telegram or Discord |
-| It shows each failure with a box | See the camera picture and the printer status |
-| You select the sensitivity | Mute alerts, pause or resume the print |
-| You select alert, pause or stop | Stop the print after one confirmation |
+**Why it is free:** the AI runs on your board, and remote access runs in your own
+free Cloudflare account. There is no PiNozCam server that somebody must pay for.
+You get every feature, for as many printers as you have.
 
-## 📱 Your printer, in your pocket
+**Privacy first:** PiNozCam collects no statistics. The AI sends no picture
+anywhere. Alerts and remote access are off until **you** turn them on
+([details](#-private-by-default)).
 
-Connect Telegram or Discord. You then get failure alerts on your phone and can
-control the print from the chat.
+## 🔎 1. AI failure detection
 
-| Telegram | Discord |
-|---|---|
-| <img src="assets/images/telegram_remote_control.jpg" alt="Telegram remote printer monitor and control" width="360"> | <img src="assets/images/discord_notification.jpg" alt="Discord remote printer monitor and control" width="360"> |
+PiNozCam checks the pictures of your OctoPrint camera during a print. When the AI
+sees spaghetti, it shows the failure with a box. **You** decide what happens then:
+only an alert, a pause or a stop.
 
-- 🔍 **Check** shows the current camera picture and the printer status.
-- 🔇 **Mute / Unmute** stops the alerts for this print and starts them again.
-- ⏸️ **Pause / Resume** and 🛑 **Stop** ask for a confirmation first.
-- 🚨 **Failure alert** shows the picture that the AI checked, with its boxes.
-- 🖨️ **Several printers** can use one chat.
-- 🔗 A [**Custom Webhook**](docs/notifications.md#custom-webhook) sends the alerts
-  to Home Assistant, Node-RED, n8n or your own server.
-
-Setup guide: [docs/notifications.md](docs/notifications.md)
-
-**Your whole OctoPrint from anywhere** (optional). PiNozCam can give your
-printer a fixed web address. You open it in a browser or in the phone apps
-OctoApp, OctoPod, Polymer and Printoid. It uses your own free Cloudflare
-account. You change nothing in your router.
-
-Setup guide: [docs/remote-access.md](docs/remote-access.md)
-
-## ✨ Why PiNozCam
-
-- **The AI needs no account and costs nothing.** PiNozCam collects no
-  statistics.
-- **A small board is enough.** PiNozCam runs on a Raspberry Pi 5 with 1 GB and
-  on a Raspberry Pi Zero 2 W with 512 MB.
+- **A small board is enough.** It runs on a Raspberry Pi 5 with 1 GB and on a
+  Raspberry Pi Zero 2 W with 512 MB.
 - **It uses the NPU, the GPU or the CPU** of your board. It selects the right
   one itself.
-- **It works with the camera of OctoPrint.**
+- **Five sensitivity levels**, from strictest to loosest.
 - **Undetect Zones** hide things that confuse the AI, such as bed clips,
   cables and logos.
 - **It leaves CPU time for the print.** You can limit how many CPU cores the AI
   uses and how often it checks.
 
+How to find a good sensitivity:
+[docs/detection-and-tuning.md](docs/detection-and-tuning.md)
+
 > **Important:** PiNozCam helps you, but it is not a safety system. It can miss
 > a failure, and it can send a false alert. Start with **Alert only** and watch
 > some prints. Then decide if PiNozCam can pause or stop a print. Do not leave a
 > printer alone only because PiNozCam is on.
+
+## 🔔 2. Alerts and control on your phone
+
+| <img src="assets/images/logo-telegram.svg" alt="" width="22">&nbsp;Telegram | <img src="assets/images/logo-discord.svg" alt="" width="22">&nbsp;Discord |
+|:---:|:---:|
+| <img src="assets/images/telegram_remote_control.jpg" alt="Telegram remote printer monitor and control" width="360"> | <img src="assets/images/discord_notification.jpg" alt="Discord remote printer monitor and control" width="360"> |
+
+**In Telegram and Discord:**
+
+- 🚨 **Failure alert** shows the picture that the AI checked, with its boxes.
+- 🔍 **Check** shows the current camera picture and the printer status.
+- 🔇 **Mute / Unmute** stops the alerts for this print and starts them again.
+- ⏸️ **Pause / Resume** and 🛑 **Stop** ask for a confirmation first.
+- 🖨️ **Several printers** can use one chat.
+
+**In <img src="assets/images/logo-home-assistant.svg" alt="" width="20">&nbsp;Home Assistant:**
+the [**Custom Webhook**](docs/notifications.md#custom-webhook) sends each alert,
+with its picture if you want, to your automations. It also works with Node-RED,
+n8n and your own server.
+
+Setup guide: [docs/notifications.md](docs/notifications.md)
+
+## 🌍 3. Remote access: your OctoPrint from anywhere
+
+Your printer gets its own fixed `https` address. Open it at work, on the train or
+on holiday. You see your **whole OctoPrint**: camera, temperatures, files,
+G-code viewer and all your plugins. You can also upload G-code files of up to
+100 MB and start a print. Several printers can share one gateway, and each has
+its own address and login.
+
+**You need no VPN, no domain, no open port in your router and no bank card.**
+
+### 📱 Works with the apps you know
+
+**iPhone**
+
+| [OctoApp](https://apps.apple.com/us/app/octoapp-for-octoprint-klipper/id1658133862) | [OctoPod](https://apps.apple.com/us/app/octopod-for-octoprint/id1412557625) (open source) | [Polymer](https://apps.apple.com/us/app/polymer-octoprint-3d-printing/id1260531874) |
+|:---:|:---:|:---:|
+| <img src="assets/images/app-octoapp-iphone.jpg" alt="OctoApp on an iPhone shows the printer through PiNozCam remote access" width="250"> | <img src="assets/images/app-octopod-iphone.jpg" alt="OctoPod on an iPhone shows the printer through PiNozCam remote access" width="250"> | <img src="assets/images/app-polymer-iphone.jpg" alt="Polymer on an iPhone shows the printer through PiNozCam remote access" width="250"> |
+
+**Android**
+
+| [Printoid](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.premium) | Printoid, live video at 20 fps | [OctoRemote](https://play.google.com/store/apps/details?id=com.kabacon.octoremote) |
+|:---:|:---:|:---:|
+| <img src="assets/images/app-printoid-android.jpg" alt="Printoid on Android shows the printer through PiNozCam remote access" width="250"> | <img src="assets/images/app-printoid-video-android.jpg" alt="Printoid on Android shows live video at 20 fps" width="250"> | <img src="assets/images/app-octoremote-android.jpg" alt="OctoRemote on Android shows the printer through PiNozCam remote access" width="250"> |
+
+| App | Phone | Get it | Price of the app |
+|---|---|---|---|
+| **OctoPod** | iPhone | [App Store](https://apps.apple.com/us/app/octopod-for-octoprint/id1412557625) · [source code](https://github.com/gdombiak/OctoPod) | free, **open source** |
+| **OctoApp** | iPhone, Android | [App Store](https://apps.apple.com/us/app/octoapp-for-octoprint-klipper/id1658133862) · [Google Play](https://play.google.com/store/apps/details?id=de.crysxd.octoapp) | free, some extras cost money |
+| **Polymer** | iPhone | [App Store](https://apps.apple.com/us/app/polymer-octoprint-3d-printing/id1260531874) | free |
+| **OctoRemote** | Android | [Google Play](https://play.google.com/store/apps/details?id=com.kabacon.octoremote) | free, some extras cost money |
+| **Printoid Premium** | Android | [Google Play](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.premium) | costs money |
+
+Other people make these apps. You need no app: the browser of every phone, tablet
+or computer works too.
+
+### 🎥 HD live video, no paid plan
+
+| Video of one camera | Free time each day |
+|---|---|
+| **20 fps**, HD (1280x720), the default | **about 28 hours: all day and all night** |
+| **30 fps**, HD (1280x720) | **about 18 hours** |
+| **Direct video (WebRTC)** | the video uses nothing of the daily limit |
+
+These times are for one viewer and Cloudflare's free plan. One view has no time
+limit. A second viewer or a second printer uses the same daily limit.
+
+**Direct video (WebRTC)** goes straight from your board to you, not through
+Cloudflare. It needs much less data. It works in the browser and in the paid
+version of OctoApp, if your camera runs with camera-streamer. When the direct way
+does not work, you see the normal video
+([details](docs/camera.md#direct-video-through-remote-access)).
+
+### 🔐 Safe login, and you see who is connected
+
+- **The PiNozCam tab shows who is connected** right now, for example
+  "Printoid" or "Chrome · Mac +2".
+- **Two locks:** the address has its own login name and password. Behind it is
+  the login of your OctoPrint.
+- **New password** logs out all browsers and apps at once.
+- **Turn off after** ends remote access after some minutes, hours or days.
+- **Your own account:** the gateway is a small program in your own Cloudflare
+  account. The way to it and from it is encrypted. Cloudflare itself can read the
+  data, so this is not end-to-end encryption
+  ([details](docs/remote-access.md#privacy)).
+
+### 🛠️ Set it up once
+
+1. Make a free account at [Cloudflare](https://dash.cloudflare.com/sign-up).
+2. In OctoPrint open **Settings → PiNozCam → Remote Control**. Open the link
+   **Cloudflare API Token** and make a token with the permission
+   **Developer → Workers → Admin**.
+3. Select **Enable Remote Access**, paste the token and press **Lock**.
+4. Press **Test**, then **Save this printer and test**. Wait for four check
+   marks.
+5. Scan the **QR code** with your phone, or copy the address into your app.
+
+Every step, and what to enter in each app:
+[docs/remote-access.md](docs/remote-access.md)
 
 ## 🧩 Supported platforms
 
@@ -215,8 +296,17 @@ PiNozCam adds its own tab to OctoPrint. The settings are under
   <img src="assets/images/tab.jpg" alt="PiNozCam tab in OctoPrint" width="629">
 </p>
 
+**Everything is fine.** The status shows the AI, the board temperature, Telegram,
+Discord and who is connected:
+
 <p align="center">
-  <img src="assets/images/screenshot.jpg" alt="PiNozCam status panel in OctoPrint" width="520">
+  <img src="assets/images/status.png" alt="PiNozCam status: the AI watches the print, Telegram and Discord are on, three viewers are connected" width="629">
+</p>
+
+**A failure.** The bar is red, and **Recent detections** shows what the AI saw:
+
+<p align="center">
+  <img src="assets/images/status-failure.png" alt="PiNozCam status with a detected failure and pictures of the last detections" width="629">
 </p>
 
 ## 📖 License
