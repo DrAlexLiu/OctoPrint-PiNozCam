@@ -137,6 +137,9 @@ address that the program is in your network:
 - a name that ends in `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`,
   `.fritz.box` or `.ts.net`
 
+A name must also lead to a private IP address. If it leads out of your network,
+PiNozCam does not send the alert, and **Test webhook** tells you so.
+
 ### What the message contains
 
 PiNozCam sends a JSON object in UTF-8, with `Content-Type: application/json`:
@@ -525,6 +528,10 @@ these things go to that service:
 
 If there is no camera, PiNozCam sends a drawn picture in its place.
 
+A connection test sends its message at once, also when you did not save the
+settings or when the channel is off. In these two cases only an administrator of
+OctoPrint can start it.
+
 The **webhook** gets the alerts, the connection test and the other messages of
 this table, but no **Check** and no first message. They go only to the address
 that you enter, with [these data](#what-the-message-contains). They have a
@@ -549,8 +556,10 @@ Microsoft (Edge).
   notification, unless you selected **Send Picture Link**. Then the notification
   has the [link](#a-link-to-the-picture), and your device loads the picture from the
   gateway.
-- The list of devices is on your board. The gateway keeps only the key that signs
-  the messages.
+- The list of devices is on your board. With each notification the board gives the
+  gateway the address of the device at its push service, and the public key of the
+  device. The gateway uses them for this message and does not keep them. It keeps
+  only the key that signs the messages.
 - A locked phone can show the text of a notification. You can change this in the
   settings of the phone.
 

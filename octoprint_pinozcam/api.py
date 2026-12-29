@@ -314,6 +314,10 @@ class ApiMixin:
             frame_boxes = []
             frame_severity = None
             frame_alarming = False
+        may_watch = self._may_watch()
+        if not may_watch:
+            # The state is for every logged-in user, the camera is not.
+            frame_id, frame_boxes = "", []
         with self.lock:
             failure_count = self.count
             # Newest first, without the JPEGs -- the list is polled once a
@@ -368,7 +372,7 @@ class ApiMixin:
             # null hides the Live Camera toggle. Cheap enough to resolve
             # per poll: attribute reads plus one walk over the webcam
             # registry.
-            "stream": self._stream_info(),
+            "stream": self._stream_info() if may_watch else None,
             "failureCount": failure_count,
             "aiStatus": "ON" if ai_on else "OFF",
             "telegramStatus": "ON" if self.telegram_server_running else "OFF",
@@ -447,9 +451,8 @@ class ApiMixin:
     def frame_jpg(self):
         """The picture /check describes, as plain JPEG bytes.
 
-        Not behind _require_control(), and neither is /check: every
-        logged-in user may see the live view. The blueprint's default
-        protection still applies.
+        Not behind _require_control(), and neither is /check: whoever may
+        watch OctoPrint's webcam may see the live view (_may_watch).
 
         Caching: the ETag names the frame. An analysis ?fid= that is no
         longer current gets a 404, never a silently different frame --
@@ -458,6 +461,8 @@ class ApiMixin:
         set_etag/if_none_match rather than raw headers, so the quoting is
         RFC form and a client's `If-None-Match: "a17"` matches.
         """
+        if not self._may_watch():
+            return self._not_permitted()
         etag, jpeg = self._current_frame_jpeg(flask.request.args.get("fid"))
         if etag is None:
             return Response(status=404)
@@ -473,10 +478,12 @@ class ApiMixin:
     def live_mask(self):
         """The Undetect Zone for the WebRTC live view to draw over the video.
 
-        Same audience as /frame.jpg (no _require_control()): the snapshot
-        that route serves already shows this mask painted in. Fetched by
-        the tab only when /check's stream.maskId changes.
+        Same audience as /frame.jpg: the snapshot that route serves already
+        shows this mask painted in. Fetched by the tab only when /check's
+        stream.maskId changes.
         """
+        if not self._may_watch():
+            return self._not_permitted()
         mask_id, data = self._live_mask()
         cells = ""
         if mask_id:
@@ -680,7 +687,8 @@ class ApiMixin:
                      "webhookPictureLink": bool(self.webhook_picture_link),
                      "customSnapshotURL": self.custom_snapshot_url or ""}
             enabled = {"telegram": bool(self.enable_telegram),
-                       "discord": bool(self.enable_discord)}
+                       "discord": bool(self.enable_discord),
+                       "webhook": bool(self.enable_webhook)}
         for flag in ("webhookPicture", "webhookPictureLink"):
             if flag in posted:
                 posted[flag] = settings_schema.parse_bool(
@@ -690,11 +698,16 @@ class ApiMixin:
         use = dict(saved, **posted)
         # The settings page posts every field, edited or not. Only a value
         # that differs from the saved one is a draft, and a draft needs
-        # ADMIN. That is all this set decides; which client sends is
-        # decided by _running_bot_for().
+        # ADMIN. So does a channel that is switched off: nobody else sends
+        # anything there. That is all this set decides; which client sends
+        # is decided by _running_bot_for().
         draft = {name: value for name, value in posted.items()
                  if value != saved[name]}
-        denied = self._require_admin_for_draft(draft)
+        off = {name for name, target in (("telegram", "telegramBotToken"),
+                                         ("discord", "discordBotToken"),
+                                         ("webhook", "webhookURL"))
+               if wanted in ("", name) and use[target] and not enabled[name]}
+        denied = self._require_admin_for_draft(off.union(draft))
         if denied is not None:
             return denied
 
@@ -1377,7 +1390,8 @@ class ApiMixin:
         return None
 
     def _require_admin_for_draft(self, draft):
-        """Refuse a draft-credential test unless the caller is an admin.
+        """Refuse a test of unsaved values, or of a channel that is off,
+        unless the caller is an admin.
 
         Returns a 403 Response to return, or None to continue.
 
@@ -1395,13 +1409,13 @@ class ApiMixin:
             # same fail-closed choice _require_control makes.
             pass
         self._logger.warning(
-            "Refusing a draft settings test from a non-admin caller "
-            "(fields: %s).", ", ".join(sorted(draft)))
+            "Refusing a test of unsaved values or of a channel that is off "
+            "from a non-admin caller (%s).", ", ".join(sorted(draft)))
         return Response(
             json.dumps({
                 "ok": False,
-                "message": "Testing unsaved values needs an administrator. "
-                           "Save the settings first, then test."}),
+                "message": "Only an administrator can test unsaved values "
+                           "or a channel that is switched off."}),
             status=403, mimetype="application/json")
 
     def _require_control(self):
@@ -1427,9 +1441,25 @@ class ApiMixin:
                     return None
             except Exception:
                 pass
+        return self._not_permitted()
+
+    @staticmethod
+    def _not_permitted():
         return Response(
             json.dumps({"error": "not permitted"}),
             status=403, mimetype="application/json")
+
+    @staticmethod
+    def _may_watch():
+        """If the caller may see the camera: OctoPrint's webcam permission,
+        or this plugin's own, which shows the pictures of the alerts too."""
+        for name in ("WEBCAM", "PLUGIN_PINOZCAM_CONTROL", "ADMIN"):
+            try:
+                if getattr(Permissions, name).can():
+                    return True
+            except Exception:                               # noqa: BLE001
+                continue            # not resolvable: it opens nothing
+        return False
 
     def get_additional_permissions(self):
         """A permission for the endpoints that see or change things.

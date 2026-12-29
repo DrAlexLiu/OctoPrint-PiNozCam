@@ -777,6 +777,12 @@ CAMERA_RESPONSE_HEADERS = {
     "last-modified",
     "x-timestamp",
 }
+# A camera that answers with a page, or with an SVG picture that has a script:
+# opened by its alias, it must not act as OctoPrint, whose origin it is on.
+CAMERA_GUARD = [
+    ["X-Content-Type-Options", "nosniff"],
+    ["Content-Security-Policy", "sandbox allow-scripts"],
+]
 # --web-front auto (WebFronts): a relative camera URL ("/webcam/?action=stream",
 # OctoPi's default) is fetched from this port on 127.0.0.1 -- OctoPi's haproxy,
 # which serves /webcam/ next to OctoPrint; nginx on hosts that front OctoPrint
@@ -4142,6 +4148,7 @@ class Board:
                 )
             if camera is not None:
                 out = [[k, v] for k, v in res.getheaders() if k.lower() in CAMERA_RESPONSE_HEADERS]
+                out += CAMERA_GUARD
             else:
                 out = [[k, v] for k, v in res.getheaders() if k.lower() not in DROP_RESPONSE]
                 if prefix:

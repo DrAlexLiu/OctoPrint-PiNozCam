@@ -83,6 +83,9 @@ The tab shows pictures instead of video when:
 The Undetect Zone is black in the pictures and in the video. The AI does not use
 the video. When you leave the tab, the video stops.
 
+A user of OctoPrint sees the camera only with OctoPrint's permission **Webcam**. The
+groups **Operator** and **Read-only Access** have it.
+
 ### WebRTC video at home
 
 Some systems, for example new versions of OctoPi, can run the program
@@ -119,7 +122,7 @@ pass Cloudflare. You set up nothing for it.
 - On an iPhone in low power mode the line says **Tap here for direct video**.
 - Direct video needs much less data: on a CM4 with 1280x720 it was 0.5 Mbit/s,
   and about 3 Mbit/s with MJPEG.
-- You must be logged in to OctoPrint as a user who can see the webcam.
+- You must be logged in to OctoPrint as a user with the permission **Webcam**.
 - At most 4 viewers can have direct video at the same time.
 
 **What the viewer learns:** the public address of your home, and the addresses

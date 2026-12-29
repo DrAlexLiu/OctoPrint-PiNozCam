@@ -45,8 +45,6 @@ import socket
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
 
 import flask
 import octoprint.plugin
@@ -54,7 +52,7 @@ from flask import Response
 
 from .gateway import board_process
 from .gateway import control as gateway_control
-from .gateway.cloudflare import GatewayError
+from .gateway.cloudflare import GatewayError, urllib_transport
 from .remote_pictures import RemotePicturesMixin
 
 API = "https://api.cloudflare.com/client/v4"
@@ -1316,15 +1314,12 @@ def _cloudflare(token, method, path, body=None):
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(API + path, data=data, method=method, headers=headers)
+    # Follows no redirect: the token goes to Cloudflare's API only.
+    status, _headers, answer = urllib_transport(method, API + path, headers, data, 30)
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as exc:
-        try:
-            return json.load(exc)
-        except ValueError:
-            raise _CloudflareError("Cloudflare answered HTTP %s" % exc.code) from exc
+        return json.loads(answer)
+    except ValueError:
+        raise _CloudflareError("Cloudflare answered HTTP %s" % status) from None
 
 
 def _cloudflare_usage(token, script):

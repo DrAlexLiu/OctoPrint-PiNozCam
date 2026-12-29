@@ -85,7 +85,8 @@ def webhook_url_error(value):
         # .port raises ValueError for anything but a port number. requests
         # ends the host at a backslash, urlsplit does not.
         valid = (parts.scheme in ("http", "https") and parts.hostname
-                 and parts.port != 0 and "\\" not in parts.netloc
+                 and parts.port != 0
+                 and not re.search(r"[\\\s]", parts.netloc)
                  and (parts.scheme == "https"
                       or re.match(HOME_HOST, parts.hostname)))
     except ValueError:

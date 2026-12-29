@@ -339,10 +339,10 @@ remote access.
 **If the camera picture is what matters most to you, use direct video (WebRTC).**
 Your board encrypts the video and sends it straight to you. It does not go through
 Cloudflare. It needs a camera with camera-streamer
-([direct video](camera.md#direct-video-through-remote-access)). If the direct way
-does not work, you see the normal video, which goes through Cloudflare. On the
-PiNozCam tab the line **Live video, direct from the printer** tells you that the
-video is direct.
+([direct video](camera.md#direct-video-through-remote-access)). The first picture,
+and the normal video when the direct way does not work, go through Cloudflare. On
+the PiNozCam tab the line **Live video, direct from the printer** tells you that
+the video is direct.
 
 - Your board opens the connection to Cloudflare. No port of your home network
   is open for it.
@@ -375,6 +375,9 @@ video is direct.
   minute. After five more the wait is 5 minutes, then 15 and 60 minutes, 4
   hours, and one day. A new password ends every wait. A passkey works during a
   wait.
+- The gateway also counts the wrong passwords of all visitors together. After 50
+  of them everybody waits, but not from a network where somebody logged in during
+  the last 30 days.
 - A browser stays logged in at the gateway for about a week.
 - With direct video the viewer learns the public address of your home and the
   addresses of your board.

@@ -340,8 +340,8 @@ data leave your network only when **you** turn on one of these:
   [Details](docs/remote-access.md#privacy)
   - **If the camera picture is what matters most to you, use direct video
     (WebRTC).** Your board encrypts the video and sends it straight to you. It does
-    not go through Cloudflare. If the direct way does not work, you see the normal
-    video, which goes through Cloudflare.
+    not go through Cloudflare. The first picture, and the normal video when the
+    direct way does not work, go through Cloudflare.
 
 Keep the bot tokens, the webhook URL, the Cloudflare token and the remote
 password secret.

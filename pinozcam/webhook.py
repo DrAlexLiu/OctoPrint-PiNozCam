@@ -9,6 +9,7 @@ format of the message and the transport.
 """
 
 import base64
+import ipaddress
 import json
 import logging
 import re
@@ -16,6 +17,7 @@ import socket
 from datetime import datetime
 from http.client import responses
 from io import BytesIO
+from urllib.parse import urlsplit
 
 import requests
 
@@ -39,7 +41,10 @@ class _HideAddress(logging.Filter):
     address in its warning about an answer with a malformed header."""
 
     def filter(self, record):
-        record.msg, record.args = credentials.redact(record.getMessage()), ()
+        text = record.getMessage()
+        hidden = credentials.redact(text)
+        if hidden != text:
+            record.msg, record.args = hidden, ()
         return True
 
 
@@ -86,10 +91,27 @@ def jpeg(image):
         image = image.resize((image.width * 3 // 4, image.height * 3 // 4))
 
 
+def _leads_home(url):
+    """If the host of this address has an address that the internet does not
+    route: a private one, or the 100.64.0.0/10 of a VPN. One is enough: at home
+    a name often has a public IPv6 address besides it."""
+    parts = urlsplit(url)
+    for info in socket.getaddrinfo(parts.hostname, parts.port or 80,
+                                   type=socket.SOCK_STREAM):
+        address = ipaddress.ip_address(info[4][0].partition("%")[0])
+        if not (getattr(address, "ipv4_mapped", None) or address).is_global:
+            return True
+    return False
+
+
 def send(url, payload, image=None):
     """POST `payload` to `url`, with the picture `image` if there is one: a
     PIL image, or the bytes of its jpeg(). Raises WebhookError unless the
     answer is a 2xx. The answer's body is not read.
+
+    http:// does not encrypt. credentials.webhook_url_error() lets it through
+    only for a host that looks like one of the own network; here the name must
+    also lead there, and no proxy gets the message.
 
     TIMEOUT counts from one received byte to the next: a server that sends
     its answer byte by byte can hold a call for longer.
@@ -108,9 +130,16 @@ def send(url, payload, image=None):
         # As urllib3 writes it, percent-encoded.
         credentials.hide_webhook_url(
             requests.Request("POST", url).prepare().url)
-        with requests.post(url, data=body, headers=headers, timeout=TIMEOUT,
-                           allow_redirects=False, stream=True) as response:
-            problem = _status_problem(response.status_code)
+        plain = url[:5].lower() == "http:"
+        if plain and not _leads_home(url):
+            problem = ("The name in the address leads out of your network. "
+                       "Use an address with https://.")
+        else:
+            with requests.post(
+                    url, data=body, headers=headers, timeout=TIMEOUT,
+                    proxies={"http": None, "all": None} if plain else None,
+                    allow_redirects=False, stream=True) as response:
+                problem = _status_problem(response.status_code)
     except Exception as exc:                            # noqa: BLE001
         problem = _describe(exc)
     # Raised here, so that it does not carry the error with the address.

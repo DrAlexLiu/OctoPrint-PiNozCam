@@ -297,7 +297,7 @@ SETTINGS = (
             strip="ends", secret=True, detection=False),
     Setting("enableWebhook", "enable_webhook", bool, default=False,
             detection=False),
-    Setting("webhookURL", "webhook_url", str, default="", strip="all",
+    Setting("webhookURL", "webhook_url", str, default="", strip="ends",
             secret=True, detection=False,
             note="whoever has the address can start the automation behind it"),
     Setting("webhookPicture", "webhook_picture", bool, default=False,
