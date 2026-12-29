@@ -4,7 +4,9 @@
 
 This part is optional. It gives your printer a fixed web address, for example
 `https://pinozcam.your-name.workers.dev/my-printer`. There you can open your
-whole OctoPrint from anywhere, in a browser or in a phone app. You need no
+whole OctoPrint from anywhere, in a browser or in a phone app. `your-name` is the
+name of your Cloudflare account ([step 3](#step-3-lock)), and `my-printer` is the
+name of this printer ([step 4](#step-4-name-login-and-password)). You need no
 domain and no VPN, and you change nothing in your router.
 
 Cloudflare is a company that runs computers all over the world. PiNozCam puts a

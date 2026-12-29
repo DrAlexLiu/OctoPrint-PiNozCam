@@ -85,6 +85,22 @@ its own address and login.
 
 **You need no VPN, no domain, no open port in your router and no bank card.**
 
+### 🔗 An address that you can remember
+
+```text
+https://pinozcam.your-name.workers.dev/my-printer
+```
+
+| Part | What it is |
+|---|---|
+| `pinozcam` | always the same |
+| `your-name` | the name of your Cloudflare account. You choose it once |
+| `my-printer` | the name of this printer. You choose it in the settings |
+
+A second printer has the same address with another last part, for example
+`/garage` and `/office`. The address stays the same after a restart and when your
+internet provider gives you a new number.
+
 ### 💪 Why this way is better for a printer
 
 - **No extra app.** Every browser works, and so does your OctoPrint app. A VPN such
