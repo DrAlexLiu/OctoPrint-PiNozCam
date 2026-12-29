@@ -76,7 +76,11 @@ The cloud and the board cannot change at the same moment. Thus the board writes
   same version is not sufficient.
 - The passkeys do not depend on this number. They belong to the `cookieKey` of
   the record. A new password or login name gets a new key. A new printer name
-  keeps the key.
+  keeps the key. The gateway keeps the passkeys for the installation, not for the
+  printer name. So a rename does not copy them.
+- An older PiNozCam did not keep the `cookieKey`. The board gets it back from the
+  gateway, but only with the right login and password. Without this proof, the
+  board does not rename the printer.
 - After a restart, and when a user opens the settings, the board asks the gateway
   first. If the gateway has the noted login, the board finishes the change.
 - If the board cannot write this file, it sends nothing.
@@ -84,8 +88,13 @@ The cloud and the board cannot change at the same moment. Thus the board writes
   the gateway has a newer login, or does not show the login that was saved last,
   the board does not rename the printer. If a rename fails, the board puts the
   old name back only when no newer login came.
-- A restored backup can be from before a rename. The gateway then has the same
-  login (`loginId`) under a later name. The board takes this name first.
+- A rename claims the new name and the old name. Then no other printer can take
+  the old name for 10 minutes, and the board can put it back.
+- A restored backup can be from before a rename. If the gateway has the same login
+  (`loginId`) under a later name, the board takes this name. If it has another
+  login, the user saves a new password. If another printer has the old name now,
+  the board saves the password under the later name.
+- An answer counts only if it comes within the time that the board waits.
 - A gateway of before build 11 does not say which login it has. A Save and a
   rename update it first.
 

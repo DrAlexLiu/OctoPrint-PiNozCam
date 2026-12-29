@@ -12,7 +12,7 @@
 //
 // A right answer brings the gate cookie (auth.ts), as the password does in
 // the browser's own dialog. OctoPrint's login comes after it, as always.
-import { basicMatches, gateCookieHeader } from "./auth.ts";
+import { basicMatches, boardKeyOk, gateCookieHeader } from "./auth.ts";
 import type { Env } from "./env.ts";
 import { addressKey } from "./guard.ts";
 import { printerStub } from "./manage.ts";
@@ -64,11 +64,13 @@ interface Asked {
   from: string;
   now: number;
   body: Record<string, unknown>;
+  // The printer's own board asks (its key is there).
+  board: boolean;
 }
 
 // The password goes the way of every other login: one count of wrong ones
 // (guard.ts), and while an address waits the right one gets the same answer.
-async function password({ env, rec, who, from, now, body }: Asked): Promise<Response> {
+async function password({ env, rec, who, from, now, body, board }: Asked): Promise<Response> {
   const { login, password: word } = body;
   if (typeof login !== "string" || typeof word !== "string" || login.length + word.length > 512) return refused(400, "malformed");
   const auth = "Basic " + btoa(String.fromCharCode(...new TextEncoder().encode(`${login}:${word}`)));
@@ -86,7 +88,12 @@ async function password({ env, rec, who, from, now, body }: Asked): Promise<Resp
   }
   if ("problem" in answer) return answer.problem === "outdated" ? refused(403, "wrong") : gone();
   // Whoever typed the password may add a passkey, for as long as the challenge holds.
-  return letIn(rec, now, { challenge: await newChallenge(rec, "create", now), user: await userHandle(rec), passkeys: answer.passkeys });
+  return letIn(rec, now, {
+    challenge: await newChallenge(rec, "create", now), user: await userHandle(rec), passkeys: answer.passkeys,
+    // The board of a PiNozCam that did not keep it gets the key of its login
+    // back: with it a new printer name keeps the passkeys (control.py).
+    ...(board ? { cookieKey: rec.cookieKey } : {}),
+  });
 }
 
 async function passkey({ env, rec, who, url, from, now, body }: Asked): Promise<Response> {
@@ -132,6 +139,6 @@ export async function loginStep(request: Request, env: Env, rec: ActiveRecord, r
   const now = Math.floor(Date.now() / 1000);
   return action({
     env, rec, url, now, body: body as Record<string, unknown>, from: addressKey(h.get("CF-Connecting-IP")),
-    who: await ownerOf(rec, url.hostname),
+    who: await ownerOf(rec, url.hostname), board: boardKeyOk(request, rec),
   });
 }

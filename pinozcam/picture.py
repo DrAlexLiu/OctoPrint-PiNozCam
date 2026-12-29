@@ -246,7 +246,8 @@ class FramePictureSink(PictureSink):
                     or epoch != buf.epoch):
                 return False
             accepted = core._put_and_publish(
-                buf, image, score, picture.captured_at, epoch, input=input)
+                buf, image, score, picture.captured_at, epoch, input=input,
+                began_at=picture.began_at)
             if accepted and (scored is None or shares_core):
                 self._last_accepted_at = time.monotonic()
             return accepted

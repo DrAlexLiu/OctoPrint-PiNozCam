@@ -213,6 +213,7 @@ class LifecycleMixin:
 
     def _notify_print_lost(self, file, error, progress):
         """Tell every medium the platform lost the printer mid-print."""
+        file = file or getattr(self, "print_file", None)
         # Truncated: it is the firmware's own string and goes into a chat.
         error = str(error or "").strip()
         where = ""
@@ -231,7 +232,7 @@ class LifecycleMixin:
                              "user. error=%r progress=%r", error[:200],
                              progress)
         self._print_lost = (getattr(self, "print_serial", 0), text,
-                            1 + TELL_AGAIN_ROUNDS)
+                            1 + TELL_AGAIN_ROUNDS, file)
         self._tell_print_lost()
 
     def _tell_print_lost(self):
@@ -239,16 +240,17 @@ class LifecycleMixin:
         again after each pause (NotifyMixin._tell_later): no detection runs
         that could repeat it. It ends with the next print, or when it has
         gone often enough."""
-        serial, text, left = self._print_lost
+        serial, text, left, file = self._print_lost
         if serial != getattr(self, "print_serial", 0) or not left:
             return
-        self._print_lost = (serial, text, left - 1)
+        self._print_lost = (serial, text, left - 1, file)
         if self.alerts_muted:
             # Not kept for Unmute: the print is over.
             self.notify_all(text, buttons=True, wait=False,
                             event="printer_lost")
         else:
-            self._notify_lasting(text, self._tell_print_lost, "printer_lost")
+            self._notify_lasting(text, self._tell_print_lost, "printer_lost",
+                                 file=file)
 
     # Total time core_shutdown may take. Platforms run shutdown hooks in
     # sequence, and on a Pi a slow shutdown is one the user power-cycles

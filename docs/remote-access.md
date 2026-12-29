@@ -241,7 +241,8 @@ open the login page.
 
 - A printer keeps at most 10 passkeys. Each printer has its own.
 - The password still works. If you lose the device, log in with the password.
-- A passkey has no end date. It stays when you rename the printer.
+- A passkey has no end date. It stays when you rename the printer. If this
+  printer's board has an older PiNozCam than the gateway, update PiNozCam first.
 - A new password, a new login name and **Unlock** remove all passkeys of the
   printer. A new `workers.dev` name makes them useless.
 - Your device can still show an old passkey. Delete it in the Passwords app of
@@ -275,6 +276,9 @@ Names, logins and addresses stay. Open pages sometimes connect again.
 
 The old address stops working. Login name, password and passkeys stay. If the new name is
 taken, the old one stays in use.
+
+If you restore a backup of OctoPrint from before a rename, the printer keeps the
+name that it has on the gateway. Open **Remote Control** in the settings one time.
 
 ## Remove it: Unlock
 

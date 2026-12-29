@@ -134,6 +134,8 @@ class PrinterState:
            CONNECTING, DISCONNECTED, ERROR, UNKNOWN)
     # A job exists that pause/resume/stop can act on.
     ACTIVE = (PRINTING, PAUSING, PAUSED, RESUMING)
+    # They say something of a job, and the others of the printer alone.
+    OF_A_JOB = (*ACTIVE, FINISHING)
 
 
 class PrintEvent:
@@ -193,25 +195,28 @@ def same_job(a, b):
     within one job (PrintFile.on_printer). Nothing known is no difference:
     a reading that failed does not switch the detection's action off, and an
     event without a file is the open print's. A chat's request needs more
-    (NotifyMixin._is_print).
+    (NotifyMixin._is_print). The paths tell files apart if both are known.
     """
     if a is None or b is None:
         return True
     stores = {a.on_printer, b.on_printer} - {None}
     if len(stores) > 1:
         return False
-    if (a.path or a.name) == (b.path or b.name):
+    if a.path == b.path if a.path and b.path else a.name == b.name:
         return True
     return None if stores == {True} else False
 
 
 def other_job(expected, current):
     """The PrintFile `current`, which the platform shows, when it is another
-    job than `expected`; else None. A start of unknown storage may be any
-    (DetectMixin._platform_job_moved)."""
-    if expected is None or expected.on_printer is None:
+    job than `expected`; else None. A start of unknown storage can be on the
+    printer's own, whose firmware opens other files, but not a file that the
+    platform feeds (DetectMixin._platform_job_moved)."""
+    if same_job(expected, current) is not False:
         return None
-    return current if same_job(expected, current) is False else None
+    if expected.on_printer is None and current.on_printer is not False:
+        return None
+    return current
 
 
 def shows_other_job(file, shown):
@@ -220,9 +225,12 @@ def shows_other_job(file, shown):
 
     For a message, so stricter than other_job, which is for a printer action:
     a message can leave out what is not certain. Two names on a storage that
-    nobody knows are two prints here. Two on the printer's own are not: its
-    firmware opens files within one job.
+    nobody knows are two prints here, and so is a job without a file. Two on
+    the printer's own are not: its firmware opens files within one job.
+    Without `file` it is about the job that the platform shows.
     """
+    if file is None or shown is None:
+        return file is not None
     same = same_job(file, shown)
     return not (same or same is None and file.on_printer and shown.on_printer)
 
@@ -332,11 +340,17 @@ class Picture:
         time.monotonic() clock -- a platform with its own timestamps (a
         decoder's) converts them. A finite number; the clock's origin is
         arbitrary, so small or negative values are fine. NaN and infinity
-        are refused: an infinite time would never grow old.
+        are refused: an infinite time would never grow old. If only its
+        arrival is known, the end of it: a slow camera is not a stale one.
+    began_at: the earliest time at which the camera can have taken it, on the
+        same clock: when a snapshot was asked for, when its part of a stream
+        began. A picture from before a save does not go to the webhook that
+        the save allowed. -inf if unknown: then none goes there.
     """
     data: Any
     info: PictureInfo
     captured_at: float
+    began_at: float = -math.inf
 
     def __post_init__(self):
         if isinstance(self.data, bytearray):
@@ -350,6 +364,8 @@ class Picture:
             raise TypeError("Picture.captured_at must be a monotonic time")
         if not math.isfinite(self.captured_at):
             raise ValueError("Picture.captured_at must be finite")
+        if not isinstance(self.began_at, numbers.Real):
+            raise TypeError("Picture.began_at must be a monotonic time")
 
 
 class PictureSink:

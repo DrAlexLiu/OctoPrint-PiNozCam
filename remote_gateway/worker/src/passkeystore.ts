@@ -1,8 +1,8 @@
-// The passkeys of one printer, in its Durable Object. They belong to one login
-// of one installation at one host name: a new password or login name, another
-// installation or another workers.dev name, and none of them counts. Unlock
-// clears them (gateway.ts, release). A new printer name means another object:
-// the claim of that name takes them along (manage.ts).
+// The newest login of one installation and its passkeys, in an object of their
+// own (env.ts, installationStub). The passkeys belong to that login at one host
+// name: a new password or login name or another workers.dev name, and none of
+// them counts. The printer's name has no part in it, so a rename does nothing
+// here, and nothing can go astray in one.
 import { PASSKEYS_MAX } from "./constants.ts";
 import { loginIdOf } from "./records.ts";
 import type { ActiveRecord } from "./records.ts";
@@ -35,13 +35,15 @@ export interface NewPasskey extends Used {
   count: number;
 }
 
-// Whose passkeys: the credentials a Worker acts for, and its host name.
-export interface Owner {
-  install: string;
-  // Which login is the newer one. Not which login it is: a board whose
-  // settings came back from a backup can give a version a second time.
+// A login: `credVersion` says which is the newer one, not which one it is: a
+// version can be given twice (by a plugin before build 11, from a backup).
+export interface Login {
   credVersion: number;
   loginId: string;
+}
+// Whose passkeys: the credentials a Worker acts for, and its host name.
+export interface Owner extends Login {
+  install: string;
   host: string;
 }
 
@@ -59,15 +61,17 @@ export interface Passkey {
   // Unix seconds.
   added: number;
 }
-interface Stored extends Owner {
+interface Stored {
+  loginId: string;
+  host: string;
   passkeys: Passkey[];
   // Challenges that were used, and until when they would be right.
   used: Record<string, number>;
 }
 
-const KEY = "passkeys";
+const KEY = "passkeys", NEWEST = "newest";
 // The part of the object's storage used here.
-type Store = { get<T>(key: string): T | undefined; put(key: string, value: Stored): void; delete(key: string): unknown };
+type Store = { get<T>(key: string): T | undefined; put(key: string, value: Stored | Login): void; delete(key: string): unknown };
 
 // Counts a challenge as used and forgets the ones that are over. So never one
 // that is over by the same `now`: whether it was used is not known then.
@@ -76,36 +80,46 @@ function use(s: Stored, u: Used, now: number): void {
   s.used[u.nonce] = u.exp;
 }
 
-export class Passkeys {
+export class Logins {
   constructor(private readonly kv: Store) {}
 
-  private load(who: Owner): Stored {
+  // Every login that a server shows is told here, and the answer names the
+  // newest of them: a server that lags behind has an old record and cannot
+  // know it. Kept for ever, not for CRED_GRACE_S: it keeps no visitor out.
+  newest(seen: Login | null): Login | null {
+    const kept = this.kv.get<Login>(NEWEST) ?? null;
+    if (!seen || (kept && (kept.credVersion > seen.credVersion
+      || (kept.credVersion === seen.credVersion && kept.loginId === seen.loginId)))) return kept;
+    const { credVersion, loginId } = seen;
+    this.kv.put(NEWEST, { credVersion, loginId });
+    // A new password removes the passkeys. With an equal version it is not
+    // clear which login is the newer one, so they stay, and only do not count.
+    if (kept && kept.credVersion < credVersion && this.kv.get<Stored>(KEY)?.loginId !== loginId) this.kv.delete(KEY);
+    return { credVersion, loginId };
+  }
+
+  // What there is for this login. null: another one is newer, so the server
+  // that asks lags behind, and says nothing about the passkeys there are.
+  private load(who: Owner): Stored | null {
+    if (this.newest(who)?.loginId !== who.loginId) return null;
     const s = this.kv.get<Stored>(KEY);
-    if (s && s.install === who.install && s.loginId === who.loginId && s.host === who.host) {
-      s.credVersion = Math.max(s.credVersion, who.credVersion);
-      return s;
-    }
-    // Never one of a newer login: a Worker with the version before may ask.
-    if (s && (s.install !== who.install || s.credVersion < who.credVersion)) this.clear();
-    return { ...who, passkeys: [], used: {} };
+    return s && s.loginId === who.loginId && s.host === who.host ? s : { loginId: who.loginId, host: who.host, passkeys: [], used: {} };
   }
 
   list(who: Owner): Passkey[] {
-    return this.load(who).passkeys;
+    return this.load(who)?.passkeys ?? [];
   }
 
-  clear(): void {
+  // The printer is removed from the gateway.
+  forget(): void {
     this.kv.delete(KEY);
-  }
-
-  // Exactly these, whatever was here.
-  take(who: Owner, passkeys: Passkey[]): void {
-    if (passkeys.length) this.kv.put(KEY, { ...who, passkeys, used: {} });
-    else this.clear();
+    this.kv.delete(NEWEST);
   }
 
   add(who: Owner, given: NewPasskey, name: string, now: number): Problem | null {
-    const s = this.load(who), others = s.passkeys.filter((p) => p.id !== given.id);
+    const s = this.load(who);
+    if (!s) return "outdated";
+    const others = s.passkeys.filter((p) => p.id !== given.id);
     if (given.exp <= now) return "expired";
     if (s.used[given.nonce]) return "used";
     if (others.length >= PASSKEYS_MAX) return "full";
@@ -117,16 +131,15 @@ export class Passkeys {
 
   // The passkey that logged in, or why not. `clock`: unix seconds.
   async login(who: Owner, given: LoginAnswer, clock: () => number): Promise<Passkey | Problem> {
-    const known = this.load(who).passkeys.find((p) => p.id === given.id);
-    if (!known) {
-      // Not "unknown" from a Worker that lags behind: see userHandle().
-      const s = this.kv.get<Stored>(KEY);
-      return s && s.install === who.install && s.credVersion > who.credVersion ? "outdated" : "unknown";
-    }
+    const before = this.load(who), known = before?.passkeys.find((p) => p.id === given.id);
+    // Not "unknown" from a server that lags behind: see userHandle().
+    if (!before) return "outdated";
+    if (!known) return "unknown";
     if (!await signatureOk(known.key, known.alg, given.signed, given.signature)) return "signature";
     // Read again: the same answer may have come twice, and the login may have
     // changed, while the signature was checked. From here on nothing waits.
-    const s = this.load(who), p = s.passkeys.find((x) => x.id === given.id), now = clock();
+    const s = this.load(who), p = s?.passkeys.find((x) => x.id === given.id), now = clock();
+    if (!s) return "outdated";
     if (!p) return "unknown";
     if (given.exp <= now) return "expired";
     if (s.used[given.nonce]) return "used";

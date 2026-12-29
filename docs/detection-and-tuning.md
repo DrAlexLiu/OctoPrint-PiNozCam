@@ -66,9 +66,10 @@ there is no second warm-up.
 time before the gap count. So a camera with many short errors delays an action by one
 warm-up at most.
 
-**One alarming picture** alone is often a false alarm. PiNozCam compares it with the
-number of pictures that the Black Box usually holds. This is also true at the start
-of a print, after a gap and when a picture comes late.
+**One alarming picture** alone is often a false alarm. PiNozCam acts on it only if it
+is enough in a full Black Box at the present speed of your board. Before the Black
+Box is full for the first time, one alarming picture is never enough. A gap or a late
+picture does not change this.
 
 **Two or more alarming pictures** need no full Black Box. PiNozCam compares them
 with at least 20 pictures, or with the pictures of 30 seconds if these are more. If a

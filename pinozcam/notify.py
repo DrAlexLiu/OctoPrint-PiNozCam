@@ -942,10 +942,8 @@ class NotifyMixin:
         print's file, and no state of another job.
         """
         about = about or About()
-        # The print that the message is about, before the platform's word.
-        file = about.file
-        if file is None and event == "printer_lost" and not earlier:
-            file = self.print_file      # its job went with the printer
+        # With a lost printer its job is over, whatever the platform shows.
+        lost = event == "printer_lost"
         try:
             status = printer_status_or_unknown(self, self._logger)
             state, shown = status.state, status.file
@@ -955,11 +953,14 @@ class NotifyMixin:
                                    "webhook message goes without it.")
             state = shown = None
         action = self.action
-        if earlier or about.refused or shows_other_job(file, shown):
+        if (earlier or about.refused
+                or state in PrinterState.OF_A_JOB
+                and (lost or shows_other_job(about.file, shown))):
             # `shown` is of the reading that `state` is from.
             state = None
-        if not earlier:
-            file = file or shown
+        file = about.file
+        if not (file or earlier or lost):
+            file = shown
         if about.refused:
             action = 0
         return webhook.build_payload(
@@ -1185,12 +1186,12 @@ class NotifyMixin:
         if self._tell_no_more(again) and not self.shutting_down.is_set():
             again()
 
-    def _notify_lasting(self, text, again, event, state=0):
+    def _notify_lasting(self, text, again, event, state=0, file=None):
         """Queue a notice about a state that lasts, outside the alert quota.
         If no chat gets it, `again()` is called later (_tell_later). `state`
         is another number when the state has ended and come back: until then
-        the same text is the same message to the webhook. Never under
-        self.lock."""
+        the same text is the same message to the webhook. `file` is that of
+        the print it is about. Never under self.lock."""
         def settled(any_sent):
             if any_sent:
                 self._tell_no_more(again)
@@ -1202,7 +1203,7 @@ class NotifyMixin:
         self.__dict__.setdefault("_lasting_ids", {})[again] = message_id
         attempted, _ = self.notify_all(text, buttons=True, wait=False,
                                        on_settled=settled, event=event,
-                                       about=About(id=message_id))
+                                       about=About(file, id=message_id))
         if not attempted and self.alerts_muted:
             self._tell_later(again, muted=True)
 

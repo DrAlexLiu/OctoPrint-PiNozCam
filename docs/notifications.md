@@ -129,8 +129,8 @@ PiNozCam sends a JSON object in UTF-8, with `Content-Type: application/json`:
 | `message` | the same text as in Telegram and Discord |
 | `printer` | the name of the printer |
 | `file` | the name of the print file that the message is about, or `null` |
-| `state` | the state of the printer: `printing`, `pausing`, `paused`, `resuming`, `finishing`, `idle`, `connecting`, `disconnected` or `error`, or `null`. It is `null` if the printer can already have the next print. |
-| `action` | the setting **Action on Failure**: `none`, `pause` or `stop`. It is `none` if PiNozCam did not touch the printer because the next print already runs. |
+| `state` | the state of the printer: `printing`, `pausing`, `paused`, `resuming`, `finishing`, `idle`, `connecting`, `disconnected` or `error`, or `null`. If the printer can already have the next print, or none, only the last four are possible, or `null`. |
+| `action` | the setting **Action on Failure**: `none`, `pause` or `stop`. It is `none` if PiNozCam did not touch the printer because that print was over. |
 | `time` | the local time, for example `2026-12-28T15:20:00-05:00` |
 | `version` | the version of PiNozCam |
 | `image` | only with **Send Picture**, and only if the message has a picture: the JPEG as base64 text. In an alert it has the boxes of the AI. The JPEG has at most 180 kB: PiNozCam makes a larger one smaller. |

@@ -22,6 +22,7 @@ Pure standard library, no OctoPrint imports.
 """
 
 import base64
+import functools
 import json
 import logging
 import os
@@ -198,12 +199,13 @@ class WorkerClient(object):
     def __repr__(self):
         return "WorkerClient(%s, <key>)" % self._origin
 
-    def _call(self, method, endpoint, body=None):
+    def _call(self, method, endpoint, body=None, path="/__pz/v2/"):
         headers = {
             "Authorization": "Bearer " + self._key,
             "X-PiNozCam-Install": self._install,
             "User-Agent": self._ua,
             "Accept": "application/json",
+            "Origin": self._origin,
         }
         data = None
         if body is not None:
@@ -214,7 +216,7 @@ class WorkerClient(object):
             timeout = max(REQUEST_MIN_S, min(timeout, self.until - self._clock()))
         try:
             status, _h, raw = self._transport(
-                method, "%s/__pz/v2/%s" % (self._origin, endpoint), headers, data, timeout
+                method, self._origin + path + endpoint, headers, data, timeout
             )
         except cf.TransportError as exc:
             raise GatewayError("network") from exc
@@ -237,9 +239,7 @@ class WorkerClient(object):
         the record. A 5xx: Cloudflare answers 500 for a few seconds while a
         new Worker is brought to its servers. A 401: this gateway never
         answers one here, but an older single-printer gateway that was deleted
-        from this name does, on servers that still run it. A 503 is also the
-        answer to the claim of a rename when a server lags behind and cannot
-        take the passkeys along."""
+        from this name does, on servers that still run it."""
         return status in (401, 404) or status >= 500
 
     def probe(self):
@@ -254,14 +254,21 @@ class WorkerClient(object):
             )
         return answer
 
-    def claim(self, printer, source=None):
-        """The answer once this installation owns the name; None when the
-        Worker does not know this installation. `source`, for a rename:
-        {"printer", "loginId"} in effect, from where the passkeys come."""
-        body = {"printer": printer, "from": source} if source else {"printer": printer}
-        status, answer = self._call("POST", "claim", body)
+    def cookie_key(self, reg):
+        """The cookie key of the record that the gateway has for `reg`, which
+        it tells this board for the right login: "" for a wrong one, None when
+        it cannot say (a server that lags behind, or one with older code)."""
+        body = {"login": reg["login"], "password": reg["password"]}
+        path = "/%s/__pinozcam_login/" % reg["printer"]
+        status, answer = self._call("POST", "password", body, path)
+        return "" if status == 403 else answer.get("cookieKey")
+
+    def claim(self, printer):
+        """True once this installation owns the name; None when the Worker
+        does not know this installation."""
+        status, answer = self._call("POST", "claim", {"printer": printer})
         if status == 200 and answer.get("owner") is True:
-            return answer
+            return True
         if status == 409:
             raise GatewayError("name_taken", field="printerName")
         if status == 400:
@@ -274,10 +281,11 @@ class WorkerClient(object):
             "cloudflare_error", "The gateway answered the claim with HTTP %d." % status
         )
 
-    def release(self, printer):
+    def release(self, printer, forget=False):
         """Whether this call released the name; None when the Worker does
-        not know this installation."""
-        status, answer = self._call("POST", "release", {"printer": printer})
+        not know this installation. `forget`: the printer is removed, and the
+        gateway forgets its passkeys, too."""
+        status, answer = self._call("POST", "release", {"printer": printer, "forget": forget})
         if self._not_there(status):
             return None
         return status == 200 and answer.get("released") is True
@@ -591,8 +599,8 @@ class Controller(object):
     def look(self):
         """The Remote Control settings were opened: asks the gateway in the
         background which version it has, because another board may have
-        updated it. One request with this board's key, no token; a newer one
-        is stored and pushed to the open pages."""
+        updated it, and which login (_finish_sent). With this board's key, no
+        token; a newer version is stored and pushed to the open pages."""
         if self.gateway_state() == "locked":
             self._spawn(self._look)
 
@@ -756,14 +764,16 @@ class Controller(object):
             self._steady,
         )
 
-    @staticmethod
-    def _within(client, until, call):
-        """call(), with no request of `client` that goes on after `until`."""
+    def _within(self, client, until, call):
+        """call(), with no request of `client` that starts to wait after
+        `until`. An answer that comes later all the same (its parts can come
+        one by one) is none."""
         client.until = until
         try:
-            return call()
+            answer = call()
         finally:
             client.until = None
+        return answer if self._steady() <= until else None
 
     def _wait_probe(self, client, done):
         """Probe every POLL_S until done(probe), for at most PROPAGATION_S.
@@ -776,7 +786,7 @@ class Controller(object):
                 if (
                     probe is not None
                     and probe.get("protocol") == cf.SUPPORTED_PROTOCOL
-                    and done(probe)
+                    and self._within(client, end, functools.partial(done, probe))
                 ):
                     return probe
             except GatewayError as exc:
@@ -1084,101 +1094,113 @@ class Controller(object):
 
     def _rename_flow(self, op, printer, token):
         if self._outdated():
-            # Only a new one says which login it has (_settled).
+            # Only a new one says which login it has (_there).
             self._update_gateway(op, self._api(token), self._get("cloudflareAccountId"))
-        known = self._settled(op)
-        reg = known[0]
-        if reg["printer"] != printer:  # else an open rename to this very name was finished
-            self._register_flow(op, printer, reg["login"], reg["password"], token, known)
+        reg = self._settled(op, token)
+        if reg["printer"] != printer:  # else it has that name already
+            self._register_flow(op, printer, reg["login"], reg["password"], token, reg)
 
-    def _settled(self, op):
-        """The credentials in effect, once the gateway shows them, and behind
-        them those of an open rename: the same login. A new name sends the
-        login once more, and so does the way back when that fails: with an old
-        login, one that the user has replaced would count again. So an open
-        change (_unfinished) is finished first, and so is a rename that this
-        board forgot: a restored backup is from before it."""
+    def _settled(self, op, token):
+        """The credentials in effect, as the gateway has them. A new name sends
+        the login once more, and so does the way back when that fails: with an
+        old login, one that the user has replaced would count again. So an open
+        change (_unfinished) is finished first."""
         self._step(op, "verifying")
         client, sent, reg = self._worker_client(), self._unfinished(), self.registration()
-        known, possible, answered = [reg], [reg], []
-        if sent is not None:
-            known.append(sent)
-            # An open rename has the login in effect: it does not matter which of the two is there.
-            keeps = (reg["login"], reg["password"]) == (sent["login"], sent["password"])
-            keeps = keeps and self._cookie_key(reg) in (None, sent.get("cookieKey"))
-            possible = known if keeps else []
-
-        def forgotten(probe):
-            mine = probe.get("install") or {}
-            there = dict(reg, printer=mine.get("printer"), credVersion=mine.get("credVersion"))
-            later = sent is None and (there["credVersion"] or 0) > reg["credVersion"]
-            return there if later and self._arrived(probe, there) else None
+        answered = []
 
         def settled(probe):
             answered.append(probe)
-            if forgotten(probe):
-                return True
-            mine = (probe.get("install") or {}).get("credVersion") or 0
-            newest = newer_login(client.newest, probe.get("newest"))
-            if mine > max(r["credVersion"] for r in known) or self._replaced(newest, known):
-                raise GatewayError("cloudflare_error", LOGIN_NEWER)
-            return any(self._shows(probe, r) for r in possible) or (
-                sent is not None and self._arrived(probe, sent)
-            )
+            answered.append(self._there(client, probe, sent or reg))
+            return answered[-1] is not None
 
         try:
-            probe = self._wait_probe(client, settled)
+            self._wait_probe(client, settled)
         except GatewayError as exc:
             if exc.cls != "propagation_timeout":
                 raise
+            if not answered:
+                self._require_listed(self._api(token))
             raise GatewayError(exc.cls, LOGIN_OPEN if answered else VERSION_UNKNOWN) from exc
-        if forgotten(probe):
-            self._note_sent(forgotten(probe))
-            sent = self._unfinished()
-        if sent is not None and self._arrived(probe, sent):
-            try:
-                self._finish_flow(op, sent, client)
-            except OSError as exc:
-                self._log.error("Remote gateway: the open change could not be saved (%s)", exc)
-                raise GatewayError("cloudflare_error", NOT_SAVED) from exc
-            return [self.registration()]
-        return known
+        try:
+            if not self._is_registered(answered[-1]):
+                self._finish_flow(op, answered[-1], client)
+        except OSError as exc:
+            self._log.error("Remote gateway: the open change could not be saved (%s)", exc)
+            raise GatewayError("cloudflare_error", NOT_SAVED) from exc
+        return self.registration()
 
-    @classmethod
-    def _replaced(cls, newest, known):
-        """Whether the gateway's `newest` login (newer_login) is another one
-        than those of `known` and came after them. A new name for the same
-        login is none. Without a cookie key only the version says it."""
-        if newest is None:
+    def _require_listed(self, api):
+        """For a gateway that does not know this printer: whether that can
+        change by itself. It cannot when its record is gone, for example with a
+        backup of before "Remove this printer only"."""
+        name = self._get("remoteWorkerName") or "pinozcam"
+        installs = api.installs(self._get("cloudflareAccountId"), name)
+        if self._get("remoteInstallId") not in (installs or []):
+            raise GatewayError(
+                "cloudflare_error",
+                "The gateway does not know this printer any more. Unlock it, then Lock again.",
+            )
+
+    def _there(self, client, probe, base):
+        """The login of `base` with the name and the version that the gateway
+        has it with, when `probe` shows it: a restored backup, or a rename that
+        was cut off, has others. None: it does not. LOGIN_NEWER: the gateway
+        has another login, which is not older."""
+        mine = probe.get("install") or {}
+        there = dict(base, printer=mine.get("printer"), credVersion=mine.get("credVersion"))
+        there.pop("form", None)
+        newest = newer_login(client.newest, probe.get("newest"))
+        if mine.get("state") != "active" or newest is None:
+            return None
+        if self._login_id(base) is None:  # an older PiNozCam did not keep the key
+            there["cookieKey"] = client.cookie_key(there)
+            if there["cookieKey"] is None:
+                return None
+        if self._arrived(probe, there):
+            older = there["credVersion"] < int(self._get("remoteCredVersion", 0) or 0)
+            return None if older else there  # a server that lags behind
+        if self._replaced(newest, dict(there, credVersion=base["credVersion"])):
+            raise GatewayError("cloudflare_error", LOGIN_NEWER)
+        return None
+
+    def _is_registered(self, there):
+        """Whether `there` (_there) is what this board has in effect. Its
+        cookie key is saved here, if an older PiNozCam did not keep it."""
+        reg, cred = self.registration(), int(self._get("remoteCredVersion", 0) or 0)
+        if not reg or dict(reg, cookieKey=there["cookieKey"], credVersion=cred) != there:
             return False
-        logins = [records.login_id(k) for k in map(cls._cookie_key, known) if k]
-        ahead = newest["credVersion"] - max(r["credVersion"] for r in known)
-        return newest["loginId"] not in logins and (ahead > 0 or (ahead == 0 and bool(logins)))
+        if reg != there:
+            self._write_registration(there)
+        return True
 
     @staticmethod
-    def _cookie_key(reg):
-        """The cookie key that goes along with a printer's new name; None: it
-        gets a new one, and its passkeys end."""
+    def _login_id(reg):
+        """Which login these credentials are (records.login_id), or None: an
+        older PiNozCam wrote them, without the cookie key."""
         key = reg.get("cookieKey")
-        return key if isinstance(key, str) and _COOKIE_KEY.match(key) else None
+        return records.login_id(key) if isinstance(key, str) and _COOKIE_KEY.match(key) else None
 
-    def _register_flow(self, op, printer, login, password, token, known=None):
-        """New credentials, or with `known` (_settled) a new name for those in
-        effect. The cookie key stays only with a new name: the Worker binds the
-        passkeys to it (worker/src/passkeystore.ts), and a version can be given
-        twice."""
+    @classmethod
+    def _replaced(cls, newest, reg):
+        """Whether the gateway's `newest` login (newer_login) is another one
+        than that of `reg`, and not an older one."""
+        return (
+            newest is not None
+            and newest["loginId"] != cls._login_id(reg)
+            and newest["credVersion"] >= reg["credVersion"]
+        )
+
+    def _register_flow(self, op, printer, login, password, token, old=None):
+        """New credentials, or a new name for `old`, those in effect."""
         account, name = (
             self._get("cloudflareAccountId"),
             self._get("remoteWorkerName") or "pinozcam",
         )
         install, key = self._get("remoteInstallId"), self._get("remoteBoardKey")
-        first = not self.registered_printer()
-        renamed, old, source = known is not None, (known or [None])[0], None
-        cookie_key = records.new_cookie_key()
-        if renamed:
-            cookie_key = next(filter(None, map(self._cookie_key, known)), cookie_key)
-            if self._cookie_key(old):
-                source = {"printer": old["printer"], "loginId": records.login_id(cookie_key)}
+        renamed, before = old is not None, old or self.registration()
+        named = self.registered_printer()
+        first = not named
         client = self._worker_client()
         api = self._api(token)
         if self._outdated():
@@ -1187,18 +1209,23 @@ class Controller(object):
         self._step(op, "claiming")
 
         def claim():
-            answer = client.claim(printer, source)
-            if answer is None and renamed and self._replaced(client.newest, known):
-                raise GatewayError("cloudflare_error", LOGIN_NEWER)
-            # A server that has not got the update of the gateway yet leaves passkeys behind.
-            return None if source and (answer or {}).get("from") != source else answer
+            # A rename claims its old name again: so nobody else can take it
+            # for 10 minutes, and the way back is free.
+            return client.claim(printer) and (not renamed or client.claim(old["printer"]))
 
-        if self._until_known(client, claim) is None:
-            if install not in (api.installs(account, name) or []):
-                raise GatewayError(
-                    "cloudflare_error",
-                    "The gateway does not know this printer any more. Unlock it, then Lock again.",
-                )
+        try:
+            owner = self._until_known(client, claim)
+        except GatewayError as exc:
+            if exc.cls != "name_taken" or first or renamed:
+                raise
+            # A restored backup is from before a rename, and another printer
+            # has the old name now: this one keeps the name it has there.
+            printer = self._until_known(client, lambda: self._name_there(client))
+            if printer is None:
+                raise
+            owner = self._until_known(client, claim)
+        if owner is None:
+            self._require_listed(api)
             # The record is there: some of Cloudflare's servers still lag.
             left = PROPAGATION_S - KNOWN_S
             if self._until_known(client, claim, left) is None:
@@ -1208,7 +1235,17 @@ class Controller(object):
         reg, earlier = None, self._unfinished()
         try:
             self._step(op, "writing_credentials")
-            cred = self._next_version(client, known)
+            cred = self._next_version(client)
+            # The cookie key says which login it is: the passkeys belong to it
+            # (worker/src/passkeystore.ts). It stays while the login does.
+            same = (
+                before is not None
+                and (login, password) == (before["login"], before["password"])
+                and (client.newest or {}).get("loginId", "") == self._login_id(before)
+            )
+            if renamed and not same:
+                raise GatewayError("cloudflare_error", LOGIN_NEWER)
+            cookie_key = before["cookieKey"] if same else None
             record = records.active_record(
                 install, key, printer, login, password, cred, cookie_key=cookie_key
             )
@@ -1227,6 +1264,7 @@ class Controller(object):
             except GatewayError as exc:
                 if exc.cls in ("invalid_token", "insufficient_permission", "rate_limited"):
                     self._not_sent(reg, earlier)  # refused: nothing was written
+                    reg = None
                 raise
             self._step(op, "waiting_for_version")
 
@@ -1240,13 +1278,16 @@ class Controller(object):
                     self._not_sent(reg)
                 raise GatewayError("name_taken", field="printerName")
         except GatewayError:
-            if renamed and reg is not None:
-                back = dict(old, cookieKey=cookie_key)
-                if self._keep_old_name(client, api, account, name, back, reg):
-                    self._not_sent(reg)
-            # A newer login may be under this very name: then its claim stays,
-            # and lapses by itself if it is not.
-            if first or (renamed and not self._replaced(client.newest, known + [reg or known[0]])):
+            unused = first
+            if renamed:
+                # The new name stays claimed if a record has it now, this one or
+                # that of a newer login. If none has, the claim lapses by itself.
+                unused = not self._replaced(client.newest, old)
+                if reg is not None:
+                    unused = self._keep_old_name(client, api, account, name, old)
+                    if unused:
+                        self._not_sent(reg)
+            if unused:
                 self._release_quietly(client, printer)
             raise
         update = {"cloudflareApiToken": token}
@@ -1257,9 +1298,10 @@ class Controller(object):
         # Cloudflare has the record, so a restart in between loses nothing.
         self._step(op, "starting_board")
         if self._board is not None:
-            self._board.configure(self.board_config(), restart=renamed)
-        if renamed:
-            self._release_quietly(client, old["printer"])
+            self._board.configure(self.board_config(), restart=named not in ("", printer))
+        # Also the name of a rename that was cut off, which this change replaces.
+        for left in {r["printer"] for r in (old, earlier) if r} - {printer}:
+            self._release_quietly(client, left)
         self._step(op, "settling")
         self._settle(client, shows)
         if self._board is not None and self.connection()["state"] == "not_found":
@@ -1273,7 +1315,7 @@ class Controller(object):
         and they are its newest login. A gateway of before build 11 does not
         say which login it has: that proves nothing."""
         mine, claim = probe.get("install") or {}, probe.get("claim")
-        newest, key = newer_login(None, probe.get("newest")), cls._cookie_key(reg)
+        newest = newer_login(None, probe.get("newest"))
         return (
             mine.get("state") == "active"
             and mine.get("printer") == reg["printer"]
@@ -1281,19 +1323,14 @@ class Controller(object):
             and isinstance(claim, dict)
             and claim.get("printer") == reg["printer"]
             and newest is not None
-            and (key is None or mine.get("loginId") == records.login_id(key))
-            and mine.get("loginId") == newest["loginId"]
+            and mine.get("loginId") == newest["loginId"] == cls._login_id(reg)
         )
 
     @classmethod
-    def _arrived(cls, probe, sent):
-        """Whether the open change `sent` is in effect on the gateway. One
-        that an older PiNozCam noted has no key, so nothing can prove it."""
-        return (
-            cls._cookie_key(sent) is not None
-            and cls._shows(probe, sent)
-            and probe["claim"].get("owner") is True
-        )
+    def _arrived(cls, probe, reg):
+        """Whether these credentials are in effect on the gateway: _shows(),
+        and the name is this printer's."""
+        return cls._shows(probe, reg) and probe["claim"].get("owner") is True
 
     def _in_effect(self, reg, update):
         """Credentials that the gateway confirmed become the registration."""
@@ -1317,12 +1354,11 @@ class Controller(object):
     # of. They are noted before they are sent, so that their version is never
     # given to others (old cookies and links would count again), and so that
     # the next start can finish the change.
-    def _next_version(self, client, known=None):
+    def _next_version(self, client):
         """One more than every version sent for this installation: the one in
         effect, the noted one, and the gateway's newest, for settings that are
         older than the gateway (a restored backup). Without the gateway's no
-        login is sent: it could get the version of another one. `known`: the
-        login that a rename sends again must be the newest one there."""
+        login is sent: it could get the version of another one."""
 
         def seen():
             try:
@@ -1337,17 +1373,20 @@ class Controller(object):
                 and type(mine.get("credVersion")) is int
                 and "newest" in probe  # else a server that has not got the update yet
             )
-            return probe if whole else None
+            return mine["credVersion"] if whole else None
 
-        probe = self._until_known(client, seen)
-        if probe is None:
+        shown = self._until_known(client, seen)
+        if shown is None:
             raise GatewayError("propagation_timeout", VERSION_UNKNOWN)
-        newest = newer_login(client.newest, probe["newest"])
-        if known and self._replaced(newest, known):
-            raise GatewayError("cloudflare_error", LOGIN_NEWER)
-        gateways = max(probe["install"]["credVersion"], (newest or {}).get("credVersion", 0))
+        newest = (client.newest or {}).get("credVersion", 0)
         noted = (self._sent() or {}).get("credVersion", 0)
-        return max(int(self._get("remoteCredVersion", 0) or 0), noted, gateways) + 1
+        return max(int(self._get("remoteCredVersion", 0) or 0), noted, shown, newest) + 1
+
+    @staticmethod
+    def _name_there(client):
+        """The name that this printer has at the gateway now, or None."""
+        claim = (client.probe() or {}).get("claim") or {}
+        return claim["printer"] if claim.get("owner") is True else None
 
     # The note: {"install", "credVersion": the highest version used, "open":
     # the credentials that the gateway may have, if this is not known}.
@@ -1405,47 +1444,60 @@ class Controller(object):
 
     def _finish_sent(self, probe=None):
         """A register that this board did not see to its end: when the gateway
-        has those credentials, they are the ones in effect. Without `probe`
-        (at the start) the gateway is asked until it shows them."""
-        sent = self._unfinished()
-        if sent is None or self.gateway_state() != "locked" or self._identity_in_question():
+        has those credentials, they are the ones in effect. The same for those
+        that this board has, under the name that the gateway has them with (a
+        restored backup). Without `probe` (at the start) the gateway is asked
+        until it shows them."""
+        sent, reg = self._unfinished(), self.registration()
+        base = sent or (reg if probe else None)
+        if base is None or self.gateway_state() != "locked" or self._identity_in_question():
             return
-        client = self._worker_client()
+        client, found = self._worker_client(), []
+
+        def shown(answer):
+            found.append(self._there(client, answer, base))
+            return found[-1] is not None
+
         try:
-            if probe is None:
-                probe = self._wait_probe(client, lambda p: self._shows(p, sent))
-            if not self._arrived(probe, sent):
+            if not (shown(probe) if probe else self._wait_probe(client, shown)):
                 return
             with self._lock:
+                if self._op is not None and self._op["status"] == "running":
+                    return  # it settles this, and it writes the same files
+                if self._is_registered(found[-1]):
+                    return
                 op = self._new_op("register")
-        except GatewayError as exc:
-            # No answer, or another operation runs, which settles it.
-            self._log.info("Remote gateway: an unfinished change stays open (%s)", exc.cls)
+        except (GatewayError, OSError) as exc:
+            # No answer, or a newer login.
+            self._log.info("Remote gateway: an unfinished change stays open (%s)", exc)
             return
-        self._execute(op, lambda op: self._finish_flow(op, sent, client))
 
-    def _finish_flow(self, op, sent, client):
-        if self._unfinished() != sent:
-            return  # another operation was faster
-        before = self.registered_printer()
-        renamed = bool(before) and before != sent["printer"]
+        def finish(op):
+            if (self._unfinished(), self.registration()) == (sent, reg):
+                self._finish_flow(op, found[-1], client)  # else another operation was faster
+
+        self._execute(op, finish)
+
+    def _finish_flow(self, op, there, client):
+        before, sent = self.registered_printer(), self._unfinished()
+        renamed = bool(before) and before != there["printer"]
         form = [self._get("remoteAppUser") or "", self._get("remoteAppPassword") or ""]
         update = {}
-        if not renamed and sent.get("form") == form:  # else typed since then: newer
-            update.update(remoteAppUser=sent["login"], remoteAppPassword=sent["password"])
-        self._in_effect({k: v for k, v in sent.items() if k != "form"}, update)
+        if not renamed and (sent or {}).get("form") == form:  # else typed since then: newer
+            update.update(remoteAppUser=there["login"], remoteAppPassword=there["password"])
+        if sent is None:
+            self._note_sent(there)  # a power cut before the settings are saved
+        self._in_effect(there, update)
         self._step(op, "starting_board")
         if self._board is not None:
             self._board.configure(self.board_config(), restart=renamed)
         if renamed:
             self._release_quietly(client, before)
 
-    def _keep_old_name(self, client, api, account, name, old, sent):
+    def _keep_old_name(self, client, api, account, name, old):
         """After a rename that failed: the record this printer had before.
-        Whether the cloud took it. `sent`: the one with the new name. The
-        gateway is asked once more for a newer login, which must stay; without
-        an answer the one of _next_version counts."""
-        install, key = self._get("remoteInstallId"), self._get("remoteBoardKey")
+        Whether the cloud took it. The gateway is asked once more for a newer
+        login, which must stay; without an answer the last one counts."""
 
         def seen():
             try:
@@ -1453,15 +1505,15 @@ class Controller(object):
             except GatewayError:
                 return None
 
-        probe = self._until_known(client, seen, RELEASE_S) or {}
-        if self._replaced(newer_login(client.newest, probe.get("newest")), [old, sent]):
+        self._until_known(client, seen, RELEASE_S)
+        if self._replaced(client.newest, old):
             self._log.warning(
                 "Remote gateway: the gateway has a newer login, so the old name is not put back"
             )
             return False
         record = records.active_record(
-            install,
-            key,
+            self._get("remoteInstallId"),
+            self._get("remoteBoardKey"),
             old["printer"],
             old["login"],
             old["password"],
@@ -1475,17 +1527,15 @@ class Controller(object):
                 "Remote gateway: the old name could not be put back (%s); rename again", exc.cls
             )
             return False
-        if old != self.registration():
-            try:  # an older PiNozCam noted no key: the one that the gateway has now
-                self._write_registration(old)
-            except OSError as exc:
-                self._log.warning("Remote gateway: the cookie key was not saved (%s)", exc)
         return True
 
-    def _release_quietly(self, client, printer):
+    def _release_quietly(self, client, printer, forget=False):
+        def release():
+            return client.release(printer, forget)
+
         try:
             # One answer is enough, and a slow line may take its time for it.
-            self._until_known(client, lambda: client.release(printer), RELEASE_S, cf.TIMEOUT)
+            self._until_known(client, release, RELEASE_S, cf.TIMEOUT)
         except GatewayError as exc:
             self._log.info(
                 "Remote gateway: releasing the name failed (%s); it lapses by itself", exc.cls
@@ -1835,7 +1885,7 @@ class Controller(object):
                 self._get("remotePrinterName") or ""
             )
             if names.is_printer_name(printer):
-                self._release_quietly(self._worker_client(), printer)
+                self._release_quietly(self._worker_client(), printer, forget=True)
             try:
                 api.delete_record(account, name, install)
                 left = api.installs(account, name)
@@ -1858,7 +1908,8 @@ class Controller(object):
             asked.append(self._steady())
             return client.freeze()
 
-        if self._until_known(client, freeze) is None:
+        # A late answer counts here (_within): the time that is left says enough.
+        if self._until_known(client, freeze, each=FREEZE_S) is None:
             raise GatewayError(
                 "cloudflare_error",
                 "The gateway did not recognise this printer, so it cannot be "

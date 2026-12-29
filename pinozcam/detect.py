@@ -46,6 +46,7 @@ from .host import (
 from .image import AnalysisFrame, ImageMixin
 from .logthrottle import RepeatLimiter
 from .native_sampler import NativeFrameBuffer
+from .pace import Pace
 from .picture import FramePictureSink
 
 # One CPU plan is made at a time, with the newest setting: a settings save
@@ -62,9 +63,6 @@ INIT_MIN_SECONDS = 30.0
 # Min. Check Interval is: else a print with a filament change every few
 # minutes would be judged for a small part of the time only.
 WARM_UP_AGAIN_SECONDS = 300.0
-# Fewer steps from picture to picture do not tell what is usual: a print that
-# pauses after each picture has none.
-PICTURE_STEPS_MIN = 10
 # Pictures without the failure that end an open episode during the warm-up.
 EPISODE_END_FRAMES = 5
 # Rate-limit repeated sampler warnings.
@@ -284,11 +282,10 @@ class DetectMixin(ImageMixin):
     # Pictures the warm-up that runs, or the last one, needs. Set when it
     # begins.
     warm_up_frames = INIT_MIN_FRAMES
-    # The seconds from one judged picture to the next, if no pause is between
-    # them: the last ones, their mean, and the usual one. A few late pictures
-    # or outages change the mean only. 0.0 until PICTURE_STEPS_MIN are known.
-    picture_steps = ()
-    picture_mean = picture_step = 0.0
+    # What a full window holds now, and what it held when the last alarm came:
+    # that alarm does not become enough because the board is slower after it.
+    pace = Pace()
+    alarm_full = math.inf
     # Alarming pictures judged one after the other, the last one included;
     # below zero: pictures without an alarm. A gap between them does not
     # matter.
@@ -489,27 +486,24 @@ class DetectMixin(ImageMixin):
         a pause, a camera outage, 2 s of delay, or that the print began.
 
         One alarm alone (the picture before it was normal, too) is a false
-        one as a rule. It is compared with the pictures that a full window
-        holds, so it is enough only on a board that is so slow that it always
-        is. (.01: the steps are measured.)
+        one as a rule. It is compared with the pictures of a full window
+        (Pace), so it is enough only on a board that is so slow that it always
+        is.
 
         More alarms are compared with what a warm-up collects, or a full
         window if that is less: so a failure at the start of a print, or in a
         print that pauses at each layer, needs no full window.
         """
-        # The status page reads this without the lock.
-        seen = len(self.ai_results)
-        # A longer interval counts at once when it is saved.
-        interval = getattr(self, "detection_interval", 0)
         if alarms == 1:
-            step = max(self.picture_step, interval)
-            return (max(seen, 1 + math.ceil(self.count_time / step - .01))
-                    if step else math.inf)
-        step, enough = self.picture_mean, 0
+            return self.alarm_full
+        # The status page reads this without the lock.
+        step, enough = self.pace.mean, 0
         if step:
+            # A longer interval counts at once when it is saved.
+            step = max(step, getattr(self, "detection_interval", 0))
             enough = min(max(INIT_MIN_FRAMES, 1 + int(INIT_MIN_SECONDS / step)),
-                         int(self.count_time / max(step, interval)))
-        return max(seen, enough)
+                         int(self.count_time / step))
+        return max(len(self.ai_results), enough)
 
     def _restart_warm_up_after_gap(self, now, judged_for, buf):
         """Start the warm-up again when no picture was counted for long.
@@ -526,9 +520,10 @@ class DetectMixin(ImageMixin):
 
         A gap in a warm-up does not start it again: the pictures and the time
         so far count. With a new start each time, a camera that fails every
-        40 s would keep the detection off. So if each picture shows the
-        failure, gaps delay the action by one warm-up at most: 20 pictures or
-        those of 30 s.
+        40 s would keep the detection off. Nor does a gap in a row of alarms
+        as long as a warm-up that has not acted yet: they are evidence enough.
+        So if each picture shows the failure, gaps delay the action by one
+        warm-up at most: 20 pictures or those of 30 s.
 
         The new warm-up needs no more pictures than a full window holds: at
         an interval of 30 s that is 4, and 20 would take 10 minutes without
@@ -543,26 +538,22 @@ class DetectMixin(ImageMixin):
         self.detect_last_buffer = buf
         if self.detect_started_at is None or last is None:
             self.interrupted_at = now
-            self.picture_steps, self.alarm_run = [], 0
-            self.picture_mean = self.picture_step = 0.0
+            self.pace, self.alarm_full, self.alarm_run = Pace(), math.inf, 0
             return None
         interval = getattr(self, "detection_interval", 0)
+        mean = self.pace.mean               # without this step
+        self.pace.picture(None if interrupted else now - last,
+                          self.count_time)
         if interval >= self.count_time:
             return None
         gap = now - judged_for - last
-        step = max(self.picture_step, interval)
-        if interrupted or self.picture_step and gap > 3 * step:
+        step = max(mean, interval)
+        if interrupted or mean and gap > 3 * step:
             self.interrupted_at = now
-        if not interrupted and now > last:
-            self.picture_steps = steps = [*self.picture_steps[-99:],
-                                          now - last]
-            if len(steps) >= PICTURE_STEPS_MIN:
-                self.picture_mean = sum(steps) / len(steps)
-                # The middle one follows a slower camera or board after 50.
-                self.picture_step = min(self.picture_mean,
-                                        sorted(steps)[len(steps) // 2])
         if (gap <= max(INIT_MIN_SECONDS, 3 * step)
-                or not self._warmed_up(last)):
+                or not self._warmed_up(last)
+                or self.alarm_run >= self.warm_up_frames
+                and not self.criterion_met):
             return None
         full = INIT_MIN_FRAMES
         if interval:
@@ -884,11 +875,11 @@ class DetectMixin(ImageMixin):
         so only there does another file mean another job. A job from the
         other storage is another job, whatever its name (same_job). A
         switch from one printer file to another stays unresolved: it may
-        be the same job. A start of unknown storage is not a mismatch, and
-        neither is a failing status read -- a broken reading must not
-        disable the action. The same file printed again is not told apart.
+        be the same job. A failing status read is not a mismatch -- a
+        broken reading must not disable the action. The same file printed
+        again is not told apart.
         """
-        if expected is None or expected.on_printer is None:
+        if expected is None:
             return None
         try:
             current = printer_status_or_unknown(self, self._logger).file
@@ -1125,7 +1116,8 @@ class DetectMixin(ImageMixin):
             self._note_sampler_failure(warn_state, exc)
             return None
 
-    def _put_and_publish(self, buf, image, score, captured_at, epoch, input=None):
+    def _put_and_publish(self, buf, image, score, captured_at, epoch,
+                         input=None, began_at=None):
         """put() one candidate and, only on acceptance, publish it.
 
         Gating the publish on put()'s own return is what stops a
@@ -1133,7 +1125,7 @@ class DetectMixin(ImageMixin):
         reaching the live view: it predates a settings/camera change
         and would be shown under a mask that has since moved.
         """
-        if not buf.put(image, score, captured_at, epoch):
+        if not buf.put(image, score, captured_at, epoch, began_at):
             return False
         # FrameStore rechecks the bound offer at its actual write. An epoch
         # may have moved after put() released the candidate-buffer lock.
@@ -1593,11 +1585,12 @@ class DetectMixin(ImageMixin):
                        and (epoch != self.measurement_epoch
                             or buf.epoch != buffer_epoch))
             # The webhook that may get this picture, "" for none. It can be
-            # older than the last save, in the buffer or in the camera: the
-            # new address and the new permission are for later pictures.
+            # older than the last save, in the buffer or on its way from the
+            # camera: the new address and the new permission are for pictures
+            # that began later.
             picture_to = (self.webhook_url
                           if getattr(self, "webhook_picture", False)
-                          and candidate.captured_at > self.webhook_changed_at
+                          and candidate.began_at > self.webhook_changed_at
                           else "")
         try:
             if not retired:
@@ -1700,8 +1693,11 @@ class DetectMixin(ImageMixin):
                     'percentage_area': percentage_area,
                     'elapsed_time': elapsed_time,
                 })
-                self.alarm_run = (max(self.alarm_run, 0) + 1 if alarming
-                                  else min(self.alarm_run, 0) - 1)
+                if alarming:
+                    self.alarm_run = max(self.alarm_run, 0) + 1
+                    self.alarm_full = self.pace.full
+                else:
+                    self.alarm_run = min(self.alarm_run, 0) - 1
                 self._prune_and_count()
                 threshold_met, ratio = self._decide(now)
                 warming_up = not self._armed(now)
@@ -1838,6 +1834,15 @@ class DetectMixin(ImageMixin):
                 return
             moved_to = (self._platform_job_moved(print_file)
                         if act and not settings_moved else None)
+            over = False
+
+            def is_job(file):
+                """Asked directly before the command. The end of the print
+                counts in the core at once, and then waits for this gate."""
+                with self.lock:
+                    runs = self._verdict_is_current(run, epoch)
+                return (runs and self.action_tracker.mark()[1] != "ended"
+                        and other_job(print_file, file) is None)
             if act and settings_moved:
                 self._logger.info(
                     "Settings changed while this frame was being judged; "
@@ -1846,9 +1851,10 @@ class DetectMixin(ImageMixin):
             elif act and moved_to is None:
                 latch = False
                 try:
-                    self.perform_action(decided_action)
+                    self.perform_action(decided_action, is_job)
                 except OtherJob as exc:
-                    moved_to = exc.current
+                    moved_to = other_job(print_file, exc.current)
+                    over = moved_to is None
                 except PrinterActionUnconfirmed as exc:
                     action_failed = (
                         "PiNozCam could not confirm that the printer "
@@ -1913,25 +1919,26 @@ class DetectMixin(ImageMixin):
                             own_episode, did if acted else None)
                         if acted:
                             self._supersede_failure_notices(decided_action)
-            if moved_to is not None:
+            if over or moved_to is not None:
                 # The platform has moved on to another job whose start
-                # has not reached the core yet: the printer is no longer
-                # running the print this frame was judged in, so it is
-                # not touched. The failure is still that print's, and
-                # still news (the next job may be printing onto it): its
-                # evidence and alert go on below, saying why nothing was
-                # done. The next job's start retires them from its state.
-                job_moved = (
-                    "PiNozCam did not %s the printer: it now reports "
-                    "another job (%s) than the one this alert is about "
-                    "(%s)." % ({1: "pause", 2: "stop"}.get(
-                        decided_action, "act on"),
-                        _tell_apart(moved_to, print_file),
-                        _tell_apart(print_file, moved_to)))
+                # has not reached the core yet, or the end of this print
+                # came meanwhile: the printer is no longer running the
+                # print this frame was judged in, so it is not touched. The
+                # failure is still that print's, and still news (the next
+                # job may be printing onto it): its evidence and alert go
+                # on below, saying why nothing was done. The next job's
+                # start retires them from its state.
+                job_moved = "PiNozCam did not %s the printer: %s." % (
+                    {1: "pause", 2: "stop"}.get(decided_action, "act on"),
+                    "this print ended or was paused at that moment" if over
+                    else "it now reports another job (%s) than the one this "
+                         "alert is about (%s)" % (
+                             _tell_apart(moved_to, print_file),
+                             _tell_apart(print_file, moved_to)))
                 self._logger.warning(
-                    "The printer is running another job than the one this "
-                    "frame was judged in; not touching the printer. Its "
-                    "alert still goes out.")
+                    "The printer no longer runs the print this frame was "
+                    "judged in; not touching the printer. Its alert still "
+                    "goes out.")
         if acted and not new_notify and did:
             # The episode was alerted before this action landed: no new
             # picture, one text. It has a receipt, so a pending Yes/No
@@ -2033,6 +2040,10 @@ class DetectMixin(ImageMixin):
             send_outlived()
             return
 
+        def only_the_print():
+            return f"Printer: {self.printer_label()}" + (
+                "" if print_file is None else f"\nFile: {print_file.name}")
+
         no_status, shown = False, None
         try:
             title, state, progress, nozzle_temp, bed_temp, file_metadata = \
@@ -2043,9 +2054,7 @@ class DetectMixin(ImageMixin):
                 "status", logging.ERROR,
                 "Could not read the printer status; the alert goes without "
                 "it.", exc_info=True)
-            status_message = f"Printer: {self.printer_label()}"
-            if print_file is not None:
-                status_message += f"\nFile: {print_file.name}"
+            status_message = only_the_print()
         else:
             status_message = (
                 f"Printer: {title}\nStatus: {state}\nProgress: {progress}\n"
@@ -2066,8 +2075,7 @@ class DetectMixin(ImageMixin):
         if next_job:
             # State, progress and temperatures are those of the next job, or
             # can be.
-            status_message = (f"Printer: {self.printer_label()}\n"
-                              f"File: {print_file.name}")
+            status_message = only_the_print()
 
         # Notifying is separate from act; only one alert per episode is
         # emitted and notify_met is set before dispatch.
@@ -2165,7 +2173,7 @@ class DetectMixin(ImageMixin):
                     text_id, texts = self._take_failure_notices()
                 caption = caption_with(carried)
                 about = notify.About(
-                    print_file, act and next_job and not own_action,
+                    print_file, act and moved and not own_action,
                     picture_to)
                 if will_send or held:
                     # An alert that no chat got goes again with a later
@@ -3358,20 +3366,16 @@ class DetectMixin(ImageMixin):
     # nothing to announce.
     ACTION_NAMES = {1: "Pause request sent", 2: "Stop request sent"}
 
-    def perform_action(self, action=None):
+    def perform_action(self, action=None, is_job=None):
         """Pause (1), cancel (2) or do nothing (0). Returns nothing.
 
         `action` is the value the caller DECIDED on; it defaults to the live
         setting for callers that have no decision to carry. The detection
         path passes its own, so a settings save landing between the
         generation check and this call cannot change what runs. The platform
-        looks at its job once more: another one raises OtherJob.
+        asks is_job once more (Host.pause_print): no raises OtherJob.
         """
         action = self.action if action is None else action
-        expected = self.print_file
-
-        def is_job(file):
-            return other_job(expected, file) is None
         # Throttled per action: a refused Pause must not hide the first
         # "Stopping print..." when the user changes the action to Stop.
         if action == 1:

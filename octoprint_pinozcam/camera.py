@@ -2,6 +2,7 @@
 
 import base64
 import logging
+import math
 import threading
 import time
 from email.message import Message
@@ -126,7 +127,8 @@ class CameraMixin(ImageMixin):
             info = provider() if provider is not None else self.picture_info()
         if not isinstance(info, PictureInfo):
             info = PictureInfo(*info)
-        return Picture(frame.jpeg_bytes, info, frame.captured_at)
+        return Picture(frame.jpeg_bytes, info, frame.captured_at,
+                       getattr(frame, "began_at", -math.inf))
 
     def _produce_pictures(self, producer):
         """Platform acquisition loop. Every delayed operation owns this sink.

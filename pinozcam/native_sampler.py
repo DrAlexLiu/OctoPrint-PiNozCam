@@ -601,14 +601,14 @@ class NativeFrameBuffer(FrameBuffer):
             self._check(channel, span)
         return answer
 
-    def put(self, image, score, captured_at, epoch=None):
+    def put(self, image, score, captured_at, epoch=None, began_at=None):
         """FrameBuffer.put, and a byte limit while the daemon scores.
 
         Every JPEG is a candidate then, whatever its size. The worst ones go
         until the rest fits; one picture stays, even over the limit.
         """
         with self._cv:
-            accepted = super().put(image, score, captured_at, epoch)
+            accepted = super().put(image, score, captured_at, epoch, began_at)
             if accepted and self._channel is not None:
                 while (len(self._items) > 1 and self._max_bytes
                        < sum(_cost(c.image) for c in self._items)):

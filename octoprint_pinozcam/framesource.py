@@ -7,6 +7,7 @@ contain credentials and must never be logged.
 """
 
 import logging
+import math
 import socket
 import threading
 import time
@@ -26,9 +27,11 @@ SourceSpec = namedtuple(
 
 
 # Frames remain encoded until selected. ``captured_at`` uses monotonic time;
-# ``sequence`` is meaningful only within one source instance.
-EncodedFrame = namedtuple("EncodedFrame", "jpeg_bytes captured_at sequence info",
-                          defaults=(None,))
+# ``sequence`` is meaningful only within one source instance. Both times are
+# those of the core's Picture (pinozcam/host.py).
+EncodedFrame = namedtuple(
+    "EncodedFrame", "jpeg_bytes captured_at sequence info began_at",
+    defaults=(None, -math.inf))
 
 
 class FrameSource:
@@ -389,6 +392,10 @@ class MjpegFrameSource(FrameSource):
     def _stream_once(self):
         """One connection attempt: connect, parse, publish, until the
         stream ends for any reason or stop() fires."""
+        # When the part that comes now began at the earliest: with the
+        # connection, or when the piece that has the end of the one before
+        # was asked for.
+        began_at = asked_at = time.monotonic()
         response = requests.get(
             self._spec.url, stream=True,
             timeout=(self._connect_timeout, self._stall_timeout))
@@ -412,7 +419,7 @@ class MjpegFrameSource(FrameSource):
                     if _looks_like_jpeg(part.body):
                         consecutive_invalid = 0
                         self._backoff = self._initial_backoff
-                        self._publish(part.body)
+                        self._publish(part.body, began_at)
                     else:
                         consecutive_invalid += 1
                         with self._cv:
@@ -424,12 +431,14 @@ class MjpegFrameSource(FrameSource):
                                 "consecutive invalid parts",
                                 self._spec.identity, consecutive_invalid)
                             return
+                    began_at = asked_at
+                asked_at = time.monotonic()
         finally:
             response.close()
             with self._resp_lock:
                 self._response = None
 
-    def _publish(self, jpeg_bytes):
+    def _publish(self, jpeg_bytes, began_at=-math.inf):
         """Publish into the capacity-one slot and count unread overwrites."""
         captured_at = time.monotonic()
         # Before the lock: it can read settings, and the detector waits for
@@ -445,7 +454,7 @@ class MjpegFrameSource(FrameSource):
                 self._counts["dropped"] += 1
             self._sequence += 1
             self._latest = EncodedFrame(
-                jpeg_bytes, captured_at, self._sequence, info)
+                jpeg_bytes, captured_at, self._sequence, info, began_at)
             self._cv.notify_all()
         if self._down:
             self._down = False
@@ -606,6 +615,7 @@ class HttpSnapshotFrameSource(FrameSource):
         Full decoding is deferred to the consumer. SOI-valid corrupt data may
         therefore retry at the normal poll rate rather than error backoff.
         """
+        began_at = time.monotonic()
         try:
             raw = self._fetch()
         except Exception as exc:                          # noqa: BLE001
@@ -629,14 +639,14 @@ class HttpSnapshotFrameSource(FrameSource):
                 "HTTP snapshot did not look like a JPEG (%s), "
                 "retrying", self._spec.identity)
             return False
-        self._publish(raw)
+        self._publish(raw, began_at)
         return True
 
     def _clear_latest_locked(self):
         """Atomically clear a pre-failure frame without resetting sequence."""
         self._latest = None
 
-    def _publish(self, jpeg_bytes):
+    def _publish(self, jpeg_bytes, began_at=-math.inf):
         """Publish into the capacity-one slot and count unread overwrites."""
         captured_at = time.monotonic()
         # Before the lock: it can read settings, and the detector waits for
@@ -652,7 +662,7 @@ class HttpSnapshotFrameSource(FrameSource):
                 self._counts["dropped"] += 1
             self._sequence += 1
             self._latest = EncodedFrame(
-                jpeg_bytes, captured_at, self._sequence, info)
+                jpeg_bytes, captured_at, self._sequence, info, began_at)
             self._cv.notify_all()
         if self._down:
             self._down = False
@@ -730,11 +740,12 @@ class StaticFileFrameSource(FrameSource):
                 if sequence > last_sequence:
                     with self._lock:
                         self._counts["yielded"] += 1
+                    captured_at = self._captured_at(sequence, start_monotonic)
+                    provider = self._spec.geometry_provider
                     return EncodedFrame(
-                        jpeg_bytes,
-                        self._captured_at(sequence, start_monotonic),
-                        sequence, (self._spec.geometry_provider()
-                                   if callable(self._spec.geometry_provider) else None))
+                        jpeg_bytes, captured_at, sequence,
+                        provider() if callable(provider) else None,
+                        captured_at)
             if stop is not None and stop.is_set():
                 return None
             remaining = deadline - time.monotonic()

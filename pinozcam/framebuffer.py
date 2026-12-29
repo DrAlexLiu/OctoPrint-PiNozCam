@@ -5,6 +5,7 @@ keeps capture and inference loosely coupled and avoids dropping every frame
 while inference is running.
 """
 
+import math
 import threading
 import time
 from collections import namedtuple
@@ -31,8 +32,10 @@ DEFAULT_MAX_AGE = 4.0
 # pixels decodes the former (image.py AnalysisFrame and decoded_view).
 # `context_id` is the native protocol's id of the conditions it was taken
 # under (native_sampler.py), 0 without a daemon that knows them.
-Candidate = namedtuple("Candidate", "image score captured_at context_id",
-                       defaults=(0,))
+# `began_at` is that of the camera's Picture.
+Candidate = namedtuple(
+    "Candidate", "image score captured_at context_id began_at",
+    defaults=(0, -math.inf))
 
 
 def is_decoded(candidate):
@@ -117,15 +120,15 @@ class FrameBuffer:
             self._items = []
             return self._epoch
 
-    def put(self, image, score, captured_at, epoch=None):
+    def put(self, image, score, captured_at, epoch=None, began_at=None):
         """Add a candidate. Never blocks; drops the worst when full.
 
         Returns True if the frame was ACCEPTED, False if it was refused
         (closed, or captured under an epoch that has since moved).
-        `captured_at` is monotonic and must be the time the GRAB began,
-        not the time of this call: a grab and its optional measurement
-        take 40-170 ms depending on the board, and the age that matters
-        is the age of the picture.
+        `captured_at` and `began_at` are those of the Picture, not the time
+        of this call: to decode and measure it takes 40-170 ms depending on
+        the board, and the age that matters is the age of the picture.
+        Without `began_at` it is as `captured_at`.
 
         `epoch` is what the caller read before starting that grab. If it
         has moved since, the frame belongs to a configuration that no
@@ -140,7 +143,9 @@ class FrameBuffer:
                 return False
             # Expire stale candidates before eviction and insertion decisions.
             self._expire(time.monotonic())
-            self._items.append(Candidate(image, score, captured_at))
+            self._items.append(Candidate(
+                image, score, captured_at,
+                began_at=captured_at if began_at is None else began_at))
             self._counts["produced"] += 1
             if score != UNMEASURED:
                 self._counts["measured"] += 1
