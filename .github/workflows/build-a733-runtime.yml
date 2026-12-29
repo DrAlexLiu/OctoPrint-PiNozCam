@@ -15,7 +15,7 @@ on:
       version:
         description: Runtime wheel version
         required: true
-        default: "1.1.2rc1"
+        default: "1.1.2rc2"
       models_release:
         description: >-
           Release of this repository to take the models from (empty: Hugging
