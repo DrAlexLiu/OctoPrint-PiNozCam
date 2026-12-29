@@ -24,7 +24,7 @@
 
 **Why it is free:** the AI runs on your board, and remote access runs in your own
 free Cloudflare account. There is no PiNozCam server that somebody must pay for.
-You get every feature, for as many printers as you have.
+You get every feature.
 
 **Privacy first:** PiNozCam collects no statistics. The AI sends no picture
 anywhere. Alerts and remote access are off until **you** turn them on
@@ -85,6 +85,24 @@ its own address and login.
 
 **You need no VPN, no domain, no open port in your router and no bank card.**
 
+### 💪 Why this way is better for a printer
+
+- **No extra app.** Every browser works, and so does your OctoPrint app. A VPN such
+  as Tailscale needs its own app on every phone and computer.
+- **No server to set up.** PiNozCam puts the gateway into your own free Cloudflare
+  account. You rent nothing, and there is nothing to look after.
+- **Your own way in.** Your data goes through your own Cloudflare account, not through
+  a server of PiNozCam or of a 3D printing service.
+- **A much larger network.** Cloudflare has servers in [more than 340 cities](https://www.cloudflare.com/network/).
+  When Tailscale finds no direct way, it sends your data through one of its relay
+  servers in [about 27 cities](https://tailscale.com/kb/1232/derp-servers).
+- **28 hours of HD video each day**, at 20 fps. That is more than a day has.
+- **All your printers share one gateway**, up to 60. A view has no time limit. The
+  free plan of some other services allows only one printer, or only 5 fps.
+- **Encrypted, with two logins:** one for the address, and the one of your OctoPrint.
+- **It switches itself off.** Set **Turn off after** to some minutes, hours or days.
+  Remote access then ends without you.
+
 ### 📱 Works with the apps you know
 
 **iPhone**
@@ -120,6 +138,8 @@ or computer works too.
 
 These times are for one viewer and Cloudflare's free plan. One view has no time
 limit. A second viewer or a second printer uses the same daily limit.
+Do you need more video time? Use direct video, enter a lower **Video speed**, or use
+the paid plan of Cloudflare.
 
 **Direct video (WebRTC)** goes straight from your board to you, not through
 Cloudflare. It needs much less data. It works in the browser and in the paid
@@ -134,7 +154,6 @@ does not work, you see the normal video
 - **Two locks:** the address has its own login name and password. Behind it is
   the login of your OctoPrint.
 - **New password** logs out all browsers and apps at once.
-- **Turn off after** ends remote access after some minutes, hours or days.
 - **Your own account:** the gateway is a small program in your own Cloudflare
   account. The way to it and from it is encrypted. Cloudflare itself can read the
   data, so this is not end-to-end encryption

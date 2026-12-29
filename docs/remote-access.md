@@ -220,8 +220,8 @@ login name does the same.
 
 ## More than one printer
 
-One gateway serves all printers of your account. Each printer has its own
-address, login and password.
+One gateway serves all printers of your account, at most 60. Each printer has its
+own address, login and password.
 
 Do steps 2 to 6 on the next board too. Use a token of the **same** Cloudflare
 account. Give each printer another name.
