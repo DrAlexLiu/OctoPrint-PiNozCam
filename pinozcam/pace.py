@@ -26,6 +26,8 @@ class Pace:
         self.steps = deque(maxlen=20000)
         # The pictures of a full window; infinite until one is known.
         self.full = math.inf
+        # The same, if it had only steps as short as the last ones.
+        self.at_speed = 0
         # The mean seconds from picture to picture in it, with the outages
         # and without the pauses; 0.0 until it is known.
         self.mean = 0.0
@@ -38,13 +40,16 @@ class Pace:
             if len(self.steps) >= STEPS:
                 # A late picture counts as one in time, an outage as nothing.
                 shortest = min(self.steps[-i] for i in range(1, STEPS + 1))
+                self.at_speed = (1 + int(window / shortest) if shortest > 0
+                                 else math.inf)
                 if step < 2 * shortest:
                     self.clock += shortest
         self.times.append(self.clock)
         while len(self.times) > 1 and self.clock - self.times[1] >= window:
             self.times.popleft()
         if self.clock - self.times[0] >= window:
-            self.full = len(self.times)
+            # Slower pictures from before a change of speed count as quick.
+            self.full = max(len(self.times), self.at_speed)
         else:
             self.full = math.inf
         while len(self.steps) > max(STEPS, len(self.times)):

@@ -79,7 +79,10 @@ If the ratio is high only because pictures are missing, PiNozCam does not act. T
 tab says **AI warming up**.
 
 **When you resume** a print that PiNozCam paused, the same failure does not pause
-it again. If the failure goes away and comes back, PiNozCam acts again.
+it again. If the failure goes away and comes back, PiNozCam acts again. The alarming
+pictures from before the pause must leave the Black Box first. So after a short pause,
+make sure that the failure is gone before you resume. PiNozCam cannot tell a new
+failure in the first two minutes from the old one.
 
 **When you change** the score, the area, the Black Box length or the sensitivity,
 PiNozCam empties the Black Box and warms up again. A change of the camera, of the

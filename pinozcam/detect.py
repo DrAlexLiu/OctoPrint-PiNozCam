@@ -282,14 +282,16 @@ class DetectMixin(ImageMixin):
     # Pictures the warm-up that runs, or the last one, needs. Set when it
     # begins.
     warm_up_frames = INIT_MIN_FRAMES
-    # What a full window holds now, and what it held when the last alarm came:
-    # that alarm does not become enough because the board is slower after it.
+    # What a full window holds now, and the most since the last alarm came: that
+    # alarm does not become enough because the board is slower after it.
     pace = Pace()
     alarm_full = math.inf
     # Alarming pictures judged one after the other, the last one included;
     # below zero: pictures without an alarm. A gap between them does not
     # matter.
     alarm_run = 0
+    # Whether all pictures since the last warm-up began were alarming.
+    alarms_only = False
     # When the first picture after the last pause, outage or start of a warm-up
     # was counted.
     interrupted_at = None
@@ -503,7 +505,7 @@ class DetectMixin(ImageMixin):
             step = max(step, getattr(self, "detection_interval", 0))
             enough = min(max(INIT_MIN_FRAMES, 1 + int(INIT_MIN_SECONDS / step)),
                          int(self.count_time / step))
-        return max(len(self.ai_results), enough)
+        return max(1, len(self.ai_results), enough)
 
     def _restart_warm_up_after_gap(self, now, judged_for, buf):
         """Start the warm-up again when no picture was counted for long.
@@ -520,8 +522,8 @@ class DetectMixin(ImageMixin):
 
         A gap in a warm-up does not start it again: the pictures and the time
         so far count. With a new start each time, a camera that fails every
-        40 s would keep the detection off. Nor does a gap in a row of alarms
-        as long as a warm-up that has not acted yet: they are evidence enough.
+        40 s would keep the detection off. Nor does a gap after a warm-up that
+        had only alarms and has not acted yet: they are evidence enough.
         So if each picture shows the failure, gaps delay the action by one
         warm-up at most: 20 pictures or those of 30 s.
 
@@ -539,6 +541,7 @@ class DetectMixin(ImageMixin):
         if self.detect_started_at is None or last is None:
             self.interrupted_at = now
             self.pace, self.alarm_full, self.alarm_run = Pace(), math.inf, 0
+            self.alarms_only = True
             return None
         interval = getattr(self, "detection_interval", 0)
         mean = self.pace.mean               # without this step
@@ -552,15 +555,14 @@ class DetectMixin(ImageMixin):
             self.interrupted_at = now
         if (gap <= max(INIT_MIN_SECONDS, 3 * step)
                 or not self._warmed_up(last)
-                or self.alarm_run >= self.warm_up_frames
-                and not self.criterion_met):
+                or self.alarms_only and not self.criterion_met):
             return None
         full = INIT_MIN_FRAMES
         if interval:
             full = min(full, int(min(self.count_time, WARM_UP_AGAIN_SECONDS)
                                  / interval))
         self.interrupted_at = self.detect_started_at = now
-        self.detect_frames = 0
+        self.detect_frames, self.alarms_only = 0, True
         self.warm_up_frames = full
         return gap
 
@@ -1698,6 +1700,8 @@ class DetectMixin(ImageMixin):
                     self.alarm_full = self.pace.full
                 else:
                     self.alarm_run = min(self.alarm_run, 0) - 1
+                    self.alarm_full = max(self.alarm_full, self.pace.full)
+                    self.alarms_only = False
                 self._prune_and_count()
                 threshold_met, ratio = self._decide(now)
                 warming_up = not self._armed(now)
