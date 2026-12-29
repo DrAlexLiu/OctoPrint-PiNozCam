@@ -569,6 +569,7 @@
 
     {% set control %}
     <div>
+      {# nosemgrep: SEC-XSS-0003 -- the QR library draws it; it has no text #}
       <div class="pinozcam-qr" data-bind="visible: remoteQrSvg, html: remoteQrSvg"></div>
       <span class="muted" data-bind="visible: !remoteQrSvg()">{{ _('Not generated yet') }}</span>
       <div class="pinozcam-qr-login" data-bind="visible: remoteAppUrl">

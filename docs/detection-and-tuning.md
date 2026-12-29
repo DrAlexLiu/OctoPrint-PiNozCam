@@ -53,26 +53,29 @@ at least 30 seconds. Until then it does not alert, pause or stop. The tab says
 about 20 minutes.
 
 **After a gap** PiNozCam warms up again. A gap is more than 30 seconds without a
-check: after a pause, after a camera error, or when the detection was off. If
-**Min. Check Interval (s)** is more than 10, a gap is longer than three
-intervals.
-
-A shorter gap also counts if it empties the Black Box. For example, a pause of 20
-seconds empties a Black Box of 10 seconds. After a camera error this is true only
-if the gap is longer than three intervals.
+check: after a pause, after a camera error, or when the detection was off. If the
+usual time between two checks is more than 10 seconds, a gap is longer than three
+of these times. After a shorter gap there is no warm-up.
 
 This warm-up also takes at least 30 seconds. With a long interval it needs fewer
 than 20 pictures. For example, it needs two with an interval of 60 seconds and a
 Black Box of 120 seconds. If the interval is as long as the Black Box or longer,
 there is no second warm-up.
 
-**After a shorter gap** that leaves pictures in the Black Box, there is no
-warm-up. PiNozCam counts the missed pictures as pictures without a failure.
+**A gap during a warm-up** does not start the warm-up again. The pictures and the
+time before the gap count. So a camera with many short errors delays an action by one
+warm-up at most.
 
-**One alarming picture** after a gap of any length is enough only if it was enough
-before the gap. This is true until the Black Box is full again. If the ratio is
-high only because of the gap, PiNozCam does not act, and the tab says **AI
-warming up**.
+**One alarming picture** alone is often a false alarm. PiNozCam compares it with the
+number of pictures that the Black Box usually holds. This is also true at the start
+of a print, after a gap and when a picture comes late.
+
+**Two or more alarming pictures** need no full Black Box. PiNozCam compares them
+with at least 20 pictures, or with the pictures of 30 seconds if these are more. If a
+full Black Box holds fewer pictures, it uses that number.
+
+If the ratio is high only because pictures are missing, PiNozCam does not act. The
+tab says **AI warming up**.
 
 **When you resume** a print that PiNozCam paused, the same failure does not pause
 it again. If the failure goes away and comes back, PiNozCam acts again.
@@ -162,11 +165,10 @@ about 2.4 seconds for a check, so it checks about 50 pictures in 120 seconds. On
 alarming picture is then 2%. At **Loosest** (1%) this is enough. At **Medium**
 (5%) PiNozCam needs three.
 
-On every board the Black Box is small at the start of a print. After the first 20
-pictures, one alarming picture is 5%. This is enough at **Medium**, **Loose** and
-**Loosest**. If the start of your prints causes false alerts, use **Detection
-Start Delay (s)**.
-
 To prevent this, use a stricter level or a longer **Black Box Length (s)**. The
 [performance guide](performance.md#failure-ratio-resolution-on-a-slow-board) has
 the numbers.
+
+On every board the Black Box is small at the start of a print. Two alarming pictures
+of the first 20 are 10%. This is enough at each level. If the start of your prints
+causes false alerts, use **Detection Start Delay (s)**.

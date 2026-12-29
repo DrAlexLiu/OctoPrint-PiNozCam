@@ -212,6 +212,9 @@ class PinozcamCore(ConfirmMixin, MaskMixin, DetectMixin, NotifyMixin,
         self.discord_error = None
         # True while the last message to the saved webhook did not arrive.
         self.webhook_failed = False
+        # When its address or Send Picture was changed last. An older picture
+        # does not go to it (DetectMixin._process_one_frame).
+        self.webhook_changed_at = 0.0
         # ChannelManager decides when a channel is rebuilt. It has the
         # generation of each channel, the pending markers, the two locks and
         # the worker. This object supplies only what a channel is: how to

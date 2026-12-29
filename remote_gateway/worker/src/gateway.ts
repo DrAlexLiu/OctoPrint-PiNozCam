@@ -4,7 +4,8 @@
 // claim of the printer's name. Nothing in one instance reaches another, so a
 // printer going offline, reconnecting or changing its password leaves every
 // other printer alone. One more instance, idFromName("__control"), holds the
-// removal freeze and never sees client traffic.
+// removal freeze, and one for each installation its newest login; those never
+// see client traffic.
 //
 // The Worker authenticates before it wakes an instance; what it routed
 // arrives in the internal route header (route.ts).
@@ -52,6 +53,11 @@ interface Seen {
   install: string;
   credVersion: number;
   at: number;
+}
+// The newest login of an installation, in that installation's own instance.
+export interface Newest {
+  credVersion: number;
+  loginId: string;
 }
 // The removal freeze, in the __control instance.
 export interface Freeze {
@@ -107,6 +113,7 @@ function boardGen(ws: WebSocket): number {
 const CLAIM_KEY = "claim";
 const FREEZE_KEY = "freeze";
 const SEEN_KEY = "seen";
+const NEWEST_KEY = "newest";
 const GUARD_KEY = "guard";
 // Set when the board said {op: "state", state: "off"}; cleared by a new link.
 const OFF_KEY = "off";
@@ -254,12 +261,17 @@ export class Gateway extends DurableObject<Env> {
   }
 
   // Rename: the passkeys under the old name, and the same ones under the new.
-  passkeysOf(who: Owner): Passkey[] {
-    return this.refuses(who) ? [] : this.passkeys.list(who);
+  // null: the Worker that asks lags behind, so what it sees says nothing.
+  passkeysOf(who: Owner): Passkey[] | null {
+    const problem = this.refuses(who);
+    return problem === "outdated" ? null : problem ? [] : this.passkeys.list(who);
   }
 
-  takePasskeys(who: Owner, passkeys: Passkey[]): void {
-    if (this.claimOwner() === who.install) this.passkeys.take(who, passkeys);
+  // False: the name was given to another installation meanwhile.
+  takePasskeys(who: Owner, passkeys: Passkey[]): boolean {
+    if (this.claimOwner() !== who.install) return false;
+    this.passkeys.take(who, passkeys);
+    return true;
   }
 
   addPasskey(who: Owner, from: string, given: NewPasskey, name: string): Problem | "conflict" | null {
@@ -306,6 +318,20 @@ export class Gateway extends DurableObject<Env> {
     this.passkeys.clear();
     this.pruneBoards();
     return true;
+  }
+
+  // ------------------------------------------------------------ newest login
+  // Only used on the instance of an installation. Every record that a server
+  // shows in a probe or a claim is told here, and the answer names the newest
+  // of them: a server that lags behind has an old record and cannot know it.
+  // For ever, not for CRED_GRACE_S: it decides about no visitor, only which
+  // version the plugin gives next and which login a rename may send again.
+  newestLogin(seen: Newest | null): Newest | null {
+    const kept = this.ctx.storage.kv.get<Newest>(NEWEST_KEY) ?? null;
+    if (!seen || (kept && (kept.credVersion > seen.credVersion
+      || (kept.credVersion === seen.credVersion && kept.loginId === seen.loginId)))) return kept;
+    this.ctx.storage.kv.put(NEWEST_KEY, seen);
+    return seen;
   }
 
   // ------------------------------------------------------------ freeze

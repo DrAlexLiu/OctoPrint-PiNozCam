@@ -1329,10 +1329,6 @@ class ApiMixin:
             mimetype="application/json",
         )
 
-    def is_blueprint_csrf_protected(self):
-        """Require CSRF tokens on this plugin's endpoints."""
-        return True
-
     def _running_bot_for(self, channel, token, destination):
         """The running bot for a test of (token, destination), or None.
 

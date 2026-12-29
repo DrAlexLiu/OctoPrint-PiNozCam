@@ -102,6 +102,11 @@ $(function () {
         return {type: type, body: body};
     };
 
+    // One GET of the plugin's own API, for its parsed JSON answer.
+    function getFromPlugin(path) {
+        return OctoPrint.get(OctoPrint.getBlueprintUrl("pinozcam") + path);
+    }
+
     function PiNozCAMViewModel(parameters) {
         var self = this;
 
@@ -185,7 +190,7 @@ $(function () {
         };
         self.refreshBackends = function () {
             if (self.availableBackends()) return;   // hardware does not change
-            $.ajax({url: "plugin/pinozcam/backends", type: "GET", dataType: "json"})
+            getFromPlugin("backends")
                 .done(function (r) {
                     if (!r || !Array.isArray(r.available)) return;
                     self.availableBackends(r.available);
@@ -681,7 +686,7 @@ $(function () {
                 self._liveMaskLoaded("");
                 return;
             }
-            $.ajax({url: "plugin/pinozcam/live_mask", type: "GET", dataType: "json"})
+            getFromPlugin("live_mask")
                 .done(function (r) {
                     if (self._liveMaskWanted !== id) return;
                     if (r && r.id === id) {
@@ -1765,18 +1770,7 @@ $(function () {
         self.maskClear = function () { if (self.maskEditor()) self.maskEditor().clear(); };
 
         self.openSettings = function () {
-            if (typeof OctoPrint !== "undefined" && OctoPrint.coreui
-                && OctoPrint.coreui.viewmodels
-                && OctoPrint.coreui.viewmodels.settingsViewModel) {
-                OctoPrint.coreui.viewmodels.settingsViewModel.show(
-                    "#settings_plugin_pinozcam");
-                return;
-            }
-            var link = document.querySelector(
-                'a[href="#settings_plugin_pinozcam"]');
-            if (link) { link.click(); return; }
-            var dialog = document.getElementById("settings_dialog");
-            if (dialog && window.jQuery) window.jQuery(dialog).modal("show");
+            self.settingsViewModel.show("#settings_plugin_pinozcam");
         };
 
         // PiNozCam's settings on one tab, scrolled to `anchor` (an element
@@ -2041,8 +2035,7 @@ $(function () {
             if (self._pollInFlight) return;
             self._pollInFlight = true;
             var release = function () { self._pollInFlight = false; };
-            $.ajax({ url: "plugin/pinozcam/check", type: "GET",
-                     dataType: "json" })
+            getFromPlugin("check")
                 .done(function (r) {
                     release();
                     self._pollDelay = POLL_MS;
@@ -2181,8 +2174,7 @@ $(function () {
         var EVIDENCE_RETRY_MS = 1000, EVIDENCE_RETRY_MAX_MS = 30000;
         self._loadEvidenceImage = function (vm) {
             vm._loading = true;
-            $.ajax({ url: "plugin/pinozcam/evidence/" + vm.id,
-                     dataType: "json" })
+            getFromPlugin("evidence/" + vm.id)
                 .done(function (r) {
                     vm._loading = false;
                     vm.image(r.image);
@@ -2336,7 +2328,7 @@ $(function () {
             // camera picture. OctoPrint puts the wizard on the page while it
             // is due.
             if (document.getElementById("wizard_plugin_pinozcam")) {
-                $.ajax({url: "plugin/pinozcam/snapshot_raw", dataType: "json"})
+                getFromPlugin("snapshot_raw")
                     .done(function (r) { self.wizardCameraOk(!!r.hasCamera); })
                     .fail(function () { self.wizardCameraOk(false); });
             }
@@ -2362,7 +2354,7 @@ $(function () {
         if (!problem) return;
         event.preventDefault();
         new PNotify({title: "File too large: " + file.name, title_escape: true,
-                     text: problem, type: "error", hide: false});
+                     text: problem, text_escape: true, type: "error", hide: false});
     });
 
     // Through the gateway, a command that waits too long is never given to
@@ -2390,10 +2382,10 @@ $(function () {
                      type: "error", hide: false});
     });
 
-    OCTOPRINT_VIEWMODELS.push([
-        PiNozCAMViewModel,
-        ["settingsViewModel", "loginStateViewModel"],
-        ["#tab_plugin_pinozcam", "#settings_plugin_pinozcam",
-         "#wizard_plugin_pinozcam"],
-    ]);
+    OCTOPRINT_VIEWMODELS.push({
+        construct: PiNozCAMViewModel,
+        dependencies: ["settingsViewModel", "loginStateViewModel"],
+        elements: ["#tab_plugin_pinozcam", "#settings_plugin_pinozcam",
+                   "#wizard_plugin_pinozcam"]
+    });
 });

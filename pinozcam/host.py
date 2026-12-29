@@ -64,6 +64,7 @@ Platform code that sets and saves settings of its own does so under
 core.settings_write_lock, after core._settle_owed()
 (pinozcam/settings_store.py).
 """
+import inspect
 import math
 import numbers
 import re
@@ -90,6 +91,16 @@ class PrinterActionError(HostError):
     The message is shown to the user, so it must say what happened in plain
     words and carry no secret.
     """
+
+
+class OtherJob(PrinterActionError):
+    """pause/resume/cancel was not sent: the platform runs another job than
+    the one it was for (is_job said no). `current` is the PrintFile it shows,
+    or None."""
+
+    def __init__(self, current=None):
+        super().__init__("the printer runs another job")
+        self.current = current
 
 
 class PrinterActionUnconfirmed(HostError):
@@ -201,6 +212,19 @@ def other_job(expected, current):
     if expected is None or expected.on_printer is None:
         return None
     return current if same_job(expected, current) is False else None
+
+
+def shows_other_job(file, shown):
+    """Whether the state and the numbers that the platform gives with the
+    PrintFile `shown` may be those of another print than `file`.
+
+    For a message, so stricter than other_job, which is for a printer action:
+    a message can leave out what is not certain. Two names on a storage that
+    nobody knows are two prints here. Two on the printer's own are not: its
+    firmware opens files within one job.
+    """
+    same = same_job(file, shown)
+    return not (same or same is None and file.on_printer and shown.on_printer)
 
 
 @dataclass(frozen=True)
@@ -399,8 +423,14 @@ class Host:
         """The printer's state, job progress, temperatures and file."""
         raise CapabilityMissing("printer_status")
 
-    def pause_print(self) -> None:
+    def pause_print(self, is_job=None) -> None:
         """Ask the printer to pause the current job.
+
+        is_job(file) says whether the PrintFile that the platform shows now
+        (None: unknown) is still the job to pause. Ask it directly before the
+        command, after every slow read, and raise OtherJob when it says no.
+        None: any job. A platform may leave this argument out; its command
+        then goes to the job that runs when it arrives.
 
         Three outcomes, never inferred from a guess:
         * return -- the platform took THIS request (not that the printer
@@ -415,11 +445,11 @@ class Host:
         """
         raise CapabilityMissing("pause_print")
 
-    def resume_print(self) -> None:
+    def resume_print(self, is_job=None) -> None:
         """Ask the printer to resume a paused job. As pause_print."""
         raise CapabilityMissing("resume_print")
 
-    def cancel_print(self) -> None:
+    def cancel_print(self, is_job=None) -> None:
         """Ask the printer to cancel the current job. As pause_print."""
         raise CapabilityMissing("cancel_print")
 
@@ -542,6 +572,17 @@ def missing_capabilities(host) -> Tuple[str, ...]:
     cls = type(host)
     return tuple(name for name in REQUIRED_HOOKS
                  if getattr(cls, name, None) is getattr(Host, name))
+
+
+def ask_printer(hook, is_job) -> None:
+    """hook(is_job) for pause_print, resume_print or cancel_print; hook()
+    when the platform left the argument out."""
+    try:
+        inspect.signature(hook).bind(is_job)
+    except (TypeError, ValueError):
+        hook()
+    else:
+        hook(is_job)
 
 
 def printer_status_or_unknown(host, logger=None) -> PrinterStatus:

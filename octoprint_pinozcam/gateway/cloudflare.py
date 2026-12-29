@@ -371,11 +371,12 @@ class Cloudflare(object):
         return "Cloudflare(<token>)"
 
     # ------------------------------------------------------------ plumbing
-    def _call(self, call, method, path, json_body=None, raw=None, content_type=None):
+    def _call(self, call, method, path, json_body=None, raw=None, content_type=None, ready=None):
         """(status, envelope, headers) for a call that got an HTTP answer;
         classifies what cannot be a success for every call (network,
         rate limit, token, permission). Call-specific outcomes (404s) are
-        left to the caller."""
+        left to the caller. `ready()` runs directly before the request goes
+        out; what it raises stops the request."""
         headers = {"Authorization": "Bearer " + self._token, "User-Agent": self._ua}
         body = None
         if json_body is not None:
@@ -384,6 +385,8 @@ class Cloudflare(object):
         elif raw is not None:
             body = raw
             headers["Content-Type"] = content_type
+        if ready is not None:
+            ready()
         try:
             status, rheaders, data = self._transport(
                 method, self._api + path, headers, body, TIMEOUT
@@ -574,13 +577,14 @@ class Cloudflare(object):
             self._fail(status, env)
         return True
 
-    def delete_worker(self, account, name):
+    def delete_worker(self, account, name, ready=None):
         """Call 10: delete the whole script, never with `force`. False when
-        it is already gone."""
+        it is already gone. `ready`: see _call()."""
         status, env, _ = self._call(
             10,
             "DELETE",
             "/accounts/%s/workers/scripts/%s" % (account, urllib.parse.quote(name, safe="")),
+            ready=ready,
         )
         if status == 404:
             return False

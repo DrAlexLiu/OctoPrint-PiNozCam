@@ -129,7 +129,7 @@ PiNozCam sends a JSON object in UTF-8, with `Content-Type: application/json`:
 | `message` | the same text as in Telegram and Discord |
 | `printer` | the name of the printer |
 | `file` | the name of the print file that the message is about, or `null` |
-| `state` | the state of the printer: `printing`, `pausing`, `paused`, `resuming`, `finishing`, `idle`, `connecting`, `disconnected` or `error`, or `null`. It is `null` if the printer already has the next print. |
+| `state` | the state of the printer: `printing`, `pausing`, `paused`, `resuming`, `finishing`, `idle`, `connecting`, `disconnected` or `error`, or `null`. It is `null` if the printer can already have the next print. |
 | `action` | the setting **Action on Failure**: `none`, `pause` or `stop`. It is `none` if PiNozCam did not touch the printer because the next print already runs. |
 | `time` | the local time, for example `2026-12-28T15:20:00-05:00` |
 | `version` | the version of PiNozCam |

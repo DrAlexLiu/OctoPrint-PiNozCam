@@ -245,9 +245,13 @@ class CameraMixin(ImageMixin):
                 return (bool(getattr(config, "flipH", False)),
                         bool(getattr(config, "flipV", False)),
                         bool(getattr(config, "rotate90", False)))
+        # Only an OctoPrint before 1.9 comes here, or one without a camera.
         return (
+            # nosemgrep: BRK-PY-STG-0007
             bool(self._settings.global_get_boolean(["webcam", "flipH"])),
+            # nosemgrep: BRK-PY-STG-0008
             bool(self._settings.global_get_boolean(["webcam", "flipV"])),
+            # nosemgrep: BRK-PY-STG-0009
             bool(self._settings.global_get_boolean(["webcam", "rotate90"])),
         )
 
@@ -269,6 +273,7 @@ class CameraMixin(ImageMixin):
                     "Default snapshot URL came from the snapshot webcam's "
                     "configuration, not the legacy webcam.snapshot setting")
                 return url
+        # nosemgrep: DEP-PY-STG-0002 -- for an OctoPrint before 1.9
         return self._settings.global_get(["webcam", "snapshot"])
 
     def _default_webcam_config(self):

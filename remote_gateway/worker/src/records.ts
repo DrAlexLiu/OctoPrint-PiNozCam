@@ -140,6 +140,15 @@ export function gateCookieSignature(record: ActiveRecord, exp: number): Promise<
     `pzgate.v2.${record.printer}.${record.install}.${record.credVersion}.${exp}`);
 }
 
+// Which login a record has, without a word about it: the plugin makes a new
+// random cookie key for each new password and login name, and keeps it for a
+// new printer name (control.py, _register_flow). gateway/records.py has the
+// same: base64url(HMAC-SHA256(key = the cookie key's 32 bytes, message =
+// "pzpasskey.login.v1")).
+export function loginIdOf(record: ActiveRecord): Promise<string> {
+  return hmac(b64urlDecode(record.cookieKey), "pzpasskey.login.v1");
+}
+
 // The signature of a camera page's address (view.ts). gateway/board.py makes
 // it: base64url(HMAC-SHA256(key = the board key's text, message =
 // "pzview.v1.page.<printer>.<credVersion>.<camera>.<end>.<user>")).

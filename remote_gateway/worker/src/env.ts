@@ -13,3 +13,5 @@ export interface Env {
 // The Durable Object that holds the removal freeze. An underscore is never
 // part of a printer name, so it cannot collide.
 export const CONTROL = "__control";
+// With an installation's ID behind it: the object that knows its newest login.
+export const INSTALLATION = "__install.";

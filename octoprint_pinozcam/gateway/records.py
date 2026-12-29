@@ -59,6 +59,11 @@ def new_board_key():
     return b64url(secrets.token_bytes(32))
 
 
+def new_cookie_key():
+    """43 URL-safe characters (32 random bytes): one for each login."""
+    return b64url(secrets.token_bytes(32))
+
+
 def hash_password(salt, password):
     """base64url(HMAC-SHA256(key = the salt's 16 bytes, message = the
     password in UTF-8)), no padding."""
@@ -125,7 +130,7 @@ def active_record(
         "passSalt": salt,
         "passHash": hash_password(salt, password),
         "credVersion": cred_version,
-        "cookieKey": cookie_key or b64url(secrets.token_bytes(32)),
+        "cookieKey": cookie_key or new_cookie_key(),
     }
 
 
@@ -185,6 +190,15 @@ def parse_record(name, text):
         return None, "json"
     problem = record_problem(name, record)
     return (None, problem) if problem else (record, None)
+
+
+def login_id(cookie_key):
+    """Which login a record has, as the Worker's probe names it (loginIdOf in
+    records.ts): base64url(HMAC-SHA256(key = the cookie key's 32 bytes,
+    message = "pzpasskey.login.v1"))."""
+    return b64url(
+        hmac.new(b64url_decode(cookie_key), b"pzpasskey.login.v1", hashlib.sha256).digest()
+    )
 
 
 def gate_cookie_name(printer):

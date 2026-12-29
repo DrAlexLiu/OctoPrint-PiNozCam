@@ -4,7 +4,7 @@
 // clears them (gateway.ts, release). A new printer name means another object:
 // the claim of that name takes them along (manage.ts).
 import { PASSKEYS_MAX } from "./constants.ts";
-import { b64urlDecode, hmac } from "./records.ts";
+import { loginIdOf } from "./records.ts";
 import type { ActiveRecord } from "./records.ts";
 import { signatureOk } from "./signature.ts";
 import type { Algorithm, Bytes } from "./signature.ts";
@@ -45,12 +45,8 @@ export interface Owner {
   host: string;
 }
 
-// The login's ID comes from the record's cookie key. The plugin makes a new
-// random one for each new password and login name, and keeps it for a new
-// printer name (control.py, _register_flow).
 export async function ownerOf(rec: ActiveRecord, host: string): Promise<Owner> {
-  const loginId = await hmac(b64urlDecode(rec.cookieKey), "pzpasskey.login.v1");
-  return { install: rec.install, credVersion: rec.credVersion, loginId, host };
+  return { install: rec.install, credVersion: rec.credVersion, loginId: await loginIdOf(rec), host };
 }
 
 export interface Passkey {

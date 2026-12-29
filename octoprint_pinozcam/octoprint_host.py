@@ -12,6 +12,7 @@ from octoprint.events import Events
 from pinozcam.host import (
     Host,
     HostError,
+    OtherJob,
     PrinterActionError,
     PrinterActionUnconfirmed,
     PrinterState,
@@ -115,6 +116,13 @@ def event_print_file(payload):
                     payload.get("origin"))
 
 
+def current_file(data):
+    """The PrintFile of the job in OctoPrint's get_current_data(), or None."""
+    # Not event_print_file: OctoPrint's frozendict need not be a dict.
+    file = ((data or {}).get("job") or {}).get("file") or {}
+    return job_file(file.get("name"), file.get("path"), file.get("origin"))
+
+
 def _percent(progress):
     """PrintFailed's progress as 0..100: OctoPrint has sent both a fraction
     and a percentage there."""
@@ -170,15 +178,13 @@ class OctoPrintHostMixin(Host):
                               _number(reading.get("target")))
             for name, reading in heaters.items()
             if HEATER_NAME.match(str(name)) and isinstance(reading, dict)}
-        current = (data.get("job") or {}).get("file") or {}
         return PrinterStatus(
             state=STATE_IDS.get(state_id, PrinterState.UNKNOWN),
             raw=str(state_id or ""), progress=progress,
             temperatures=temperatures,
-            file=job_file(current.get("name"), current.get("path"),
-                          current.get("origin")))
+            file=current_file(data))
 
-    def _printer_action(self, verb, call):
+    def _printer_action(self, verb, call, is_job=None):
         """Run one OctoPrint printer command and tell whether it was taken.
 
         Returns only when the comm layer switched into the command's
@@ -186,7 +192,7 @@ class OctoPrintHostMixin(Host):
         the state could not be read before the call, or the call returned
         quietly having changed nothing. A platform failure once the call
         has begun is PrinterActionUnconfirmed: OctoPrint may already have
-        queued the command.
+        queued the command. OtherJob: is_job refused the current job.
         """
         taken = TAKEN[verb]
         try:
@@ -197,6 +203,18 @@ class OctoPrintHostMixin(Host):
             raise PrinterActionError(
                 "OctoPrint could not read the printer state (%s)"
                 % type(exc).__name__) from exc
+        if is_job is not None:
+            # One read of OctoPrint's memory, directly before the command.
+            # The rest of the race belongs to OctoPrint: its command names
+            # no job, so a job that starts between here and call() gets it.
+            try:
+                file = current_file(self._printer.get_current_data())
+            except NotImplementedError:
+                raise
+            except PLATFORM_FAILURES:
+                file = None
+            if not is_job(file):
+                raise OtherJob(file)
         try:
             call()
             after = self._printer.get_state_id()
@@ -216,17 +234,17 @@ class OctoPrintHostMixin(Host):
         raise PrinterActionUnconfirmed(
             "the printer went from %s to %s meanwhile" % (before, after))
 
-    def pause_print(self):
+    def pause_print(self, is_job=None):
         """OctoPrint queues the pause; PrintPaused follows on its event bus."""
-        self._printer_action("pause", self._printer.pause_print)
+        self._printer_action("pause", self._printer.pause_print, is_job)
 
-    def resume_print(self):
+    def resume_print(self, is_job=None):
         """As pause_print; PrintResumed follows."""
-        self._printer_action("resume", self._printer.resume_print)
+        self._printer_action("resume", self._printer.resume_print, is_job)
 
-    def cancel_print(self):
+    def cancel_print(self, is_job=None):
         """As pause_print; PrintCancelled follows."""
-        self._printer_action("cancel", self._printer.cancel_print)
+        self._printer_action("cancel", self._printer.cancel_print, is_job)
 
     def instance_name(self):
         """OctoPrint's Appearance > Title, or None when it is blank."""

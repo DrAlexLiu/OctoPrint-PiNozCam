@@ -27,15 +27,17 @@ from .discord_bot import DiscordBot
 from .discord_bot import buttons as discord_buttons
 from .discord_bot import confirm_buttons as discord_confirm_buttons
 from .host import (
+    OtherJob,
     PrinterActionError,
     PrinterActionUnconfirmed,
     PrinterState,
     PrintEvent,
     PrintFile,
     Temperature,
-    other_job,
+    ask_printer,
     printer_status_or_unknown,
     same_job,
+    shows_other_job,
 )
 from .telegram_bot import OTHER_CHAT_TEXT as TELEGRAM_OTHER_CHAT_TEXT
 from .telegram_bot import RETIRED_TEXT as TELEGRAM_RETIRED_TEXT
@@ -940,24 +942,24 @@ class NotifyMixin:
         print's file, and no state of another job.
         """
         about = about or About()
+        # The print that the message is about, before the platform's word.
+        file = about.file
+        if file is None and event == "printer_lost" and not earlier:
+            file = self.print_file      # its job went with the printer
         try:
             status = printer_status_or_unknown(self, self._logger)
-            state, file = status.state, status.file
+            state, shown = status.state, status.file
         except Exception:                                 # noqa: BLE001
             # An adapter bug must not keep an alert back.
             self._logger.exception("Could not read the printer status; the "
                                    "webhook message goes without it.")
-            state = file = None
+            state = shown = None
         action = self.action
-        if event == "printer_lost":
-            # The platform's job went with the printer.
-            file = self.print_file or file
-        if earlier:
-            state = file = None
-        elif about.refused or other_job(about.file, file) is not None:
-            # Of the reading that `state` is from.
+        if earlier or about.refused or shows_other_job(file, shown):
+            # `shown` is of the reading that `state` is from.
             state = None
-        file = about.file or file
+        if not earlier:
+            file = file or shown
         if about.refused:
             action = 0
         return webhook.build_payload(
@@ -1441,8 +1443,9 @@ class NotifyMixin:
         """Ask the platform for a confirmed action and answer the user.
 
         `asked` is the print the user confirmed it for (_print_now). That
-        print and its state are checked right before the platform is asked:
-        the next print may have taken its place since the question.
+        print and its state are checked right before the platform is asked,
+        and the print once more by the platform (Host.pause_print): the next
+        print may have taken its place since the question.
         reply(text) answers now: "request sent", the refusal, or "could not
         confirm". Accepted means the platform took the request, not that
         the printer did it;
@@ -1471,7 +1474,10 @@ class NotifyMixin:
                         self.ACTION_EVENT[action], channel, follow_up,
                         time.monotonic() + self.ACTION_WATCH_SECONDS,
                         status.file)
-                    hook()
+                    ask_printer(hook, lambda file: self._is_print(asked, file))
+        except OtherJob:
+            self.action_tracker.retire(watch)
+            problem = self.CONFIRM_STALE_TEXT
         except PrinterActionUnconfirmed as exc:
             # Maybe taken: the watch stays, so the outcome still reaches
             # this chat if the printer does it (and an ending print drops it).

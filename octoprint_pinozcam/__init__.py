@@ -196,6 +196,10 @@ class PinozcamPlugin(PinozcamCore,
         except Exception:                                   # noqa: BLE001
             self._logger.exception("Error turning the remote gateway off.")
 
+    def is_blueprint_csrf_protected(self):
+        """Require CSRF tokens on this plugin's endpoints."""
+        return True
+
     def is_template_autoescaped(self):
         """Opt in to Jinja autoescaping, which 1.13.0 will enforce anyway."""
         return True
@@ -320,13 +324,12 @@ _PRERELEASE_CHECK = _PrereleaseCheck()
 
 __plugin_name__ = "PiNozCam"
 __plugin_pythoncompat__ = ">=3.7,<4"
-# Detection is local, but the optional Telegram and Discord integrations
-# upload camera images to a third party, and a webhook sends its messages to
-# any address. The Plugin Manager surfaces this link where a user deciding
-# whether to install will look for it.
+# Detection is local. The optional parts (Telegram, Discord, the webhook and
+# remote access) send pictures and printer data to other services. The Plugin
+# Manager shows this link to a user who decides whether to install; the page on
+# plugins.octoprint.org has the same one.
 __plugin_privacypolicy__ = (
-    "https://github.com/DrAlexLiu/OctoPrint-PiNozCam/"
-    "blob/master/docs/notifications.md#privacy-notes"
+    "https://pinozcam.readthedocs.io/en/latest/#-private-by-default"
 )
 
 

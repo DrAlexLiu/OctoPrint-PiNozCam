@@ -33,12 +33,15 @@ from . import settings_schema as schema
 from .host import (
     CapabilityMissing,
     Host,
+    OtherJob,
     PrinterActionError,
     PrinterActionUnconfirmed,
     PrinterState,
+    ask_printer,
     missing_capabilities,
     other_job,
     printer_status_or_unknown,
+    shows_other_job,
 )
 from .image import AnalysisFrame, ImageMixin
 from .logthrottle import RepeatLimiter
@@ -56,9 +59,12 @@ EVIDENCE_KEEP = 3
 INIT_MIN_FRAMES = 20
 INIT_MIN_SECONDS = 30.0
 # The checks of a new warm-up after a pause may take this long, whatever the
-# Min. Check Interval is. If it took longer than the time between two
-# filament changes, it would start over each time and never end.
+# Min. Check Interval is: else a print with a filament change every few
+# minutes would be judged for a small part of the time only.
 WARM_UP_AGAIN_SECONDS = 300.0
+# Fewer steps from picture to picture do not tell what is usual: a print that
+# pauses after each picture has none.
+PICTURE_STEPS_MIN = 10
 # Pictures without the failure that end an open episode during the warm-up.
 EPISODE_END_FRAMES = 5
 # Rate-limit repeated sampler warnings.
@@ -179,12 +185,6 @@ ActionText = namedtuple("ActionText", "serial text attempts held about",
 # while `about`, (print_serial, episode), is still the current one.
 LateCopy = namedtuple("LateCopy", "name about caption image")
 
-# A time without pictures that the window still covers: when it ended, the
-# seconds in which pictures are missing (0 if it started the warm-up again,
-# which is evidence enough), the picture_step before it, and the pictures
-# that the window held before it (DetectMixin._only_over_by_a_gap).
-WindowGap = namedtuple("WindowGap", "end lost step before")
-
 # After a pending Yes/No held a notice or our own alert back: the wait
 # past the question's expiry before it is tried again, and the wait when
 # no question is open any more (answered between the send and the hold).
@@ -284,23 +284,18 @@ class DetectMixin(ImageMixin):
     # Pictures the warm-up that runs, or the last one, needs. Set when it
     # begins.
     warm_up_frames = INIT_MIN_FRAMES
-    # When the first of the warm-ups began that followed each other without
-    # an end.
-    warm_up_since = None
-    # The seconds from one judged picture to the next, and those of them in
-    # which none is judged: the last few, and the usual ones, None until two
-    # pictures were judged.
+    # The seconds from one judged picture to the next, if no pause is between
+    # them: the last ones, their mean, and the usual one. A few late pictures
+    # or outages change the mean only. 0.0 until PICTURE_STEPS_MIN are known.
     picture_steps = ()
-    picture_step = picture_wait = None
-    # WindowGap of each gap in the window. Under self.lock.
-    window_gaps = ()
-    # Pictures in the window at the last one; while a gap is in it, those
-    # before the gap if they were more.
-    window_before = 0
-    # The first picture after the last pause, Enable AI off or start of a
-    # warm-up: when it was counted, and the pictures since then with it.
+    picture_mean = picture_step = 0.0
+    # Alarming pictures judged one after the other, the last one included;
+    # below zero: pictures without an alarm. A gap between them does not
+    # matter.
+    alarm_run = 0
+    # When the first picture after the last pause, outage or start of a warm-up
+    # was counted.
     interrupted_at = None
-    frames_since = 0
     # Bumped under self.lock whenever an episode ends (the ratio falls
     # below the threshold). With measurement_epoch -- which a print start
     # and a reset bump -- it names one episode (_episode). An alert in
@@ -460,8 +455,6 @@ class DetectMixin(ImageMixin):
         while self.ai_results and self.ai_results[0]['time'] < cutoff:
             self.ai_results.popleft()
         self.count = sum(1 for entry in self.ai_results if entry['alarming'])
-        self.window_gaps = [gap for gap in self.window_gaps
-                            if gap.end > cutoff]
         # Evidence is a tiny bounded heap; rebuild it after filtering.
         self.evidence = [
             item for item in self.evidence if item[2]['time'] >= cutoff
@@ -483,51 +476,40 @@ class DetectMixin(ImageMixin):
 
     def _armed(self, now):
         """True once there is enough evidence to judge anything: the warm-up
-        is over, and the ratio is not over the threshold only because a gap
-        took pictures out of the window."""
-        return self._warmed_up(now) and not self._only_over_by_a_gap(now)
+        is over, and the ratio is not over the threshold only because the
+        window holds fewer pictures than usual (_least_pictures)."""
+        seen, alarms = len(self.ai_results), max(self.count, self.alarm_run)
+        return self._warmed_up(now) and not (
+            seen and alarms / self._least_pictures(alarms)
+            < self.failure_ratio <= self.count / seen)
 
-    def _window_without_gaps(self, now, enough=True):
-        """How many pictures the window would hold without the short gaps in
-        it. With `enough`, no more than a warm-up collects: so many are
-        evidence enough, also for a print that pauses at each layer."""
-        # The status page reads this without the lock.
-        seen, gaps = len(self.ai_results), self.window_gaps
-        if not gaps:
-            return seen
-        # Rounded up: a gap ends between two pictures. (.01: the steps are
-        # measured.)
-        full = seen + max(0, math.ceil(sum(
-            min(gap.lost, max(0.0, gap.end - now + self.count_time)) / gap.step
-            for gap in gaps) - .01))
-        if enough:
-            step = self.picture_step or gaps[-1].step
-            full = min(full, max(INIT_MIN_FRAMES,
-                                 1 + int(INIT_MIN_SECONDS / step)))
-        return max(seen, full)
+    def _least_pictures(self, alarms):
+        """The number of pictures that `alarms` are compared with, if the
+        window does not hold more. Whatever took the others does not matter:
+        a pause, a camera outage, 2 s of delay, or that the print began.
 
-    def _only_over_by_a_gap(self, now):
-        """Whether the alarms in the window reach the threshold only because
-        a gap (window_gaps) took pictures out of it.
+        One alarm alone (the picture before it was normal, too) is a false
+        one as a rule. It is compared with the pictures that a full window
+        holds, so it is enough only on a board that is so slow that it always
+        is. (.01: the steps are measured.)
 
-        A pause of 28 s leaves 2 pictures in a window of 30 s: one false
-        alarm is then 1 of 3 and would pause or cancel the print, where it is
-        1 of 31 without the pause. So the pictures a short gap took count as
-        pictures without an alarm. That needs no new warm-up: a real failure
-        acts after as many alarms as ever. More than one alarm is compared
-        with what a warm-up collects at most.
-
-        One alarm alone is no evidence at all if it was too few before the
-        gap: it is compared with the pictures of then, also after a gap that
-        started the warm-up again, until the window is full.
+        More alarms are compared with what a warm-up collects, or a full
+        window if that is less: so a failure at the start of a print, or in a
+        print that pauses at each layer, needs no full window.
         """
-        seen, alarms, gaps = len(self.ai_results), self.count, self.window_gaps
-        if not (gaps and seen and alarms):
-            return False
-        full = self._window_without_gaps(now, enough=alarms > 1)
+        # The status page reads this without the lock.
+        seen = len(self.ai_results)
+        # A longer interval counts at once when it is saved.
+        interval = getattr(self, "detection_interval", 0)
         if alarms == 1:
-            full = max([full] + [gap.before for gap in gaps])
-        return alarms / full < self.failure_ratio <= alarms / seen
+            step = max(self.picture_step, interval)
+            return (max(seen, 1 + math.ceil(self.count_time / step - .01))
+                    if step else math.inf)
+        step, enough = self.picture_mean, 0
+        if step:
+            enough = min(max(INIT_MIN_FRAMES, 1 + int(INIT_MIN_SECONDS / step)),
+                         int(self.count_time / max(step, interval)))
+        return max(seen, enough)
 
     def _restart_warm_up_after_gap(self, now, judged_for, buf):
         """Start the warm-up again when no picture was counted for long.
@@ -537,78 +519,58 @@ class DetectMixin(ImageMixin):
         cancel the print. The window, the evidence and an open episode stay.
         Call with self.lock held, before the picture is counted.
 
-        The time this picture was judged in is no gap, so a slow board never
-        starts over. Neither does one failed check at a long Min. Check
-        Interval. A pause or Enable AI off is no failed check (`buf`, where
-        the picture comes from, is another one than before), nor is a camera
-        outage of more than three usual steps: they also start the warm-up
-        again if they are shorter but leave no picture in a window that
-        normally holds more than one. Not for ever: gaps that follow each
-        other may do so for WARM_UP_AGAIN_SECONDS.
+        A gap is more than 30 s and more than three usual steps. The time this
+        picture was judged in is no gap, so a slow board never starts over. A
+        shorter gap needs no warm-up, even if it empties the window: a few
+        pictures alone decide nothing (_least_pictures).
 
-        Each gap goes to window_gaps (_only_over_by_a_gap), a camera outage
-        if a picture is missing.
+        A gap in a warm-up does not start it again: the pictures and the time
+        so far count. With a new start each time, a camera that fails every
+        40 s would keep the detection off. So if each picture shows the
+        failure, gaps delay the action by one warm-up at most: 20 pictures or
+        those of 30 s.
 
         The new warm-up needs no more pictures than a full window holds: at
         an interval of 30 s that is 4, and 20 would take 10 minutes without
         any action. A window longer than WARM_UP_AGAIN_SECONDS counts as that
-        long. If a warm-up was still running, the new one needs at least the
-        pictures that were left of it. A window that never holds more than
-        one picture is as full as ever after a gap.
+        long. A window that never holds more than one picture is as full as
+        ever after a gap.
 
         Returns the gap in seconds when the warm-up starts again, else None.
         """
         last, self.detect_last_at = self.detect_last_at, now
         interrupted = buf is not self.detect_last_buffer
         self.detect_last_buffer = buf
-        self.frames_since += 1
         if self.detect_started_at is None or last is None:
-            self.warm_up_since = self.interrupted_at = now
-            self.frames_since = 1
-            self.picture_steps = []
-            self.picture_step = self.picture_wait = None
-            self.window_gaps = []
+            self.interrupted_at = now
+            self.picture_steps, self.alarm_run = [], 0
+            self.picture_mean = self.picture_step = 0.0
             return None
         interval = getattr(self, "detection_interval", 0)
         if interval >= self.count_time:
             return None
         gap = now - judged_for - last
-        step, wait = self.picture_step, self.picture_wait
-        if step:                            # a save can have changed it
-            step, wait = max(step, interval), max(wait, interval - judged_for)
-        if interrupted:
-            self.interrupted_at, self.frames_since = now, 1
-        elif now > last:
-            # Medians: a few outages do not change them, and they follow a
-            # camera or a board that has become slower.
-            self.picture_steps = [*self.picture_steps[-8:], (now - last, gap)]
-            self.picture_step, self.picture_wait = (
-                sorted(values)[len(values) // 2]
-                for values in zip(*self.picture_steps))
-        lost = gap - wait if step else 0.0
-        warming_up = not self._warmed_up(last)
-        emptied = ((interrupted or step and gap > 3 * max(interval, step))
-                   and max(judged_for, step or 0) < self.count_time
-                   and now - last > self.count_time)
-        if warming_up and now - self.warm_up_since >= WARM_UP_AGAIN_SECONDS:
-            emptied = False
-        if gap <= max(INIT_MIN_SECONDS, 3 * interval) and not emptied:
-            if step and lost > (0 if interrupted else step / 2):
-                self.window_gaps = [*self.window_gaps, WindowGap(
-                    now, lost, step, self.window_before)]
+        step = max(self.picture_step, interval)
+        if interrupted or self.picture_step and gap > 3 * step:
+            self.interrupted_at = now
+        if not interrupted and now > last:
+            self.picture_steps = steps = [*self.picture_steps[-99:],
+                                          now - last]
+            if len(steps) >= PICTURE_STEPS_MIN:
+                self.picture_mean = sum(steps) / len(steps)
+                # The middle one follows a slower camera or board after 50.
+                self.picture_step = min(self.picture_mean,
+                                        sorted(steps)[len(steps) // 2])
+        if (gap <= max(INIT_MIN_SECONDS, 3 * step)
+                or not self._warmed_up(last)):
             return None
         full = INIT_MIN_FRAMES
         if interval:
             full = min(full, int(min(self.count_time, WARM_UP_AGAIN_SECONDS)
                                  / interval))
-        if not warming_up:
-            self.warm_up_since = now
-        self.interrupted_at, self.frames_since = now, 1
-        self.window_gaps = [WindowGap(now, 0.0, 1.0, self.window_before)]
-        self.detect_started_at = now
-        self.warm_up_frames = max(full,
-                                  self.warm_up_frames - self.detect_frames)
+        self.interrupted_at = self.detect_started_at = now
         self.detect_frames = 0
+        self.warm_up_frames = full
         return gap
 
     def _failure_still_in_view(self, ratio, failure_ratio):
@@ -619,13 +581,13 @@ class DetectMixin(ImageMixin):
         the threshold proves nothing yet: a failure on 40 % of the pictures
         often misses the first ones. Ending the episode then would pause a
         print that the user resumed a second time for the same failure. It
-        ends only when the ratio is below the threshold and
-        EPISODE_END_FRAMES pictures were judged since the pause, all without
-        an alarm. An alarm from before the pause that is still in the window
+        ends only when the ratio is below the threshold and the last
+        EPISODE_END_FRAMES pictures and all since the pause are without an
+        alarm. An alarm from before the pause that is still in the window
         does not keep it open: the user may have repaired the print since.
         """
         return (ratio >= failure_ratio
-                or self.frames_since < EPISODE_END_FRAMES
+                or self.alarm_run > -EPISODE_END_FRAMES
                 or any(entry['alarming'] for entry in self.ai_results
                        if entry['time'] >= self.interrupted_at))
 
@@ -1571,12 +1533,6 @@ class DetectMixin(ImageMixin):
                 # window.
                 epoch = self.measurement_epoch
                 decided_generation = self.settings_generation
-                # Where a picture may go that is taken now: "" is nowhere.
-                # The alert is made after inference, drawing and encoding,
-                # and a save by then speaks of later pictures.
-                picture_to = (getattr(self, "webhook_url", "")
-                              if getattr(self, "webhook_picture", False)
-                              else "")
                 # And the epoch of the buffer it is taken from. A camera
                 # change bumps it (MaskMixin._note_source_frame), and a
                 # save publishes its generation first and retires the
@@ -1636,6 +1592,13 @@ class DetectMixin(ImageMixin):
             retired = (decided_generation == self.settings_generation
                        and (epoch != self.measurement_epoch
                             or buf.epoch != buffer_epoch))
+            # The webhook that may get this picture, "" for none. It can be
+            # older than the last save, in the buffer or in the camera: the
+            # new address and the new permission are for later pictures.
+            picture_to = (self.webhook_url
+                          if getattr(self, "webhook_picture", False)
+                          and candidate.captured_at > self.webhook_changed_at
+                          else "")
         try:
             if not retired:
                 # The frame from here on: the verdict, the live view, the
@@ -1737,12 +1700,13 @@ class DetectMixin(ImageMixin):
                     'percentage_area': percentage_area,
                     'elapsed_time': elapsed_time,
                 })
+                self.alarm_run = (max(self.alarm_run, 0) + 1 if alarming
+                                  else min(self.alarm_run, 0) - 1)
                 self._prune_and_count()
-                self.window_before = max([len(self.ai_results)] + [
-                    gap.before for gap in self.window_gaps])
                 threshold_met, ratio = self._decide(now)
                 warming_up = not self._armed(now)
-                thin = self._window_without_gaps(now) > len(self.ai_results)
+                thin = (now - self.interrupted_at < self.count_time and
+                        len(self.ai_results) < self._least_pictures(0))
                 decided_action = self.action
                 # The alert's facts, fixed here: what is drawn, told
                 # and kept later says what THIS verdict saw, whatever
@@ -1874,34 +1838,17 @@ class DetectMixin(ImageMixin):
                 return
             moved_to = (self._platform_job_moved(print_file)
                         if act and not settings_moved else None)
-            if moved_to is not None:
-                # The platform has moved on to another job whose start
-                # has not reached the core yet: the printer is no longer
-                # running the print this frame was judged in, so it is
-                # not touched. The failure is still that print's, and
-                # still news (the next job may be printing onto it): its
-                # evidence and alert go on below, saying why nothing was
-                # done. The next job's start retires them from its state.
-                job_moved = (
-                    "PiNozCam did not %s the printer: it now reports "
-                    "another job (%s) than the one this alert is about "
-                    "(%s)." % ({1: "pause", 2: "stop"}.get(
-                        decided_action, "act on"),
-                        _tell_apart(moved_to, print_file),
-                        _tell_apart(print_file, moved_to)))
-                self._logger.warning(
-                    "The printer is running another job than the one this "
-                    "frame was judged in; not touching the printer. Its "
-                    "alert still goes out.")
-            elif act and settings_moved:
+            if act and settings_moved:
                 self._logger.info(
                     "Settings changed while this frame was being judged; "
                     "not acting on it. The next frame decides under the new "
                     "parameters.")
-            elif act:
+            elif act and moved_to is None:
                 latch = False
                 try:
                     self.perform_action(decided_action)
+                except OtherJob as exc:
+                    moved_to = exc.current
                 except PrinterActionUnconfirmed as exc:
                     action_failed = (
                         "PiNozCam could not confirm that the printer "
@@ -1966,6 +1913,25 @@ class DetectMixin(ImageMixin):
                             own_episode, did if acted else None)
                         if acted:
                             self._supersede_failure_notices(decided_action)
+            if moved_to is not None:
+                # The platform has moved on to another job whose start
+                # has not reached the core yet: the printer is no longer
+                # running the print this frame was judged in, so it is
+                # not touched. The failure is still that print's, and
+                # still news (the next job may be printing onto it): its
+                # evidence and alert go on below, saying why nothing was
+                # done. The next job's start retires them from its state.
+                job_moved = (
+                    "PiNozCam did not %s the printer: it now reports "
+                    "another job (%s) than the one this alert is about "
+                    "(%s)." % ({1: "pause", 2: "stop"}.get(
+                        decided_action, "act on"),
+                        _tell_apart(moved_to, print_file),
+                        _tell_apart(print_file, moved_to)))
+                self._logger.warning(
+                    "The printer is running another job than the one this "
+                    "frame was judged in; not touching the printer. Its "
+                    "alert still goes out.")
         if acted and not new_notify and did:
             # The episode was alerted before this action landed: no new
             # picture, one text. It has a receipt, so a pending Yes/No
@@ -2093,11 +2059,13 @@ class DetectMixin(ImageMixin):
                 status_message += f"\nFile: {name}"
                 # State and figures are those of the job in the same reading.
                 shown = notify.job_of(file_metadata)
-        next_job = (job_moved is not None
-                    or other_job(print_file, shown) is not None
-                    or self._platform_job_moved(print_file) is not None)
+        moved = (job_moved is not None
+                 or other_job(print_file, shown) is not None
+                 or self._platform_job_moved(print_file) is not None)
+        next_job = moved or shows_other_job(print_file, shown)
         if next_job:
-            # State, progress and temperatures are those of the next job.
+            # State, progress and temperatures are those of the next job, or
+            # can be.
             status_message = (f"Printer: {self.printer_label()}\n"
                               f"File: {print_file.name}")
 
@@ -3396,20 +3364,25 @@ class DetectMixin(ImageMixin):
         `action` is the value the caller DECIDED on; it defaults to the live
         setting for callers that have no decision to carry. The detection
         path passes its own, so a settings save landing between the
-        generation check and this call cannot change what runs.
+        generation check and this call cannot change what runs. The platform
+        looks at its job once more: another one raises OtherJob.
         """
         action = self.action if action is None else action
+        expected = self.print_file
+
+        def is_job(file):
+            return other_job(expected, file) is None
         # Throttled per action: a refused Pause must not hide the first
         # "Stopping print..." when the user changes the action to Stop.
         if action == 1:
             self._log_repeating(("action-request", 1), logging.WARNING,
                                 "Pausing print...")
-            self.pause_print()
+            ask_printer(self.pause_print, is_job)
             self._logger.warning("Pause request accepted.")
         elif action == 2:
             self._log_repeating(("action-request", 2), logging.WARNING,
                                 "Stopping print...")
-            self.cancel_print()
+            ask_printer(self.cancel_print, is_job)
             self._logger.warning("Stop request accepted.")
         else:
             self._logger.info("No interference with the printing process.")

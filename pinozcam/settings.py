@@ -392,6 +392,9 @@ class SettingsMixin(SettingsStoreMixin):
             self.discord_bot_token = new_discord_bot_token
             self.discord_channel_id = new_discord_channel_id
             self.enable_webhook = new_enable_webhook
+            if (new_webhook_url != self.webhook_url
+                    or new_webhook_picture != self.webhook_picture):
+                self.webhook_changed_at = time.monotonic()
             self.webhook_url = new_webhook_url
             self.webhook_picture = new_webhook_picture
             # Rebuild the active source only when its URL changes.
