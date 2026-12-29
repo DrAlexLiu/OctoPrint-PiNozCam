@@ -213,8 +213,10 @@ restart does not change it.
 example Chrome on a computer and an app on a phone.
 
 **See who is connected.** The label with a globe on the PiNozCam tab says
-"ready", or the name of the connected app or browser. An administrator can press
-it to open the settings.
+"ready", or the name of the connected app or browser. "Chrome · Mac +2" means that
+two more are connected. Move the mouse over the label to see all of them. An
+administrator can press it to open the settings. If you do not know one of them,
+make a new password.
 
 **Make a new password.** If somebody saw the address for apps, press
 **New password**, then **Save**. This logs out all browsers and apps of this

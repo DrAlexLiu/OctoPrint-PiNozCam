@@ -102,6 +102,9 @@ its own address and login.
 - **All your printers share one gateway.** A view has no time limit. The free plan of
   some other services allows only one printer, or only 5 fps.
 - **Encrypted, with two logins:** one for the address, and the one of your OctoPrint.
+- **You see who is online.** The PiNozCam tab shows the connected apps and browsers, for
+  example "Chrome · Mac +2". Move the mouse over it to see all of them. Is one of them
+  unknown? **New password** logs out everybody at once.
 - **It switches itself off.** Set **Turn off after** to some minutes, hours or days.
   Remote access then ends without you.
 
@@ -149,13 +152,10 @@ version of OctoApp, if your camera runs with camera-streamer. When the direct wa
 does not work, you see the normal video
 ([details](docs/camera.md#direct-video-through-remote-access)).
 
-### 🔐 Safe login, and you see who is connected
+### 🔐 Safe login and private video
 
-- **The PiNozCam tab shows who is connected** right now, for example
-  "Printoid" or "Chrome · Mac +2".
 - **Two locks:** the address has its own login name and password. Behind it is
   the login of your OctoPrint.
-- **New password** logs out all browsers and apps at once.
 - **Your own account:** the gateway is a small program in your own Cloudflare
   account. The way to it and from it is encrypted. Cloudflare itself can read the
   data, so this is not end-to-end encryption
