@@ -97,8 +97,10 @@ its own address and login.
   When Tailscale finds no direct way, it sends your data through one of its relay
   servers in [about 27 cities](https://tailscale.com/kb/1232/derp-servers).
 - **28 hours of HD video each day**, at 20 fps. That is more than a day has.
-- **All your printers share one gateway**, up to 60. A view has no time limit. The
-  free plan of some other services allows only one printer, or only 5 fps.
+- **Several connections at the same time**, for example Chrome on your computer and an
+  app on your phone.
+- **All your printers share one gateway.** A view has no time limit. The free plan of
+  some other services allows only one printer, or only 5 fps.
 - **Encrypted, with two logins:** one for the address, and the one of your OctoPrint.
 - **It switches itself off.** Set **Turn off after** to some minutes, hours or days.
   Remote access then ends without you.

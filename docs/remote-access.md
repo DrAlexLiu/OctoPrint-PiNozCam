@@ -209,6 +209,9 @@ in minutes, hours or days: at most 90 days. `0`, the default, means no limit. Th
 time starts when you switch remote access on, or when you save a new time. A
 restart does not change it.
 
+**Use several devices.** Browsers and apps can connect at the same time, for
+example Chrome on a computer and an app on a phone.
+
 **See who is connected.** The label with a globe on the PiNozCam tab says
 "ready", or the name of the connected app or browser. An administrator can press
 it to open the settings.
