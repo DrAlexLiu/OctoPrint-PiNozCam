@@ -116,7 +116,7 @@ devices.
 
 1. On an iPhone or iPad, first do the steps [below](#iphone-and-ipad).
 2. Open OctoPrint through its remote address, for example
-   `https://pinozcam.example.workers.dev/cm4`. Log in as an administrator of
+   `https://pz.your-name.workers.dev/my-printer`. Log in as an administrator of
    OctoPrint.
 3. Open **Settings → PiNozCam → Monitoring & Alerts** and go to **Browser
    Notifications**.

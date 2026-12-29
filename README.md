@@ -92,12 +92,12 @@ its own address and login.
 ### 🔗 An address that you can remember
 
 ```text
-https://pinozcam.your-name.workers.dev/my-printer
+https://pz.your-name.workers.dev/my-printer
 ```
 
 | Part | What it is |
 |---|---|
-| `pinozcam` | always the same |
+| `pz` | the name of your gateway. You choose it in the settings. The default is `pz` |
 | `your-name` | the name of your Cloudflare account. You choose it once |
 | `my-printer` | the name of this printer. You choose it in the settings |
 

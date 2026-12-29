@@ -1,6 +1,7 @@
 // Words the Remote Access settings show for the backend's machine-readable
 // states. English, like the rest of the page.
 import type { ConnectionState, GatewayError, OpKind, OpStep, TestState } from "./api.ts";
+import type { GatewayNameProblem } from "./gatewayname.ts";
 import type { PrinterNameProblem } from "../../shared/names.ts";
 
 export const STEP_LABELS: Readonly<Record<OpStep, string>> = {
@@ -42,8 +43,9 @@ export const ERROR_HINTS: Readonly<Record<string, string>> = {
   subdomain_required: "Set the subdomain first: press Update \u2197. Then press Lock again, or Refresh if the gateway is locked.",
   network: "The board could not reach Cloudflare. Check its internet connection and try again.",
   rate_limited: "Cloudflare gets too many requests at the moment.",
-  foreign_worker: "A Worker with this name already exists in the account, and it is not a PiNozCam gateway. PiNozCam changed nothing.",
-  legacy_worker: "The account has an old PiNozCam gateway for one printer under this name. PiNozCam changed nothing.",
+  foreign_worker: "A Worker with this name already exists in the account, and it is not a PiNozCam gateway. PiNozCam changed nothing. Choose another gateway name.",
+  legacy_worker: "The account has an old PiNozCam gateway for one printer under this name. PiNozCam changed nothing. Choose another gateway name.",
+  other_gateway: "This account already has a PiNozCam gateway with another name. PiNozCam added nothing.",
   gateway_newer: "The gateway in the account is newer than this PiNozCam. Update PiNozCam first.",
   gateway_full: "The gateway is full. It cannot serve more printers.",
   name_invalid: "Choose another printer name.",
@@ -103,6 +105,13 @@ export const CHECK_LABELS: Readonly<Record<string, string>> = {
   credentials_accepted: "Accepts the saved login",
   board_identity: "The address belongs to this board",
   octoprint: "OctoPrint answers",
+};
+
+export const GATEWAY_NAME_PROBLEMS: Readonly<Record<GatewayNameProblem, string>> = {
+  empty: "Enter a gateway name.",
+  bad_char: "The gateway name can have only lowercase letters, digits and dashes.",
+  too_long: "The gateway name can have at most 63 characters.",
+  edge_hyphen: "The gateway name cannot start or end with a dash.",
 };
 
 export const PRINTER_NAME_PROBLEMS: Readonly<Record<PrinterNameProblem | "rename_not_supported", string>> = {

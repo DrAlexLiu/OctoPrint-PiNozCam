@@ -3,11 +3,14 @@
 [← Back to README](../README.md)
 
 This part is optional. It gives your printer a fixed web address, for example
-`https://pinozcam.your-name.workers.dev/my-printer`. There you can open your
-whole OctoPrint from anywhere, in a browser or in a phone app. `your-name` is the
-name of your Cloudflare account ([step 3](#step-3-lock)), and `my-printer` is the
-name of this printer ([step 4](#step-4-name-login-and-password)). You need no
-domain and no VPN, and you change nothing in your router.
+`https://pz.your-name.workers.dev/my-printer`. There you can open your whole
+OctoPrint from anywhere, in a browser or in a phone app. You need no domain and
+no VPN, and you change nothing in your router. The address has three names:
+
+- `pz` is the name of the gateway ([step 3](#step-3-lock)).
+- `your-name` is the name of your Cloudflare account ([step 3](#step-3-lock)).
+- `my-printer` is the name of this printer
+  ([step 4](#step-4-name-login-and-password)).
 
 Cloudflare is a company that runs computers all over the world. PiNozCam puts a
 small program, the **gateway**, into **your own Cloudflare account**. Your board
@@ -65,12 +68,19 @@ your account.
 
 1. Go back to **Remote Control** in OctoPrint.
 2. Select **Enable Remote Access**.
-3. Paste the token into **Cloudflare API Token**.
-4. Press **Lock**.
+3. **Gateway name** is the first part of the address. Leave `pz`, or enter
+   another name: at most 63 lowercase letters, digits and dashes.
+4. Paste the token into **Cloudflare API Token**.
+5. Press **Lock**.
 
-PiNozCam puts the gateway into your account. If a PiNozCam gateway is there
-already, this printer joins it. After **Lock** the token is saved, and its field
-is locked.
+PiNozCam puts the gateway into your account. If a PiNozCam gateway with this name
+is there already, this printer joins it. After **Lock** the name and the token
+are saved, and their fields are locked. To use another name later, see
+[Change the gateway name](#change-the-gateway-name).
+
+**If your account has a PiNozCam gateway with another name:** PiNozCam adds
+nothing and shows the name. Press **Use** with this name, and the printer joins
+that gateway. Press **Add a second gateway** only if you want two gateways.
 
 **If the page says "Subdomain is required":** your account has no
 `workers.dev` name. Press **Update ↗** and choose a name at Cloudflare. Then go
@@ -257,7 +267,7 @@ open the login page.
 - A passkey has no end date. It stays when you rename the printer. If this
   printer's board has an older PiNozCam than the gateway, update PiNozCam first.
 - A new password, a new login name and **Unlock** remove all passkeys of the
-  printer. A new `workers.dev` name makes them useless.
+  printer. A new gateway name or a new `workers.dev` name makes them useless.
 - Your device can still show an old passkey. Delete it in the Passwords app of
   the iPhone or Mac, or in the password manager of Chrome.
 
@@ -266,8 +276,9 @@ open the login page.
 One gateway serves all printers of your account, at most 60. Each printer has its
 own address, login and password.
 
-Do steps 2 to 6 on the next board too. Use a token of the **same** Cloudflare
-account. Give each printer another name.
+Set up one printer after the other: first finish step 3 on one board. Then
+do steps 2 to 6 on the next board too. Use a token of the **same** Cloudflare
+account and the **same Gateway name**. Give each printer another **Printer name**.
 
 **Put only printers that you trust equally on one gateway.** A browser treats
 them as one website, so a bad plugin on one printer can use another printer
@@ -295,6 +306,17 @@ If you restore a backup of OctoPrint from before a rename, the printer keeps the
 name that it has on the gateway. Open **Remote Control** in the settings one time.
 If you also changed the password after the backup, press **New password**, then
 **Save**. The name on the gateway stays then, too.
+
+## Change the gateway name
+
+All printers of the gateway get a new address.
+
+1. On each printer press **Unlock**, then **Remove this printer only**. On the
+   last printer press **Remove the gateway**.
+2. On each printer enter the same new **Gateway name** and press **Lock**.
+3. On each printer do [step 5](#step-5-save-and-test) again.
+4. Give the new address to every app, or scan the new QR code.
+5. Add the passkeys and the devices with browser notifications again.
 
 ## Remove it: Unlock
 
@@ -433,7 +455,8 @@ The board answers too slowly. Apps wait only a few seconds.
 | **The gateway cannot work now** | Today's [free limit](#what-it-costs) is probably used up. Look at **Daily usage**. |
 | Your browser says **Not found** | The printer name in the address is missing or wrong. |
 | **The API token lacks a permission**, or **This API token reaches more than one account** | Make a new token as in [step 2](#step-2-make-a-token), for one account only. |
-| **A Worker with this name already exists** | Your account has another program with the name `pinozcam`. PiNozCam does not change it. Use another account, or delete that program at Cloudflare if you do not need it. |
+| **A Worker with this name already exists** | Your account has another program with the name of the gateway. PiNozCam does not change it. Enter another **Gateway name** and press **Lock** again. |
+| **This account already has a PiNozCam gateway with another name** | Press **Use** with its name, and this printer joins it. See [step 3](#step-3-lock). |
 | **Another printer on this gateway already uses this name** | Enter another printer name, or rename the other printer. |
 | **Another board connected with this printer's identity** | Somebody copied the SD card, or used a backup on a second board. On the original press **This is** with its name. On the copy press **This is another printer**. If you do not know the other board, press **New password** on the original after that, then **Save**. The other board can then not connect any more. |
 | **Removal not confirmed** | Press **Unlock** again. |

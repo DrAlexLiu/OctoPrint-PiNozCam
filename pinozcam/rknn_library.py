@@ -1,14 +1,12 @@
 """Rockchip's librknnrt.so, downloaded by a board that has none.
 
 The Rockchip NPU works only through this library of Rockchip's. Most board
-images have it; where it is missing, or too old for our models, the board
-downloads the official file from Rockchip's own repository. setup.py does it
-while the plugin is installed on the board (INSTALLED). Only if that failed,
-the plugin does it at its start, into its data folder. PiNozCam does not
-ship, mirror or commit the file, and never writes into a system folder.
-nozcam_backend decides which library the NPU daemon gets.
-
-Standard library only: setup.py loads this file before anything is installed.
+images have it; where it is missing, or too old for our models, the plugin
+downloads the official file from Rockchip's own repository, at its start and
+into its data folder. The installation downloads nothing: OctoPrint's plugin
+repository does not want code that does something while a plugin is installed.
+PiNozCam does not ship, mirror or commit the file, and never writes into a
+system folder. nozcam_backend decides which library the NPU daemon gets.
 """
 
 import glob
@@ -33,9 +31,6 @@ URL = ("https://raw.githubusercontent.com/airockchip/rknn-toolkit2/" + COMMIT
        + "/rknpu2/runtime/Linux/librknn_api/aarch64/" + LIBRARY)
 SIZE = 7726232
 SHA256 = "d31fc19c85b85f6091b2bd0f6af9d962d5264a4e410bfb536402ec92bac738e8"
-
-# Where setup.py puts the library: beside this file, in the installed plugin.
-INSTALLED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rknn")
 
 # Seconds before the next try after a failed one: a printer often starts
 # before its Wi-Fi does, and a board without internet must not try all day.

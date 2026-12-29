@@ -44,9 +44,9 @@ plugin calls it with the same probes at start. So both name the same runtime.
    example, an RDK X5 without `libdnn.so` is a CPU board. The tab then says that
    the `hobot-dnn` package is missing.
 3. Rockchip is the exception. When its NPU driver runs, the board gets the NPU
-   runtime, and `setup.py` downloads a missing `librknnrt.so` from Rockchip
-   ([details](../rockchip-npu.md#the-library-librknnrtso)). A Wheel built with
-   `PINOZCAM_ARCH`, for other computers, never contains that library. If the
+   runtime, and the plugin downloads a missing `librknnrt.so` from Rockchip when
+   OctoPrint starts ([details](../rockchip-npu.md#the-library-librknnrtso)). `setup.py`
+   downloads nothing, and no Wheel contains that library. If the
    device tree switches the NPU off, the board gets the CPU runtime.
 4. The GPU runtime also needs glibc 2.35, because the tag of its Wheels is
    `manylinux_2_35`. On an older system (JetPack 5, Ubuntu 20.04, Debian 11) pip

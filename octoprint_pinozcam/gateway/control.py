@@ -59,7 +59,7 @@ FREEZE_S = 300  # how long a freeze holds (worker/src/constants.ts)
 # So much of it must be left when the Worker is deleted: the time of that call, and some more.
 FREEZE_RESERVE_S = 2 * cf.TIMEOUT
 FREEZE_TRIES = 3
-PLAN_S = 600  # the answer to an Unlock question counts for so long
+PLAN_S = 600  # the answer to a question of Lock or Unlock counts for so long
 CHANGED = (
     "The printers on this gateway changed, so PiNozCam removed nothing. "
     "Look at the new number of printers, then answer again."
@@ -67,6 +67,27 @@ CHANGED = (
 PLAN_OLD = (
     "This question is too old, so PiNozCam removed nothing. "
     "Answer the new question, or load this page again."
+)
+LOCK_AGAIN = (
+    "This board was locked again since the question, so PiNozCam removed nothing. "
+    "Look at the new question, then answer again."
+)
+# Lock asked about another gateway in the account (other_gateway).
+ANSWER_OLD = "This question is too old, so PiNozCam added nothing. Press Lock again."
+GONE_NOW = (
+    "The account has no PiNozCam gateway now. PiNozCam added nothing. "
+    "To add a gateway with this name, press Lock."
+)
+THERE_NOW = (
+    "The account has a gateway with this name now. PiNozCam changed nothing. "
+    "To use this gateway, press Lock."
+)
+# Calls 4 and 12 disagree about the name for so many looks.
+AGREE_TRIES = 4
+AGREE_WAIT_S = 3
+NOT_AGREED = (
+    "Cloudflare gave two different answers about the Worker with this name, so PiNozCam "
+    "changed nothing. Try again in a minute."
 )
 TOO_SLOW = (
     "The last check of the printers on this gateway took too long, so PiNozCam removed "
@@ -146,9 +167,11 @@ FIELD_STATUS = {
     "busy": 409,
     "not_locked": 409,
     "shared": 409,
+    "other_gateway": 409,
     "copied_installation": 409,
 }
 NOT_LOCKED = "Lock the gateway first."
+LOCKED = "The gateway is already locked here; Unlock it first."
 # The Worker's own 404 (worker/src/responses.ts); one of Cloudflare says something else.
 NOT_FOUND = b"Not found\n"
 NOT_KNOWN = "The gateway does not know this printer any more. Unlock it, then Lock again."
@@ -623,7 +646,7 @@ class Controller(object):
             "ok": True,
             "gateway": {
                 "state": gw,
-                "workerName": self._get("remoteWorkerName") or "pinozcam",
+                "workerName": self.gateway_name(),
                 "subdomain": subdomain if sub_state == "present" else "",
                 "subdomainState": sub_state,
                 "origin": origin,
@@ -644,6 +667,9 @@ class Controller(object):
             return cf.bundle_versions(self._bundle().decode("utf-8"))[1:]
         except (OSError, ValueError, UnicodeDecodeError):
             return None, ""
+
+    def gateway_name(self):
+        return names.gateway_name(self._get("remoteWorkerName"), self._get("remoteWorkerUrl"))
 
     def _deployed(self):
         """(build, version) of the gateway, as this board saw it last."""
@@ -705,8 +731,15 @@ class Controller(object):
         self._publish(op)
 
     def _publish(self, op):
+        """To every open page. The names of the gateways are for
+        administrators: their pages read the state after this."""
+        shown = dict(op)
+        if op["error"]:
+            shown["error"] = {
+                k: v for k, v in op["error"].items() if k not in ("name", "gateways", "question")
+            }
         try:
-            self._notify({"op": dict(op), "connection": self.connection()})
+            self._notify({"op": shown, "connection": self.connection()})
         except Exception:  # noqa: BLE001
             self._log.exception("Remote gateway: status push failed")
 
@@ -897,18 +930,99 @@ class Controller(object):
         if info.kind == "newer":
             raise GatewayError("gateway_newer")
 
+    # ---------------------------------------------------------- questions
+    def _ask(self, *about):
+        """The ID of a new question to the user, which is about exactly this."""
+        question = secrets.token_hex(16)
+        with self._lock:
+            now = self._steady()
+            for key in [k for k, v in self._plans.items() if not 0 <= now - v[0] <= PLAN_S]:
+                del self._plans[key]
+            self._plans[question] = now, about
+        return question
+
+    def _start_answer(self, kind, question, flow, old):
+        """Runs flow(op, what the question was about). One answer to one
+        question: it is taken with the start. None: the user answered none.
+        `old`: the refusal of an unknown one."""
+        about = None
+        with self._lock:
+            if question is not None:
+                when, about = (isinstance(question, str) and self._plans.get(question)) or (0, ())
+                if about[:1] != (kind,) or not 0 <= self._steady() - when <= PLAN_S:
+                    raise old
+            op = self._new_op(kind)
+            self._plans.pop(question, None)
+        return self._run(op, lambda op: flow(op, about))
+
     # --------------------------------------------------------------- Lock
-    def start_lock(self, token=None):
+    def start_lock(self, token=None, name="", question=None, join=False):
         """POST /remote/gateway/lock. The token stays saved from then on: a
         changed login, an upgrade of the gateway, the usage and Unlock need
-        it."""
+        it. `name`: the gateway to join or to add, "" for the last one.
+
+        If the account has only gateways with another name, Lock stops and
+        asks (other_gateway). `question`: the user answered that one, with "add
+        a second gateway" or, with `join`, "use the one that is there"."""
         self._refuse_in_question()
+        name = names.normalize_printer_name(name or "") or self.gateway_name()
+        problem = names.gateway_name_problem(name)
+        if problem:
+            raise _request_error(
+                "name_invalid",
+                "This gateway name cannot be used.",
+                field="gatewayName",
+                problem=problem,
+            )
         token = self._token(token, "lock the gateway")
         if self.gateway_state() != "unlocked":
-            raise _request_error("busy", "The gateway is already locked here; Unlock it first.")
-        return self._start("lock", lambda op: self._lock_flow(op, token))
+            raise _request_error("busy", LOCKED)
+        return self._start_answer(
+            "lock",
+            "" if join and question is None else question,
+            lambda op, asked: self._lock_flow(op, token, name, asked, join),
+            _request_error("other_gateway", ANSWER_OLD, problem="changed"),
+        )
 
-    def _lock_flow(self, op, token):
+    def _target(self, api, account, name):
+        """(WorkerInfo, its installations from call 5 or, if there is no such
+        Worker, the list of all from call 12). A first upload replaces what has
+        the name. So the name is only free when calls 4 and 12 both say so;
+        right after an Unlock one of them can lag, and call 4 behind call 5."""
+        for left in reversed(range(AGREE_TRIES)):
+            info = api.worker(account, name)
+            self._require(info)
+            if info.kind == "ours":
+                installs = api.installs(account, name)
+                if installs is not None and set(info.installs) <= set(installs):
+                    return info, installs
+            else:
+                scripts = api.scripts(account)
+                if name not in scripts:
+                    return info, scripts
+            if left:
+                self._sleep(AGREE_WAIT_S)
+        raise GatewayError("cloudflare_error", NOT_AGREED)
+
+    def _may_add(self, api, account, name, scripts, asked, join):
+        """Fails unless the user wants a new gateway: a mistyped name must not
+        add a second one. Two boards that lock an empty account in the same
+        second with two names still add two: Cloudflare has no lock for that."""
+        others = api.gateways(account, scripts)
+        about = "lock", account, name, tuple(others)
+        if others and (join or asked != about):
+            raise GatewayError(
+                "other_gateway", name=name, gateways=others, question=self._ask(*about)
+            )
+        if join or (asked and asked != about):
+            raise GatewayError("other_gateway", GONE_NOW)
+        # The calls about the others took time: the last look before the upload.
+        if any(scripts.values()) and api.worker(account, name).kind != "absent":
+            raise GatewayError("other_gateway", THERE_NOW)
+
+    def _lock_flow(self, op, token, name, asked, join):
+        if self.gateway_state() != "unlocked":  # another Lock was a moment earlier
+            raise GatewayError("busy", LOCKED)
         protocol, build, version, script = self._versions()
         install, key = self._identity()
         api = self._api(token)
@@ -917,8 +1031,18 @@ class Controller(object):
         api.verify(account)
         self._step(op, "checking_subdomain")
         subdomain = self._check_subdomain(api, account)
-        name = self._get("remoteWorkerName") or "pinozcam"
-        info = api.worker(account, name)
+        info, listed = self._target(api, account, name)
+        if join and (asked[1] != account or name not in asked[3]):
+            raise GatewayError("other_gateway", ANSWER_OLD)
+        if info.kind == "absent":
+            self._may_add(api, account, name, listed, asked, join)
+        elif asked and not join:
+            raise GatewayError("other_gateway", THERE_NOW)
+        elif install not in listed and len(listed) >= cf.MAX_INSTALLS:
+            raise GatewayError("gateway_full")
+        # A Lock that breaks off goes on with this name in this account, also
+        # after a restart.
+        self._store.update({"remoteWorkerName": name, "cloudflareApiToken": token})
         locked = records.locked_record(install, key)
         if info.kind == "absent":
             self._step(op, "deploying")
@@ -936,18 +1060,13 @@ class Controller(object):
             )
             api.enable_workers_dev(account, name)
             deployed = build, version
-        elif info.kind == "ours":
+        else:
             self._step(op, "connecting_existing")
-            installs = api.installs(account, name) or []
-            if install not in installs and len(installs) >= cf.MAX_INSTALLS:
-                raise GatewayError("gateway_full")
             deployed = self._upgrade(api, account, name, info)
             # Idempotent: an earlier Lock may have uploaded and then lost
             # the connection before the route was enabled.
             api.enable_workers_dev(account, name)
             api.put_record(account, name, locked)
-        else:
-            self._require(info)
         origin = names.gateway_origin(name, subdomain)
         self._step(op, "verifying")
         self._wait_probe(
@@ -958,13 +1077,12 @@ class Controller(object):
                 "cloudflareAccountId": account,
                 "remoteSubdomain": subdomain,
                 "remoteWorkerUrl": origin,
-                "remoteWorkerName": name,
                 "remoteGatewayBuild": deployed[0],
                 "remoteGatewayVersion": deployed[1],
                 "remoteGatewayState": "locked",
                 "remoteRegisteredPrinter": "",
                 "remoteCredVersion": 0,
-                "cloudflareApiToken": token,
+                "cloudflareApiToken": token,  # a Save meanwhile can have stored another one
             }
         )
 
@@ -1005,7 +1123,7 @@ class Controller(object):
         self._store.update({"cloudflareApiToken": token})
 
     def _update_gateway(self, op, api, account):
-        name = self._get("remoteWorkerName") or "pinozcam"
+        name = self.gateway_name()
         self._step(op, "upgrading")
         info = api.worker(account, name)
         if info.kind == "absent":
@@ -1074,7 +1192,7 @@ class Controller(object):
             raise
         changed = gw == "locked" and subdomain != self._get("remoteSubdomain")
         if changed:
-            name = self._get("remoteWorkerName") or "pinozcam"
+            name = self.gateway_name()
             info = api.worker(account, name)
             if info.kind == "absent":
                 raise GatewayError(
@@ -1230,7 +1348,7 @@ class Controller(object):
         """For a gateway that does not know this printer: whether that can
         change by itself. It cannot when its record is gone, for example with a
         backup of before "Remove this printer only"."""
-        name = self._get("remoteWorkerName") or "pinozcam"
+        name = self.gateway_name()
         installs = api.installs(self._get("cloudflareAccountId"), name)
         if self._get("remoteInstallId") not in (installs or []):
             raise GatewayError("cloudflare_error", NOT_KNOWN)
@@ -1295,7 +1413,7 @@ class Controller(object):
         board: the settings can be from before the first Save."""
         account, name = (
             self._get("cloudflareAccountId"),
-            self._get("remoteWorkerName") or "pinozcam",
+            self.gateway_name(),
         )
         install = self._get("remoteInstallId")
         renamed, before = old is not None, old or self.registration()
@@ -2038,13 +2156,19 @@ class Controller(object):
         with self._lock:
             if self._op is not None and self._op["status"] == "running":
                 raise _request_error("busy")
-        plan, account, installs = self._plan(self._api(token))
-        now, plan["planId"] = self._clock(), secrets.token_hex(16)
-        with self._lock:
-            for key in [k for k, v in self._plans.items() if not 0 <= now - v[0] <= PLAN_S]:
-                del self._plans[key]
-            self._plans[plan["planId"]] = now, (account, plan["workerName"], installs)
+        # Read before the calls: if another page locks this board anew while
+        # they run, the answer is about the registration of before.
+        own = self._get("remoteInstallId")
+        plan, account, installs = self._plan(self._api(token), own)
+        plan["planId"] = self._ask("unlock", account, plan["workerName"], own, installs)
         return plan
+
+    def _same_board(self, asked, account, name):
+        """Fails if the question was about another gateway or registration:
+        another page can have locked this board anew meanwhile."""
+        now = "unlock", account, name, self._get("remoteInstallId")
+        if asked is not None and asked[:-1] != now:
+            raise GatewayError("shared", LOCK_AGAIN, problem="changed")
 
     def _gateway(self, api):
         """(account, Worker name, WorkerInfo) for a flow that removes
@@ -2054,7 +2178,7 @@ class Controller(object):
         bound = self._get("cloudflareAccountId")
         if bound and account != bound:
             raise GatewayError("wrong_account")
-        name = self._get("remoteWorkerName") or "pinozcam"
+        name = self.gateway_name()
         info = api.worker(account, name)
         self._require(info)
         if info.kind == "absent" and api.installs(account, name) is not None:
@@ -2070,9 +2194,9 @@ class Controller(object):
             raise GatewayError("cloudflare_error", cf.LIST_INCOMPLETE)
         return frozenset(installs)
 
-    def _plan(self, api):
+    def _plan(self, api, own):
         account, name, info = self._gateway(api)
-        present, own = info.kind == "ours", self._get("remoteInstallId")
+        present = info.kind == "ours"
         installs = self._whole(api.installs(account, name), info) if present else frozenset()
         others = installs - {own}
         return (
@@ -2080,6 +2204,7 @@ class Controller(object):
                 "workerName": name,
                 "workerPresent": present,
                 "otherInstalls": len(others),
+                "listed": own in installs,
                 "canRemoveWorker": own in installs and not others,
                 "registeredPrinter": self._get("remoteRegisteredPrinter") or "",
             },
@@ -2090,7 +2215,8 @@ class Controller(object):
     def start_unlock(self, scope, token=None, plan=None):
         """POST /remote/gateway/unlock: remove this printer ("printer") or the
         whole gateway ("worker"). `plan`: the planId of the question the user
-        answered. The gateway is only removed while exactly the printers of
+        answered. It counts only for the gateway and the registration that it
+        was about. The gateway is only removed while exactly the printers of
         that question are on it; without one, only for this printer alone."""
         if scope not in ("printer", "worker"):
             raise _request_error(
@@ -2100,24 +2226,21 @@ class Controller(object):
         token = self._token(token, "unlock")
         if self.gateway_state() == "unlocked":
             raise _request_error("not_locked", NOT_LOCKED)
-        if scope == "printer":
-            return self._start("unlock", lambda op: self._unlock_printer(op, token))
-        asked = None
-        with self._lock:  # one answer to one question: it is taken with the start
-            if plan is not None:
-                when, asked = (isinstance(plan, str) and self._plans.get(plan)) or (None, None)
-                if when is None or not 0 <= self._clock() - when <= PLAN_S:
-                    raise _request_error("shared", PLAN_OLD, problem="changed")
-            op = self._new_op("unlock")
-            self._plans.pop(plan, None)
-        return self._run(op, lambda op: self._unlock_worker(op, token, asked))
+        flow = self._unlock_printer if scope == "printer" else self._unlock_worker
+        return self._start_answer(
+            "unlock",
+            plan,
+            lambda op, asked: flow(op, token, asked),
+            _request_error("shared", PLAN_OLD, problem="changed"),
+        )
 
     def _agreed(self, asked, account, name, installs):
         """Fails unless the user agreed to end remote access for exactly
         these installations."""
         if asked is None and installs != {self._get("remoteInstallId")}:
             raise GatewayError("shared")
-        if asked is not None and asked != (account, name, installs):
+        self._same_board(asked, account, name)
+        if asked is not None and asked[-1] != installs:
             raise GatewayError("shared", CHANGED, problem="changed")
 
     def _resume_board(self):
@@ -2131,10 +2254,11 @@ class Controller(object):
             {"remoteGatewayState": "remove_unconfirmed", "cloudflareApiToken": token}
         )
 
-    def _unlock_printer(self, op, token):
+    def _unlock_printer(self, op, token, asked):
         api = self._api(token)
         self._step(op, "checking_account")
         account, name, info = self._gateway(api)
+        self._same_board(asked, account, name)
         install, before = self._get("remoteInstallId"), self._get("remoteGatewayState")
         self._step(op, "removing_printer")
         try:
@@ -2209,8 +2333,9 @@ class Controller(object):
     def _unlock_worker(self, op, token, asked):
         api = self._api(token)
         self._step(op, "checking_account")
-        plan, account, registered = self._plan(api)
+        plan, account, registered = self._plan(api, self._get("remoteInstallId"))
         name = plan["workerName"]
+        self._same_board(asked, account, name)
         if not plan["workerPresent"]:
             self._clear(token)  # already gone (a retry after an unconfirmed removal)
             return
@@ -2285,6 +2410,7 @@ class Controller(object):
                 "remoteMachine": "",
                 "remoteRegisteredPrinter": "",
                 "remoteCredVersion": 0,
+                "remoteWorkerName": self.gateway_name(),
                 "remoteWorkerUrl": "",
                 "remoteGatewayBuild": 0,
                 "remoteGatewayVersion": "",

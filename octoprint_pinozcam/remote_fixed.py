@@ -1080,8 +1080,18 @@ class FixedRemoteMixin(RemotePicturesMixin):
         if denied:
             return denied
         body = self._remote_body()
+        # The answer to the question about another gateway, with its ID.
+        answers = [key for key in ("separate", "join") if key in body]
+        question = body[answers[0]] if answers else None
+        if answers and (len(answers) > 1 or not isinstance(question, str)):
+            question = ""  # none that counts
         try:
-            op = self._remote_gateway().start_lock(str(body.get("token") or ""))
+            op = self._remote_gateway().start_lock(
+                str(body.get("token") or ""),
+                str(body.get("name") or ""),
+                question,
+                "join" in answers,
+            )
         except GatewayError as exc:
             return self._remote_refused(exc)
         self._remote_take_switch(body, "Lock")
@@ -1155,8 +1165,8 @@ class FixedRemoteMixin(RemotePicturesMixin):
             if scope == "plan":
                 return flask.jsonify(ok=True, plan=gw.unlock_plan(token))
             plan = body.get("plan")
-            if plan is None and body.get("others"):
-                plan = ""  # an older page knows only a number of printers: no answer
+            if plan is None:
+                plan = ""  # an older page: it does not say which question this answers
             op = gw.start_unlock(scope, token, plan)
         except GatewayError as exc:
             if scope == "plan" and not exc.extra.get("request"):
@@ -1205,7 +1215,7 @@ class FixedRemoteMixin(RemotePicturesMixin):
         return flask.jsonify(
             ok=True,
             host=host,
-            workerName=self._settings.get(["remoteWorkerName"]) or "",
+            workerName=self._remote_gateway().gateway_name(),
             subdomain=self._settings.get(["remoteSubdomain"]) or "",
             printer=printer["name"] if printer["state"] == "registered" else "",
             address=printer["address"],
@@ -1262,7 +1272,7 @@ class FixedRemoteMixin(RemotePicturesMixin):
             return flask.jsonify(
                 ok=True,
                 scope="account",
-                **_cloudflare_usage(token, self._settings.get(["remoteWorkerName"]) or "pinozcam"),
+                **_cloudflare_usage(token, self._remote_gateway().gateway_name()),
             )
         except _CloudflareError as exc:
             return flask.jsonify(ok=False, message=str(exc))

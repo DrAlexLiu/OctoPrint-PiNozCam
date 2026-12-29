@@ -8,6 +8,8 @@ import re
 import string
 import urllib.parse
 
+# The name of a new gateway, until the user chooses another one.
+GATEWAY_NAME = "pz"
 PRINTER_NAME_MAX = 63
 RESERVED_PRINTER_NAMES = frozenset(
     (
@@ -91,6 +93,13 @@ def printer_name_problem(name):
     return None
 
 
+def gateway_name_problem(name):
+    """The same for the name of a gateway, the first part of the host name:
+    nothing of the gateway's or OctoPrint's own is beside it."""
+    problem = printer_name_problem(name)
+    return None if problem in ("reserved", "route_prefix") else problem
+
+
 def is_printer_name(name):
     return printer_name_problem(name) is None
 
@@ -106,6 +115,13 @@ def suggest_printer_name(hostname):
 
 def gateway_origin(worker, subdomain):
     return "https://%s.%s.workers.dev" % (worker, subdomain)
+
+
+def gateway_name(stored, origin):
+    """The name of the gateway in use, or of the last one, or of a new one.
+    1.1.2rc1 to rc3 did not store the name "pinozcam", which was the default:
+    there, only the address of the gateway in use says it."""
+    return stored or (origin or "").partition("://")[2].partition(".")[0] or GATEWAY_NAME
 
 
 def printer_address(origin, printer):

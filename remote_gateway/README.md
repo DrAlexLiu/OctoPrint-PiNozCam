@@ -3,9 +3,9 @@
 Source of the two generated files of PiNozCam's Remote Control. The user's
 guide is [docs/remote-access.md](../docs/remote-access.md).
 
-One Worker (default name `pinozcam`) and one `Gateway` Durable Object class in
+One Worker (default name `pz`, the user can choose another) and one `Gateway` Durable Object class in
 the user's own Cloudflare account serve every printer of that account, each
-under its own path (`https://pinozcam.<subdomain>.workers.dev/<printer>/`) with
+under its own path (`https://<gateway name>.<subdomain>.workers.dev/<printer>/`) with
 its own login, password, board key and board link. The root is a generic 404.
 The link is encrypted on both legs, but not end to end: the traffic is plain
 text inside the Durable Object.

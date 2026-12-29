@@ -50,6 +50,11 @@ export interface GatewayError {
   retryAfter: number | null;
   field: string | null;
   problem: string | null;
+  // "other_gateway": the name that is not there yet, and the gateways that are.
+  name?: string;
+  gateways?: string[];
+  // Goes back with the answer "add a second gateway".
+  question?: string;
 }
 
 export interface Op {
@@ -105,6 +110,8 @@ export interface GatewayState {
 export interface UnlockPlan {
   // Sent back with the answer: it is about the printers of this plan only.
   planId: string;
+  // Whether this printer is on the gateway. Only then it can remove the gateway.
+  listed: boolean;
   workerName: string;
   // false: the Worker is not in the account any more (deleted at Cloudflare,
   // or by another printer).
@@ -157,6 +164,7 @@ export function parseError(raw: unknown): GatewayError | null {
   const cls = str(o["class"]);
   if (!cls) return null;
   const codes = Array.isArray(o["codes"]) ? o["codes"].filter((c): c is number => typeof c === "number") : [];
+  const gateways = Array.isArray(o["gateways"]) ? o["gateways"].filter((g): g is string => typeof g === "string" && g !== "") : [];
   return {
     cls,
     message: str(o["message"]),
@@ -164,6 +172,7 @@ export function parseError(raw: unknown): GatewayError | null {
     retryAfter: num(o["retryAfter"]),
     field: str(o["field"]) || null,
     problem: str(o["problem"]) || null,
+    ...(gateways.length ? { name: str(o["name"]), gateways, question: str(o["question"]) } : {}),
   };
 }
 
@@ -237,6 +246,7 @@ export function parsePlan(raw: unknown): UnlockPlan | null {
   if (others === null || others < 0) return null;
   return {
     planId: str(p["planId"]),
+    listed: p["listed"] !== false,
     workerName: str(p["workerName"]),
     workerPresent: p["workerPresent"] !== false,
     otherInstalls: others,

@@ -106,10 +106,15 @@ class _HomeConnection(HTTPConnection):
         try:
             for info in socket.getaddrinfo(name, self.port,
                                            type=socket.SOCK_STREAM):
-                address = ipaddress.ip_address(info[4][0].partition("%")[0])
+                host = info[4][0]
+                address = ipaddress.ip_address(host.partition("%")[0])
                 if (getattr(address, "ipv4_mapped", None) or address).is_global:
                     continue
-                self._dns_host = info[4][0]
+                # An fe80: address says nothing without its network card, whose
+                # number is not in the text.
+                if "%" not in host and any(info[4][3:]):
+                    host = f"{host}%{info[4][3]}"
+                self._dns_host = host
                 try:
                     return super()._new_conn()
                 except HTTPError as exc:            # the next one may answer

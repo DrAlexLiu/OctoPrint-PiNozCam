@@ -57,7 +57,7 @@ class LifecycleMixin:
         config = backend_config(self)
         self.backend_status_config = config
         if cpu_class.rknpu_bound():
-            # Where a librknnrt.so that setup.py could not get is
+            # Where a librknnrt.so that the board does not have is
             # downloaded to, in the background; the probe below asks for it.
             nozcam_backend.downloaded_rknn = rknn_library.RknnLibrary(
                 os.path.join(self.data_folder(), "rknn"), self._logger,

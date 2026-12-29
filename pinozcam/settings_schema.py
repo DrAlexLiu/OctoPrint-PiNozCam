@@ -312,9 +312,11 @@ SETTINGS = (
     # Found by Lock from the token (server-owned, see SERVER_OWNED).
     Setting("cloudflareAccountId", None, str, default="", strip="all", secret=True),
     # The shared gateway Worker's name: the first label of every printer's
-    # address. Default pinozcam; bound by the first Lock, never posted by the
-    # page.
-    Setting("remoteWorkerName", None, str, default="pinozcam", strip="all", secret=True),
+    # address. Stored by Lock, never posted by the page. "" until then, not
+    # the name that a new gateway gets (gateway/names.py): OctoPrint stores no
+    # value that equals its default, and the name of a gateway in use must not
+    # change with a default.
+    Setting("remoteWorkerName", None, str, default="", strip="all", secret=True),
     # The gateway origin, https://<worker>.<subdomain>.workers.dev; set by Lock.
     Setting("remoteWorkerUrl", None, str, default="", strip="all", secret=True),
     Setting("remoteBoardKey", None, str, default="", strip="all", secret=True,

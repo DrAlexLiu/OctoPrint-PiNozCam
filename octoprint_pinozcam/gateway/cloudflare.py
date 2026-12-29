@@ -77,9 +77,11 @@ MESSAGES = {
     "Check this printer's internet connection and try again.",
     "rate_limited": "Cloudflare asked to slow down. Wait a little and try again.",
     "foreign_worker": "A Worker with this name already exists in the account "
-    "and is not a PiNozCam gateway; it was left untouched.",
+    "and is not a PiNozCam gateway; it was left untouched. A new gateway needs another name.",
     "legacy_worker": "A Worker with this name is an older single-printer PiNozCam gateway; "
-    "it was left untouched.",
+    "it was left untouched. A new gateway needs another name.",
+    "other_gateway": "This account already has a PiNozCam gateway with another name. "
+    "PiNozCam added nothing.",
     "gateway_newer": "The gateway in this account was set up by a newer PiNozCam. "
     "Update this plugin first.",
     "gateway_full": "This gateway already serves the most printers it can.",
@@ -102,6 +104,11 @@ MESSAGES = {
 # Call 5 gave something else than the whole list, before anything was written.
 LIST_INCOMPLETE = (
     "Cloudflare did not give a complete list of the printers on this gateway, "
+    "so PiNozCam changed nothing. Try again later."
+)
+# The same for call 12.
+WORKERS_INCOMPLETE = (
+    "Cloudflare did not give a complete list of the Workers in this account, "
     "so PiNozCam changed nothing. Try again later."
 )
 
@@ -331,15 +338,18 @@ def _codes(envelope):
 
 def _more_to_read(envelope, count):
     """Whether an answer with a list says that it has more entries than the
-    `count` it gave (call 5 has one page today)."""
+    `count` it gave (calls 5 and 12 have one page today)."""
     info = envelope.get("result_info")
     if not isinstance(info, dict):
         return False
-    pages, total = info.get("total_pages"), info.get("total_count")
+
+    def number(key):
+        return int(info[key]) if str(info.get(key)).isdigit() else 0
+
     after = info.get("cursors")
     return bool(
-        (isinstance(pages, int) and pages > 1)
-        or (isinstance(total, int) and total > count)
+        max(number("page"), number("total_pages")) > 1
+        or max(number("count"), number("total_count")) > count
         or info.get("cursor")
         or (isinstance(after, dict) and after.get("after"))
     )
@@ -501,26 +511,53 @@ class Cloudflare(object):
             return None
         if not self._ok(status, env):
             self._fail(status, env)
-        found = env.get("result")
-        found = [] if found is None else found  # a script without secrets
-        if (
-            not isinstance(found, list)
-            or any(not isinstance(s, dict) or not isinstance(s.get("name"), str) for s in found)
-            or _more_to_read(env, len(found))
-        ):
-            raise GatewayError("cloudflare_error", LIST_INCOMPLETE)
-        return install_bindings(s["name"] for s in found)
+        # A script without secrets can have null.
+        return install_bindings(s["name"] for s in self._whole(env, "name", LIST_INCOMPLETE))
 
-    def migration_tag(self, account, name):
-        """Call 12: the Durable Object migration the script `name` is at, or
-        None. Only the list of scripts reports it, call 4 does not."""
+    @staticmethod
+    def _whole(envelope, key, problem):
+        """The entries of an answer with a list, each with its own text `key`.
+        Fails with `problem` if the list is not whole. null is an empty one."""
+        found = envelope.get("result", "")
+        found = [] if found is None else found
+        if isinstance(found, list):
+            names = [s.get(key) if isinstance(s, dict) else None for s in found]
+            if (
+                all(isinstance(name, str) and name.strip() for name in names)
+                and len(set(names)) == len(names)
+                and not _more_to_read(envelope, len(found))
+            ):
+                return found
+        raise GatewayError("cloudflare_error", problem)
+
+    def scripts(self, account):
+        """Call 12: {script name: the Durable Object migration it is at, or
+        None}. Only this list reports it, call 4 does not. A list that is not
+        whole is an error: Lock could miss a gateway, or another program that
+        has the name."""
         status, env, _ = self._call(12, "GET", "/accounts/%s/workers/scripts" % account)
         if not self._ok(status, env):
             self._fail(status, env)
-        for script in env.get("result") or []:
-            if isinstance(script, dict) and script.get("id") == name:
-                return script.get("migration_tag")
-        return None
+        return {
+            s["id"]: s.get("migration_tag") for s in self._whole(env, "id", WORKERS_INCOMPLETE)
+        }
+
+    def migration_tag(self, account, name):
+        """The migration of the script `name`, or None."""
+        return self.scripts(account).get(name)
+
+    def gateways(self, account, scripts):
+        """The names of the PiNozCam gateways among `scripts` (call 12). A
+        gateway has a migration, but so have other programs: call 4 says
+        which it is."""
+        found = []
+        for name in sorted(name for name, tag in scripts.items() if tag):
+            kind = self.worker(account, name).kind
+            if kind == "absent":
+                raise GatewayError("cloudflare_error", WORKERS_INCOMPLETE)
+            if kind in ("ours", "newer"):
+                found.append(name)
+        return found
 
     def upload(self, account, name, metadata, script):
         """Call 6: upload the script (first deploy or upgrade)."""

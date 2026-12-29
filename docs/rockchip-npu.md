@@ -167,16 +167,20 @@ sure that this is exactly the file that Rockchip published. PiNozCam checks this
 again after each start of OctoPrint. If the file is damaged, PiNozCam does not use it
 and downloads it again.
 
-PiNozCam downloads the library during its **installation**, and again during each
-update. If you remove PiNozCam, you also remove this file.
+PiNozCam downloads the library **when OctoPrint starts for the first time after the
+installation**, in the background. It does this if **Compute Backend** is **Auto** or the
+Rockchip NPU. If you select the CPU, it downloads nothing. The installation itself
+downloads no library. The
+file goes into the data folder of PiNozCam, usually
+`~/.octoprint/data/pinozcam/rknn/`. It stays there after an update.
 
-**If the download fails,** the installation continues. PiNozCam tries again when
-OctoPrint starts. If the board has an older library, it tries again when the NPU
-does not start. If this fails too, it tries again after 1 minute, 10 minutes and
-1 hour, and then once a day. Until then, the CPU does the work, and the tab gives
-the reason. After the download, PiNozCam uses the NPU **the next time detection
-starts**. This download goes into the data folder of PiNozCam, usually
-`~/.octoprint/data/pinozcam/rknn/`.
+With **Auto**, the CPU does the work until the file is there, and the tab gives the
+reason. After the download, PiNozCam uses the NPU **the next time detection starts**. If
+you select the Rockchip NPU yourself, there is no change to the CPU: detection does not
+start until the file is there.
+
+**If the download fails,** PiNozCam tries again after 1 minute, 10 minutes and 1 hour,
+and then once a day.
 
 **Without internet:** download the file on another computer and copy it to
 `/usr/local/lib/librknnrt.so`. Then restart OctoPrint. This does not help if there

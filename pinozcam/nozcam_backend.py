@@ -677,25 +677,21 @@ _RKNN_LIB_DIRS = (
 
 
 # The librknnrt.so that the plugin downloads from Rockchip when the board has
-# none and setup.py could not get it (rknn_library.RknnLibrary); set by the
-# core at its start.
+# none or an old one (rknn_library.RknnLibrary); set by the core at its start.
 downloaded_rknn = None
 
 
 def _rknn_lib_dir():
     """Return the directory of the librknnrt.so to use, or None.
 
-    The board's own library, or Rockchip's that setup.py or, later, the
-    plugin downloaded. That one also goes before a board library that is
-    older than our models.
+    The board's own library, or Rockchip's that the plugin downloaded. That
+    one also goes before a board library that is older than our models.
     """
     board = next((directory for directory in _RKNN_LIB_DIRS if os.path.exists(
         os.path.join(directory, rknn_library.LIBRARY))), None)
-    if board is None or _too_old_rknn(board):
-        if rknn_library.complete(rknn_library.INSTALLED):
-            return rknn_library.INSTALLED
-        if downloaded_rknn is not None and downloaded_rknn.present():
-            return downloaded_rknn.folder
+    if ((board is None or _too_old_rknn(board))
+            and downloaded_rknn is not None and downloaded_rknn.present()):
+        return downloaded_rknn.folder
     return board
 
 
@@ -738,24 +734,24 @@ def rknn_library_text():
 _SUPPORTED_RKNN_CHIPS = cpu_class.RKNN_CHIPS
 
 
-def _rknn_library_missing():
-    """Return whether librknnrt.so is all that this board's NPU lacks: the
-    chip, its driver and the NPU runtime Wheel are there."""
+def _rknn_library_wanted():
+    """Return whether the right librknnrt.so is all that this board's NPU
+    lacks: the chip, its driver and the NPU runtime Wheel are there. One that
+    is older than our models counts as none: Rockchip's runtime refuses a
+    model that is newer than itself."""
     chip = _detect_rockchip_chip()
-    return (chip in _SUPPORTED_RKNN_CHIPS and _machine_tag() == "aarch64"
-            and _rknn_lib_dir() is None and cpu_class.rknpu_bound()
-            and _target_installed(_runtime_target("rknn", chip)))
+    if (chip not in _SUPPORTED_RKNN_CHIPS or _machine_tag() != "aarch64"
+            or not cpu_class.rknpu_bound()
+            or not _target_installed(_runtime_target("rknn", chip))):
+        return False
+    directory = _rknn_lib_dir()
+    return directory is None or (directory in _RKNN_LIB_DIRS
+                                 and _too_old_rknn(directory))
 
 
-def _rknn_start_failed():
-    """The NPU did not start. Rockchip's runtime refuses a model that is
-    newer than itself, so a board library older than our models is the
-    likely reason: download ours, which the next start then uses."""
-    def wanted():
-        directory = _rknn_lib_dir()
-        return directory in _RKNN_LIB_DIRS and _too_old_rknn(directory)
-    if downloaded_rknn is not None and wanted():
-        downloaded_rknn.fetch(wanted)
+def _rknn_library_missing():
+    """Return whether the board has no librknnrt.so at all, and needs one."""
+    return _rknn_lib_dir() is None and _rknn_library_wanted()
 
 
 def _awnn_runtime_present():
@@ -1664,8 +1660,8 @@ class NozcamBackend:
         self._unavailable = None
         if (downloaded_rknn is not None
                 and self._requested_backend in ("auto", "rknn")
-                and _rknn_library_missing()):
-            downloaded_rknn.fetch(_rknn_library_missing)
+                and _rknn_library_wanted()):
+            downloaded_rknn.fetch(_rknn_library_wanted)
         self._kind, chip = _resolve_backend(self._requested_backend)
         try:
             self._bin_dir, self._model_dir, self._runtime_target = (
@@ -2162,8 +2158,6 @@ class NozcamBackend:
                 self._stop_locked(graceful=False)
                 # Retired during the start: no fallback, no failure count.
                 self._raise_if_retired(exc)
-                if self._kind == "rknn":
-                    _rknn_start_failed()
                 if self._may_fallback_to_cpu():
                     accelerator = self._failure_of_current(exc)
                     try:

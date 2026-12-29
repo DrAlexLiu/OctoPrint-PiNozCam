@@ -4,10 +4,8 @@ import os
 import struct
 import sys
 import sysconfig
-import threading
 
 from setuptools import setup
-from setuptools.command.build_py import build_py as _build_py
 
 plugin_version = "1.1.2rc3"
 runtime_version = "1.1.2rc3"
@@ -132,7 +130,6 @@ def _load_core_module(name):
 
 
 _cpu_class = _load_core_module("cpu_class")
-_rknn_library = _load_core_module("rknn_library")
 
 
 # Keep build-time hardware probes independent of runtime dependencies.
@@ -359,35 +356,6 @@ else:
     _WHEEL_CMDCLASS = {}
 
 
-class build_py(_build_py):
-    """Also gets Rockchip's librknnrt.so, where the board needs it."""
-
-    def run(self):
-        """Copy the plugin's files, then download the library beside them.
-
-        Only for the board that runs this setup.py. A Wheel made for other
-        computers must never contain the library: its licence does not let
-        us pass it on.
-        """
-        super().run()
-        if (_TARGET_ARCH or os.environ.get("PINOZCAM_ALLOW_HOST_WHEEL")
-                or getattr(self, "editable_mode", False)
-                or not str(_runtime_target).startswith("rknn")
-                or not _rknn_library.needed(_board_rknn_library())):
-            return
-        folder = os.path.join(self.build_lib, "pinozcam", "rknn")
-        print("PiNozCam downloads the Rockchip NPU library from %s"
-              % _rknn_library.URL)
-        try:
-            _rknn_library.RknnLibrary(
-                folder, None, threading.Event()).download()
-        except _rknn_library.DownloadFailed as exc:
-            # Not a reason to stop: the plugin tries again at its start and
-            # the CPU does the work until then.
-            print("The Rockchip NPU library could not be downloaded: %s"
-                  % exc)
-
-
 setup_parameters = {
     "license": plugin_license,
     "version": plugin_version,
@@ -396,7 +364,7 @@ setup_parameters = {
     "project_urls": {"Homepage": plugin_url},
 }
 
-setup_parameters["cmdclass"] = {"build_py": build_py, **_WHEEL_CMDCLASS}
+setup_parameters["cmdclass"] = _WHEEL_CMDCLASS
 
 # Metadata describing which external runtime setup.py requests.
 _ARCH_RUNTIME = {
@@ -435,8 +403,8 @@ _ARCH_RUNTIME = {
 # installed here is the one it runs. An accelerator target needs the vendor
 # library as well as the chip (an RDK X5 without libdnn gets the CPU runtime
 # of its board class). On a Rockchip board the running NPU driver is enough:
-# a missing librknnrt.so is downloaded from Rockchip during this installation
-# (build_py above). A CPU-only ARM board gets the ONE runtime of its board
+# the plugin downloads a missing librknnrt.so from Rockchip at its start.
+# A CPU-only ARM board gets the ONE runtime of its board
 # class, which holds the one CPU model for that class. There is no second CPU
 # model and no fallback from one CPU model to another.
 # An explicit PINOZCAM_ARCH names the target itself ("aarch64" is the

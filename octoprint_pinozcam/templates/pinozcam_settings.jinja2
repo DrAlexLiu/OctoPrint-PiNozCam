@@ -429,6 +429,21 @@
     {{ f.section(_('Gateway')) }}
 
     {% set control %}
+    <input type="text" id="settings-pinozcam-newRemoteGatewayName" class="input-block-level" autocomplete="off"
+           spellcheck="false" autocapitalize="none" maxlength="63"
+           data-bind="value: newRemoteGatewayName, valueUpdate: 'input', hasFocus: remoteGatewayNameFocused,
+                      attr: {readonly: remoteGatewayNameReadonly() ? 'readonly' : null,
+                             'aria-readonly': remoteGatewayNameReadonly() ? 'true' : 'false'},
+                      css: {'pinozcam-readonly': remoteGatewayNameReadonly}"/>
+    {% endset %}
+    {% call f.shell(_('Gateway name'), 'help-remote-gateway-name', control, error_for='newRemoteGatewayName', field_id='settings-pinozcam-newRemoteGatewayName') %}
+      The first part of the address of every printer: <code>https://&lt;gateway name&gt;.&lt;subdomain&gt;.workers.dev/&lt;printer name&gt;</code>. Default: <code>pz</code>. Use at most 63 lowercase letters, digits and dashes. Printers that share one gateway need the same name here.
+      <br><br>
+      To change it later, press <strong>Unlock</strong> on each printer, enter the new name and press <strong>Lock</strong>. Then set up the apps, the passkeys and the notification devices again.
+    {% endcall %}
+    <p class="muted pinozcam-remote-note" data-bind="visible: remoteGatewayNamePreview, text: remoteGatewayNamePreview" style="display:none;"></p>
+
+    {% set control %}
     <span class="input-append pinozcam-append">
       <input id="settings-pinozcam-newCloudflareApiToken" class="input-block-level" autocomplete="off" spellcheck="false"
              data-bind="value: newCloudflareApiToken, valueUpdate: 'input',
@@ -448,7 +463,7 @@
     {% call f.shell(_('Cloudflare API Token'), 'help-remote-token', control, link='https://dash.cloudflare.com/?to=/:account/api-tokens', field_id='settings-pinozcam-newCloudflareApiToken') %}
       PiNozCam uses this token for the gateway in your Cloudflare account. Give it one permission: <strong>Developer &rarr; Workers &rarr; Admin</strong> (Editor is not enough). Only this board and Cloudflare get the token. <a href="https://pinozcam.readthedocs.io/en/latest/remote-access/#setup" target="_blank" rel="noopener noreferrer">Setup guide</a>
       <br><br>
-      <strong>Lock</strong> adds the gateway, or joins the PiNozCam gateway in your account, and saves the token. It does not put this printer online. Share one gateway only between printers that you trust equally, because a browser treats them as one website.
+      <strong>Lock</strong> adds the gateway with the name above, or joins it if it is in your account already, and saves the token. It does not put this printer online. Share one gateway only between printers that you trust equally, because a browser treats them as one website.
       <br><br>
       <strong>Unlock</strong> first asks what to remove: only this printer, or the gateway for all printers. After Unlock, the token stays in the box until you empty the box and press <strong>Save</strong>.
       <br><br>
@@ -475,6 +490,15 @@
 
     <div class="alert alert-error pinozcam-remote-note" data-bind="visible: remoteRemoveUnconfirmed" style="display:none;">
       {{ _('Removal not confirmed: Cloudflare did not confirm the last step. This page shows nothing as removed, and this board keeps its gateway data. Press Unlock again, or look at Workers & Pages at Cloudflare.') }}
+    </div>
+
+    <div class="well well-small pinozcam-remote-note pinozcam-unlock-plan" data-bind="visible: remoteOtherGatewayName" style="display:none;"
+         role="group" aria-labelledby="pinozcam-other-gateway-text">
+      <p id="pinozcam-other-gateway-text" data-bind="text: remoteOtherGatewayText"></p>
+      <!-- ko foreach: remoteOtherGateways -->
+      <button type="button" class="btn btn-primary" data-bind="click: $parent.remoteOtherGatewayUse, disable: $parent.remoteLockDisabled">{{ _('Use') }} <span data-bind="text: $data"></span></button>
+      <!-- /ko -->
+      <button type="button" class="btn" data-bind="click: remoteOtherGatewayAdd, disable: remoteLockDisabled">{{ _('Add a second gateway:') }} <span data-bind="text: remoteOtherGatewayName"></span></button>
     </div>
 
     <div class="well well-small pinozcam-remote-note pinozcam-unlock-plan" data-bind="visible: remoteUnlockPlan" style="display:none;"
@@ -545,7 +569,7 @@
     </div>
     {% endset %}
     {% call f.shell(_('Printer name'), 'help-remote-printer', control, error_for='newRemotePrinterName', field_id='settings-pinozcam-newRemotePrinterName') %}
-      This printer's part of the address: <code>https://pinozcam.&lt;subdomain&gt;.workers.dev/&lt;printer name&gt;</code>. Use lowercase letters, digits and dashes, at most 63 characters, without a dash at the start or end. The default is the name of your board. After the first save, press <strong>Rename</strong> to change it. Every app and QR code then needs the new address.
+      This printer's part of the address: <code>https://&lt;gateway name&gt;.&lt;subdomain&gt;.workers.dev/&lt;printer name&gt;</code>. Use lowercase letters, digits and dashes, at most 63 characters, without a dash at the start or end. The default is the name of your board. After the first save, press <strong>Rename</strong> to change it. Every app and QR code then needs the new address.
     {% endcall %}
     <p class="muted pinozcam-remote-note" data-bind="visible: remotePrinterNamePreview, text: remotePrinterNamePreview" style="display:none;"></p>
 
