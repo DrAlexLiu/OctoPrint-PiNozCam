@@ -141,12 +141,14 @@ class ImageMixin:
                 continue
             try:
                 return ImageFont.truetype(path, font_size)
-            except OSError:
+            except (OSError, ImportError):
                 continue
         try:
-            # Pillow >= 10.1 only; older versions reject the argument.
             return ImageFont.load_default(size=font_size)
-        except TypeError:
+        except (TypeError, ImportError):
+            # Pillow before 10.1 has no size. A Pillow that was built without
+            # FreeType (OctoPrint's Docker image for 32-bit ARM) raises
+            # ImportError for every font but its own small one.
             return ImageFont.load_default()
 
 

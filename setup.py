@@ -70,6 +70,7 @@ _RUNNABLE_ARCHES = {
 # Map platform tags to CPU ABI; accelerator type is detected separately.
 _HOST_CPU_ARCH = {
     "linux_armv7l": "armhf",
+    "linux_armv8l": "armhf",  # a 64-bit kernel, seen by a 32-bit system
     "linux_aarch64": "aarch64",
     "linux_x86_64": "x86_64",
 }
@@ -85,7 +86,7 @@ if _host_cpu_arch is None and os.uname().sysname == "Darwin" \
 # A 32-bit Raspberry Pi userspace may report an aarch64 kernel platform.
 # Interpreter pointer size decides which daemon can actually execute.
 _HOST_PLAT_OVERRIDE = None
-if struct.calcsize("P") * 8 == 32 and _host_cpu_arch == "aarch64":
+if struct.calcsize("P") * 8 == 32 and _host in ("linux_aarch64", "linux_armv8l"):
     _host_cpu_arch = "armhf"
     _HOST_PLAT_OVERRIDE = _ARCH_PLAT["armhf"]
 
