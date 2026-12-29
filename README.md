@@ -18,7 +18,7 @@
 
 | 🔎 [**AI failure detection**](#-1-ai-failure-detection) | 🔔 [**Alerts and control**](#-2-alerts-and-control-on-your-phone) | 🌍 [**Remote access**](#-3-remote-access-your-octoprint-from-anywhere) |
 |---|---|---|
-| The AI watches each print through your camera | Telegram, Discord and Home Assistant | Your whole OctoPrint from anywhere |
+| The AI watches each print through your camera | Telegram, Discord, your browser and Home Assistant | Your whole OctoPrint from anywhere |
 | It runs on your own board, not in a cloud | Each alert can show the picture of the failure | In a browser, and in iPhone and Android apps |
 | It can alert you, pause or stop the print | Check, pause or stop the print from the chat | HD live video at 20 fps, all day |
 
@@ -68,14 +68,14 @@ How to find a good sensitivity:
 - ⏸️ **Pause / Resume** and 🛑 **Stop** ask for a confirmation first.
 - 🖨️ **Several printers** can use one chat.
 
+**In your browser:** your phone or computer shows each alert as a
+[**notification**](docs/notifications.md#browser-notifications), without any chat
+service. You need remote access for it.
+
 **In <img src="assets/images/logo-home-assistant.svg" alt="" width="20">&nbsp;Home Assistant:**
 the [**Custom Webhook**](docs/notifications.md#custom-webhook) sends each alert,
 with its picture if you want, to your automations. It also works with Node-RED,
 n8n and your own server.
-
-**In your browser:** your phone or computer shows each alert as a
-[**notification**](docs/notifications.md#browser-notifications), without any chat
-service. You need remote access for it.
 
 Setup guide: [docs/notifications.md](docs/notifications.md)
 
@@ -297,7 +297,7 @@ The wizard has five steps:
 1. **The camera.** PiNozCam uses the camera of OctoPrint.
 2. **The sensitivity.** The default fits the AI model of your board.
 3. **What happens at a failure.** Start with **Alert only**.
-4. **Your phone.** Telegram, Discord, the webhook and browser notifications are
+4. **Your phone.** Telegram, Discord, browser notifications and the webhook are
    off. You can connect them in the settings ([docs/notifications.md](docs/notifications.md)).
 5. **Remote Control.** It opens your OctoPrint from anywhere. It is off until
    you set it up ([docs/remote-access.md](docs/remote-access.md)).
@@ -319,19 +319,20 @@ PiNozCam can use MJPEG streams, HTTP snapshot URLs and local picture files. More
 ## 🔒 Private by default
 
 The AI runs on your board and sends no picture anywhere. Pictures and printer
-data leave your network only when **you** turn on one of these:
+data leave your network only when **you** turn on one of these or press its test
+button:
 
 - **Telegram or Discord.** Alerts, **Check**, the connection test and the first
   message after a save send a camera picture and text to that service.
   [What each message contains](docs/notifications.md#privacy-notes)
-- **Custom Webhook.** Alerts go to the address that you enter. Outside your own
-  network it must be an address with `https://`. They have a picture only if you
-  select **Send Picture**, or a link to it with **Send Picture Link**.
-  Everybody who has the link can see this one picture for 16 hours.
 - **Browser notifications.** The text of an alert goes through your own Cloudflare
   account, which encrypts it for your device, and through the push service of
   Google, Apple, Mozilla or Microsoft, which cannot read it. It has the link to the
   picture only with **Send Picture Link**.
+- **Custom Webhook.** Alerts go to the address that you enter. Outside your own
+  network it must be an address with `https://`. They have a picture only if you
+  select **Send Picture**, or a link to it with **Send Picture Link**.
+  Everybody who has the link can see this one picture for 16 hours.
 - **Remote Access.** Your OctoPrint pages, your commands and the camera
   pictures go through the gateway in your own Cloudflare account. All connections
   between your device, Cloudflare and your board are encrypted (TLS). Cloudflare can
@@ -340,8 +341,9 @@ data leave your network only when **you** turn on one of these:
   [Details](docs/remote-access.md#privacy)
   - **If the camera picture is what matters most to you, use direct video
     (WebRTC).** Your board encrypts the video and sends it straight to you. It does
-    not go through Cloudflare. The first picture, and the normal video when the
-    direct way does not work, go through Cloudflare.
+    not go through Cloudflare. Single pictures, for example of an alert, and the
+    normal video do. You see the normal video until the direct video starts, and
+    when the direct way does not work.
 
 Keep the bot tokens, the webhook URL, the Cloudflare token and the remote
 password secret.

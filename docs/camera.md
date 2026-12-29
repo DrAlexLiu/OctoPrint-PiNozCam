@@ -83,8 +83,9 @@ The tab shows pictures instead of video when:
 The Undetect Zone is black in the pictures and in the video. The AI does not use
 the video. When you leave the tab, the video stops.
 
-A user of OctoPrint sees the camera only with OctoPrint's permission **Webcam**. The
-groups **Operator** and **Read-only Access** have it.
+On this tab a user of OctoPrint sees the camera only with the permission **Webcam** or
+**Control PiNozCam**. The group **Operator** has both, **Read-only Access** has
+**Webcam**.
 
 ### WebRTC video at home
 

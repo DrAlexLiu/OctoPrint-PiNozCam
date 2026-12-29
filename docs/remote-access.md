@@ -205,8 +205,8 @@ setting or save a new password.
 
 **Switch it off and on.** To switch it off, clear **Enable Remote Access** and
 press **Save**. To switch it on, select it: PiNozCam turns remote access on at
-once, tests the address and shows the result. When it is off, your board closes the connection, and the address only
-says that remote access is off. The gateway, the address and the login stay.
+once, tests the address and shows the result. When it is off, your board closes the connection. The gateway, the address and the
+login stay: after the login the address only says that remote access is off.
 
 **Set a time limit.** **Turn off after** is the time that remote access stays on,
 in minutes, hours or days: at most 90 days. `0`, the default, means no limit. The
@@ -339,10 +339,11 @@ remote access.
 **If the camera picture is what matters most to you, use direct video (WebRTC).**
 Your board encrypts the video and sends it straight to you. It does not go through
 Cloudflare. It needs a camera with camera-streamer
-([direct video](camera.md#direct-video-through-remote-access)). The first picture,
-and the normal video when the direct way does not work, go through Cloudflare. On
-the PiNozCam tab the line **Live video, direct from the printer** tells you that
-the video is direct.
+([direct video](camera.md#direct-video-through-remote-access)). Single pictures, for
+example of an alert, and the normal video go through Cloudflare. You see the normal
+video until the direct video starts, and when the direct way does not work. On the
+PiNozCam tab the line **Live video, direct from the printer** tells you that the
+video is direct.
 
 - Your board opens the connection to Cloudflare. No port of your home network
   is open for it.

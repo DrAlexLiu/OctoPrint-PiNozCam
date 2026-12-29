@@ -286,6 +286,49 @@
 
     </fieldset>
 
+    {{ f.section(_('Browser Notifications'), anchor='pinozcam-section-push') }}
+    <p><strong>{{ _('Alerts:') }}</strong>
+       {{ _('Your phone or computer shows each alert as a notification, also when OctoPrint is closed there. You need Remote Control, but no other service.') }}</p>
+
+    {% set control %}
+    <div class="pinozcam-push">
+      <ul class="unstyled" data-bind="visible: pushAny" style="display:none;">
+        <!-- ko foreach: pushDevices -->
+        <li>
+          <strong data-bind="text: name"></strong> <span class="muted" data-bind="text: note"></span>
+          <button type="button" class="btn btn-mini" data-bind="click: $parent.pushRemove, disable: $parent.pushBusy,
+                  attr: {'aria-label': 'Remove ' + name}">{{ _('Remove') }}</button>
+          <div class="text-error" data-bind="visible: problem, text: problem"></div>
+        </li>
+        <!-- /ko -->
+      </ul>
+      <p class="muted" data-bind="visible: !pushAny()">{{ _('No device yet.') }}</p>
+      <p class="text-warning" data-bind="visible: pushGone, text: pushGone" style="display:none;"></p>
+      <p data-bind="visible: pushWhy" style="display:none;"><span data-bind="text: pushWhy"></span>
+        <a target="_blank" rel="noopener noreferrer" data-bind="visible: pushLink, attr: {href: pushLink}, text: pushLink"></a></p>
+      <button type="button" class="btn" style="display:none;"
+              data-bind="visible: pushHere, click: pushAdd, disable: pushBusy"><i class="fas" aria-hidden="true"
+              data-bind="css: pushBusy() ? 'fa-spinner fa-spin' : 'fa-bell'"></i> <span
+              data-bind="text: pushLabel">{{ _('Notify this device') }}</span></button>
+      <button type="button" class="btn" style="display:none;"
+              data-bind="visible: pushAny, click: pushTest, disable: pushBusy">{{ _('Send a test') }}</button>
+    </div>
+    {% endset %}
+    {% call f.shell(_('Devices'), 'help-push', control, state='push', result='pushResult') %}
+      On the phone or computer, open OctoPrint through its remote address and press
+      <strong>Notify this device</strong> here. This list can have 10 devices, and it
+      works at once, without <strong>Save</strong>. On an iPhone or iPad, first press
+      <strong>Share &rarr; Add to Home Screen</strong> and open the new icon (iOS 16.4
+      or newer).
+      <br><br>
+      To see the picture of an alert, select <strong>Send Picture Link</strong>
+      under <strong>Custom Webhook</strong> below.
+      <br><br>
+      The gateway encrypts each text for the device. The push service of Google,
+      Apple, Mozilla or Microsoft cannot read it, but sees when a message comes.
+      <a href="https://pinozcam.readthedocs.io/en/latest/notifications/#browser-notifications" target="_blank" rel="noopener noreferrer">More about browser notifications</a>
+    {% endcall %}
+
     {{ f.section(_('Custom Webhook'), anchor='pinozcam-section-webhook') }}
     <p><strong>{{ _('Alerts:') }}</strong>
        {{ _('PiNozCam sends each alert to another program: Home Assistant, Node-RED, n8n or your own server. A webhook has no buttons and no commands.') }}</p>
@@ -345,48 +388,6 @@
     {% endcall %}
 
     </fieldset>
-
-    {{ f.section(_('Browser Notifications'), anchor='pinozcam-section-push') }}
-    <p><strong>{{ _('Alerts:') }}</strong>
-       {{ _('Your phone or computer shows each alert as a notification, also when OctoPrint is closed there. You need Remote Control, but no other service.') }}</p>
-
-    {% set control %}
-    <div class="pinozcam-push">
-      <ul class="unstyled" data-bind="visible: pushAny" style="display:none;">
-        <!-- ko foreach: pushDevices -->
-        <li>
-          <strong data-bind="text: name"></strong> <span class="muted" data-bind="text: note"></span>
-          <button type="button" class="btn btn-mini" data-bind="click: $parent.pushRemove, disable: $parent.pushBusy,
-                  attr: {'aria-label': 'Remove ' + name}">{{ _('Remove') }}</button>
-          <div class="text-error" data-bind="visible: problem, text: problem"></div>
-        </li>
-        <!-- /ko -->
-      </ul>
-      <p class="muted" data-bind="visible: !pushAny()">{{ _('No device yet.') }}</p>
-      <p class="text-warning" data-bind="visible: pushGone, text: pushGone" style="display:none;"></p>
-      <p data-bind="visible: pushWhy" style="display:none;"><span data-bind="text: pushWhy"></span>
-        <a target="_blank" rel="noopener noreferrer" data-bind="visible: pushLink, attr: {href: pushLink}, text: pushLink"></a></p>
-      <button type="button" class="btn" style="display:none;"
-              data-bind="visible: pushHere, click: pushAdd, disable: pushBusy"><i class="fas" aria-hidden="true"
-              data-bind="css: pushBusy() ? 'fa-spinner fa-spin' : 'fa-bell'"></i> <span
-              data-bind="text: pushLabel">{{ _('Notify this device') }}</span></button>
-      <button type="button" class="btn" style="display:none;"
-              data-bind="visible: pushAny, click: pushTest, disable: pushBusy">{{ _('Send a test') }}</button>
-    </div>
-    {% endset %}
-    {% call f.shell(_('Devices'), 'help-push', control, state='push', result='pushResult') %}
-      On the phone or computer, open OctoPrint through its remote address and press
-      <strong>Notify this device</strong> here. This list can have 10 devices, and it
-      works at once, without <strong>Save</strong>. On an iPhone or iPad, first press
-      <strong>Share &rarr; Add to Home Screen</strong> and open the new icon (iOS 16.4
-      or newer).
-      <br><br>
-      To see the picture of an alert, select <strong>Send Picture Link</strong> above.
-      <br><br>
-      The gateway encrypts each text for the device. The push service of Google,
-      Apple, Mozilla or Microsoft cannot read it, but sees when a message comes.
-      <a href="https://pinozcam.readthedocs.io/en/latest/notifications/#browser-notifications" target="_blank" rel="noopener noreferrer">More about browser notifications</a>
-    {% endcall %}
     </div>
 
     <div class="tab-pane" id="pinozcam_pane_remote">

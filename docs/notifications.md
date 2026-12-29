@@ -1,12 +1,13 @@
-# Telegram, Discord, webhook and browser setup
+# Telegram, Discord, browser and webhook setup
 
 [← Back to README](../README.md)
 
 With Telegram or Discord you get alerts on your phone. You can also look at the
-camera and control the print from the chat. A [custom webhook](#custom-webhook)
-sends the alerts to Home Assistant, Node-RED, n8n or your own server.
+camera and control the print from the chat.
 [Browser notifications](#browser-notifications) show the alerts on your phone or
-computer without any of these, if you use Remote Control.
+computer without a chat service, if you use Remote Control. A
+[custom webhook](#custom-webhook) sends the alerts to Home Assistant, Node-RED,
+n8n or your own server.
 
 All of them are off on a new install. You can use one or more of them.
 
@@ -96,6 +97,76 @@ for a moment, alerts still arrive. The buttons work again after that.
 
 Commands that you can type: `!check`, `!status`, `!pause`, `!resume`, `!stop`,
 `!mute`, `!unmute`, `!help`. In Telegram you can send `/hi` for a picture.
+
+## Browser notifications
+
+Your phone or computer shows each alert as a notification, also when OctoPrint is
+closed there. You need no account at a chat service and no app. You need
+[Remote Control](remote-access.md), because the alerts go through its gateway.
+
+A notification has a title, the text of the alert and the time. It has no
+buttons. Press it to open your printer. It has the picture of the alert only if you
+select [**Send Picture Link**](#a-link-to-the-picture) and press **Save**. Some
+browsers, for example Safari, show only the text.
+
+### Add a device
+
+Do this on each phone or computer that must get the alerts. The list can have 10
+devices.
+
+1. On an iPhone or iPad, first do the steps [below](#iphone-and-ipad).
+2. Open OctoPrint through its remote address, for example
+   `https://pinozcam.example.workers.dev/cm4`. Log in as an administrator of
+   OctoPrint.
+3. Open **Settings → PiNozCam → Monitoring & Alerts** and go to **Browser
+   Notifications**.
+4. Press **Notify this device**. If the browser asks, allow notifications.
+5. The first notification comes at once. If it does not come, the device is not
+   on the list, and the page says why.
+
+You do not need **Save** for this. **Send a test** sends a message to all devices
+on the list. **Remove** takes one off the list. Both work from every computer.
+
+At home, through `http://octopi.local` or an IP address, there is no **Notify this
+device** button. Browsers allow notifications only for `https` addresses.
+
+### iPhone and iPad
+
+You need iOS 16.4 or newer. Apple allows notifications only for a page on the
+Home Screen:
+
+1. In Safari open the remote address and log in, until you see OctoPrint.
+2. Press **Share**, then **Add to Home Screen**.
+3. Open the new icon. Log in once more, because the icon does not have the login
+   of Safari.
+4. Continue with step 3 above.
+
+### Good to know
+
+- **Remote Access must be on.** If you switch it off, or if **Turn off after**
+  ends it, no device gets an alert.
+- You get the messages about a failure, a pause or stop, the camera, the AI and a
+  lost connection to the printer.
+- If a phone is off, it gets the message later, for up to one day. The last line
+  of the message is the time of the alert. The picture opens only for 16 hours.
+- A computer gets a message only while its browser runs. Some browsers run also
+  without an open window.
+- On Android, the battery settings of the phone can delay notifications. Allow the
+  browser to run in the background.
+- If a browser does not take messages any more, PiNozCam removes it from the
+  list, and the page tells you. This happens when you block the notifications or
+  delete the data of the website. Then add the device again.
+- **Unlock** ends the notifications of all devices. After **Rename** they
+  continue. On an iPhone, then delete the old icon and add the new address.
+- With several printers, add the device on each printer.
+- A backup of OctoPrint has the list of devices in it. After you restore a backup,
+  look at the list: devices that you removed later are there again.
+
+If the page says that the gateway is too old, press **Update gateway** under
+**Remote Control**.
+
+In Brave, notifications work only after you switch on **Use Google services for
+push messaging** in its privacy settings.
 
 ## Custom Webhook
 
@@ -399,76 +470,6 @@ class Alerts(BaseHTTPRequestHandler):
 HTTPServer(("", 8000), Alerts).serve_forever()
 ```
 
-## Browser notifications
-
-Your phone or computer shows each alert as a notification, also when OctoPrint is
-closed there. You need no account at a chat service and no app. You need
-[Remote Control](remote-access.md), because the alerts go through its gateway.
-
-A notification has a title, the text of the alert and the time. It has no
-buttons. Press it to open your printer. It has the picture of the alert only if you
-select [**Send Picture Link**](#a-link-to-the-picture) and press **Save**. Some
-browsers, for example Safari, show only the text.
-
-### Add a device
-
-Do this on each phone or computer that must get the alerts. The list can have 10
-devices.
-
-1. On an iPhone or iPad, first do the steps [below](#iphone-and-ipad).
-2. Open OctoPrint through its remote address, for example
-   `https://pinozcam.example.workers.dev/cm4`. Log in as an administrator of
-   OctoPrint.
-3. Open **Settings → PiNozCam → Monitoring & Alerts** and go to **Browser
-   Notifications**.
-4. Press **Notify this device**. If the browser asks, allow notifications.
-5. The first notification comes at once. If it does not come, the device is not
-   on the list, and the page says why.
-
-You do not need **Save** for this. **Send a test** sends a message to all devices
-on the list. **Remove** takes one off the list. Both work from every computer.
-
-At home, through `http://octopi.local` or an IP address, there is no **Notify this
-device** button. Browsers allow notifications only for `https` addresses.
-
-### iPhone and iPad
-
-You need iOS 16.4 or newer. Apple allows notifications only for a page on the
-Home Screen:
-
-1. In Safari open the remote address and log in, until you see OctoPrint.
-2. Press **Share**, then **Add to Home Screen**.
-3. Open the new icon. Log in once more, because the icon does not have the login
-   of Safari.
-4. Continue with step 3 above.
-
-### Good to know
-
-- **Remote Access must be on.** If you switch it off, or if **Turn off after**
-  ends it, no device gets an alert.
-- You get the messages about a failure, a pause or stop, the camera, the AI and a
-  lost connection to the printer.
-- If a phone is off, it gets the message later, for up to one day. The last line
-  of the message is the time of the alert. The picture opens only for 16 hours.
-- A computer gets a message only while its browser runs. Some browsers run also
-  without an open window.
-- On Android, the battery settings of the phone can delay notifications. Allow the
-  browser to run in the background.
-- If a browser does not take messages any more, PiNozCam removes it from the
-  list, and the page tells you. This happens when you block the notifications or
-  delete the data of the website. Then add the device again.
-- **Unlock** ends the notifications of all devices. After **Rename** they
-  continue. On an iPhone, then delete the old icon and add the new address.
-- With several printers, add the device on each printer.
-- A backup of OctoPrint has the list of devices in it. After you restore a backup,
-  look at the list: devices that you removed later are there again.
-
-If the page says that the gateway is too old, press **Update gateway** under
-**Remote Control**.
-
-In Brave, notifications work only after you switch on **Use Google services for
-push messaging** in its privacy settings.
-
 ## How many alerts
 
 - One failure gives one alert, also when it continues for a long time.
@@ -557,9 +558,9 @@ Microsoft (Edge).
   has the [link](#a-link-to-the-picture), and your device loads the picture from the
   gateway.
 - The list of devices is on your board. With each notification the board gives the
-  gateway the address of the device at its push service, and the public key of the
-  device. The gateway uses them for this message and does not keep them. It keeps
-  only the key that signs the messages.
+  gateway the address of the device at its push service, and the two keys that
+  encrypt the text for this device. The gateway uses them for this message and does
+  not keep them. It keeps only the key that signs the messages.
 - A locked phone can show the text of a notification. You can change this in the
   settings of the phone.
 

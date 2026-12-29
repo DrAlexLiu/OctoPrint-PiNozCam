@@ -17,9 +17,12 @@ import socket
 from datetime import datetime
 from http.client import responses
 from io import BytesIO
-from urllib.parse import urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection
+from urllib3.connectionpool import HTTPConnectionPool
+from urllib3.exceptions import HTTPError
 
 from . import credentials
 
@@ -91,17 +94,49 @@ def jpeg(image):
         image = image.resize((image.width * 3 // 4, image.height * 3 // 4))
 
 
-def _leads_home(url):
-    """If the host of this address has an address that the internet does not
-    route: a private one, or the 100.64.0.0/10 of a VPN. One is enough: at home
-    a name often has a public IPv6 address besides it."""
-    parts = urlsplit(url)
-    for info in socket.getaddrinfo(parts.hostname, parts.port or 80,
-                                   type=socket.SOCK_STREAM):
-        address = ipaddress.ip_address(info[4][0].partition("%")[0])
-        if not (getattr(address, "ipv4_mapped", None) or address).is_global:
-            return True
-    return False
+class _HomeConnection(HTTPConnection):
+    """Connects only to an address that the internet does not route: a private
+    one, or the 100.64.0.0/10 of a VPN. At home a name often has a public IPv6
+    address besides it, which is not used."""
+
+    def _new_conn(self):
+        name, problem = self._dns_host, WebhookError(
+            "The name in the address leads out of your network. Use an "
+            "address with https://.")
+        try:
+            for info in socket.getaddrinfo(name, self.port,
+                                           type=socket.SOCK_STREAM):
+                address = ipaddress.ip_address(info[4][0].partition("%")[0])
+                if (getattr(address, "ipv4_mapped", None) or address).is_global:
+                    continue
+                self._dns_host = info[4][0]
+                try:
+                    return super()._new_conn()
+                except HTTPError as exc:            # the next one may answer
+                    problem = exc
+        finally:
+            self._dns_host = name                   # the Host header has it
+        raise problem
+
+
+class _HomePool(HTTPConnectionPool):
+    ConnectionCls = _HomeConnection
+
+
+class _HomeAdapter(HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _HomePool}
+
+
+def _post(url, **options):
+    """requests.post. http:// does not encrypt, so it stays in the own network:
+    see _HomeConnection, and no proxy gets the message."""
+    with requests.Session() as session:
+        if url[:5].lower() == "http:":
+            session.trust_env = False
+            session.mount("http://", _HomeAdapter())
+        return session.post(url, **options)
 
 
 def send(url, payload, image=None):
@@ -109,9 +144,8 @@ def send(url, payload, image=None):
     PIL image, or the bytes of its jpeg(). Raises WebhookError unless the
     answer is a 2xx. The answer's body is not read.
 
-    http:// does not encrypt. credentials.webhook_url_error() lets it through
-    only for a host that looks like one of the own network; here the name must
-    also lead there, and no proxy gets the message.
+    credentials.webhook_url_error() lets http:// through only for a host that
+    looks like one of the own network. _post() makes sure that it is one.
 
     TIMEOUT counts from one received byte to the next: a server that sends
     its answer byte by byte can hold a call for longer.
@@ -130,16 +164,9 @@ def send(url, payload, image=None):
         # As urllib3 writes it, percent-encoded.
         credentials.hide_webhook_url(
             requests.Request("POST", url).prepare().url)
-        plain = url[:5].lower() == "http:"
-        if plain and not _leads_home(url):
-            problem = ("The name in the address leads out of your network. "
-                       "Use an address with https://.")
-        else:
-            with requests.post(
-                    url, data=body, headers=headers, timeout=TIMEOUT,
-                    proxies={"http": None, "all": None} if plain else None,
-                    allow_redirects=False, stream=True) as response:
-                problem = _status_problem(response.status_code)
+        with _post(url, data=body, headers=headers, timeout=TIMEOUT,
+                   allow_redirects=False, stream=True) as response:
+            problem = _status_problem(response.status_code)
     except Exception as exc:                            # noqa: BLE001
         problem = _describe(exc)
     # Raised here, so that it does not carry the error with the address.
@@ -161,6 +188,8 @@ def _status_problem(status):
 
 def _describe(exc):
     """Why the POST failed. str(exc) holds the address, so it is not used."""
+    if isinstance(exc, WebhookError):
+        return str(exc)
     if isinstance(exc, requests.exceptions.SSLError):
         if "certificate verify failed" in str(exc).lower():
             return "The TLS certificate of the server is not valid."

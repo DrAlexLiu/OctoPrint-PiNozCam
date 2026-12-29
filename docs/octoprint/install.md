@@ -33,8 +33,8 @@ Then:
   runs only during a print.
 - Open **Settings → PiNozCam → AI Detection → Performance** and press **Test**
   beside **Speed Test**. PiNozCam does one check and shows the time.
-- Connect your phone or Home Assistant:
-  [Telegram, Discord and webhook](../notifications.md).
+- Connect your phone, your browser or Home Assistant:
+  [Telegram, Discord, browser and webhook](../notifications.md).
 - Look at all [settings](settings.md).
 
 ## Update

@@ -83,10 +83,11 @@ def webhook_url_error(value):
     try:
         parts = urlsplit(value)
         # .port raises ValueError for anything but a port number. requests
-        # ends the host at a backslash, urlsplit does not.
+        # ends the host at a backslash, urlsplit does not, and that one
+        # removes a tab or a line break: looked for in the text itself.
         valid = (parts.scheme in ("http", "https") and parts.hostname
                  and parts.port != 0
-                 and not re.search(r"[\\\s]", parts.netloc)
+                 and not re.match(r"[^/]*//[^/?#]*[\\\s]", value)
                  and (parts.scheme == "https"
                       or re.match(HOME_HOST, parts.hostname)))
     except ValueError:

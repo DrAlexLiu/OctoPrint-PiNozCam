@@ -2,7 +2,7 @@
 <div class="pinozcam-wizard">
     <p>
         {{ _('PiNozCam watches your print through the camera and tells you when the print fails. The AI runs on this board and sends no picture. It needs no account and no fee.') }}
-        {{ _('Telegram, Discord, a webhook and Remote Control are optional. If you switch them on, they send camera pictures: to Telegram, to Discord, or through your Cloudflare account. A webhook sends pictures only if you select <strong>Send Picture</strong>.') }}
+        {{ _('Telegram, Discord, browser notifications, a webhook and Remote Control are optional. If you switch them on, camera pictures go to Telegram, to Discord, or through your Cloudflare account. A webhook sends pictures only if you select <strong>Send Picture</strong>.') }}
     </p>
 
     <h3>{{ _('1. Point it at a camera') }}</h3>
@@ -51,7 +51,7 @@
     <h3>{{ _('4. Watch your printer and get alerts on your phone') }}</h3>
     <p class="wizard-note">
         <strong>{{ _('AI detection and monitoring on your phone work at the same time.') }}</strong>
-        {{ _('Telegram, Discord and the webhook (for example for Home Assistant) are off until you select them. Set them up under <strong>Settings &rarr; PiNozCam &rarr; Monitoring &amp; Alerts</strong>. To get a camera picture, press <strong>Check</strong> in Telegram or Discord, or send /hi in Telegram. <strong>Connection Test</strong> shows if messages reach you.') }}
+        {{ _('Telegram, Discord, browser notifications and the webhook (for example for Home Assistant) are off until you select them. Set them up under <strong>Settings &rarr; PiNozCam &rarr; Monitoring &amp; Alerts</strong>. To get a camera picture, press <strong>Check</strong> in Telegram or Discord, or send /hi in Telegram. <strong>Connection Test</strong> shows if messages reach you. Browser notifications need no chat service, but they need Remote Control (step 5).') }}
         {{ f.helpbtn('help-wizard-examples') }}
     </p>
     <div class="help-block pinozcam-help-text pinozcam-wizard-examples" id="help-wizard-examples" hidden>
