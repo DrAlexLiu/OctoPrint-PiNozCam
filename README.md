@@ -346,6 +346,11 @@ button:
     normal video do. You see the normal video until the direct video starts, and
     when the direct way does not work.
 
+The board also downloads files: the packages of an installation or an update, and the
+package for your board again
+[if a file of the AI is damaged](docs/octoprint/install.md#when-the-ai-model-is-damaged).
+They come from PyPI or GitHub. These downloads send no picture and no printer data.
+
 Keep the bot tokens, the webhook URL, the Cloudflare token and the remote
 password secret.
 

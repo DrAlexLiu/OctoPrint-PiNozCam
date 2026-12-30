@@ -8,9 +8,10 @@ it starts and stops around these.
 """
 
 import os
+import threading
 import time
 
-from . import cpu_class, nozcam_backend, rknn_library
+from . import cpu_class, nozcam_backend, rknn_library, runtime_repair
 from .detect import backend_config
 from .host import CapabilityMissing, PrinterState, PrintEvent, missing_capabilities
 from .notify import TELL_AGAIN_ROUNDS
@@ -19,6 +20,10 @@ from .nozcam_backend import AiCannotStart, BackendUnavailable, NozcamBackend
 
 class LifecycleMixin:
     """Mixed into the plugin class; see the module docstring."""
+
+    # The startup and the repair of the runtime can probe at the same time;
+    # the last result must be the newest.
+    _probe_lock = threading.Lock()
 
     def core_startup(self, platform_start=None):
         """Load settings, then bring up the backend probe and the bots.
@@ -52,40 +57,18 @@ class LifecycleMixin:
         self._sync_mask_signature()
         # Probed now rather than at the first print, so a missing binary is
         # visible in the startup log instead of minutes into a job.
-        # The status records below describe this configuration; /check
-        # drops them once another one is saved (DetectMixin.backend_status).
-        config = backend_config(self)
-        self.backend_status_config = config
         if cpu_class.rknpu_bound():
             # Where a librknnrt.so that the board does not have is
             # downloaded to, in the background; the probe below asks for it.
             nozcam_backend.downloaded_rknn = rknn_library.RknnLibrary(
                 os.path.join(self.data_folder(), "rknn"), self._logger,
                 self.shutting_down)
-        try:
-            probe = NozcamBackend(
-                self.plugin_dir, self._logger, backend=config[0],
-                verbose=lambda: bool(getattr(self, "debug_logging", False)))
-            probe.preflight()
-            self.backend_kind = probe.kind
-            # An auto-selected accelerator whose files are missing has
-            # already switched to the CPU here; the status says so.
-            self.backend_fallback = getattr(probe, "fallback", None)
-            self.backend_error = None
-            self.ai_unavailable = None
-            self._logger.warning("Inference backend ready: %s",
-                                 probe.describe())
-        except BackendUnavailable as exc:
-            self.backend_kind = None
-            self.backend_fallback = None
-            self.backend_error = self.redact(str(exc))
-            # The CPU payload is missing too (or is the only one, and is
-            # missing): say "AI cannot start" now, not at the first print.
-            # No chat notice: nothing is printing yet.
-            self.ai_unavailable = (exc.record(self.redact)
-                                   if isinstance(exc, AiCannotStart)
-                                   else None)
-            self._logger.error("Inference backend unavailable: %s", exc)
+        # The probe asks for the check of the AI files, which reads them on
+        # a thread of its own; _probe_backend comes again when one is bad.
+        nozcam_backend.runtime_check = runtime_repair.RuntimeRepair(
+            self.download_runtime, self._probe_backend, self.data_folder,
+            self._logger, self.shutting_down)
+        self._probe_backend(wait=False)
         note = self.accelerator_note()
         if note:
             self._logger.warning("%s", note)
@@ -95,9 +78,54 @@ class LifecycleMixin:
         # Network setup must not block the platform's startup sequence.
         self.start_channel_setup(telegram=True, discord=True)
 
+    def _probe_backend(self, wait=True):
+        """Select a backend and look at its files as detection does, and record
+        the result for the status page. For the time without a detection
+        run: a run records its own."""
+        with self._probe_lock:
+            self._probe_and_record(wait)
+
+    def _probe_and_record(self, wait):
+        config = backend_config(self)
+        kind = fallback = error = None
+        try:
+            probe = NozcamBackend(
+                self.plugin_dir, self._logger, backend=config[0],
+                verbose=lambda: bool(getattr(self, "debug_logging", False)))
+            probe.preflight(wait)
+            kind = probe.kind
+            # An auto-selected accelerator whose files are missing has
+            # already switched to the CPU here; the status says so.
+            fallback = getattr(probe, "fallback", None)
+        except BackendUnavailable as exc:
+            error = exc
+        with self.lock, self._run_lock:
+            if self.backend_config_in_use is not None:
+                return
+            # These records describe this configuration; /check drops them
+            # once another one is saved (DetectMixin.backend_status).
+            self.backend_status_config = config
+            self.backend_kind, self.backend_fallback = kind, fallback
+            self.backend_error = self.redact(str(error)) if error else None
+            # The CPU payload is missing too (or is the only one, and is
+            # missing): say "AI cannot start" now, not at the first print.
+            # No chat notice: nothing is printing yet.
+            self.ai_unavailable = (error.record(self.redact)
+                                   if isinstance(error, AiCannotStart)
+                                   else None)
+        if error:
+            self._logger.error("Inference backend unavailable: %s", error)
+        else:
+            self._logger.warning("Inference backend ready: %s",
+                                 probe.describe())
+
     def accelerator_note(self):
-        """One line about an NPU that is there and not used, for the log and
-        the page; None when there is none or the CPU was chosen."""
+        """One line for the log and the page: a damaged AI file and its
+        repair, or an NPU that is there and not used; None when there is
+        neither, or no such file and the CPU was chosen."""
+        check = nozcam_backend.runtime_check
+        if check is not None and check.problem:
+            return check.problem
         if backend_config(self)[0] == "cpu":
             return None
         return nozcam_backend.accelerator_note()

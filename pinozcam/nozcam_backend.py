@@ -680,6 +680,10 @@ _RKNN_LIB_DIRS = (
 # none or an old one (rknn_library.RknnLibrary); set by the core at its start.
 downloaded_rknn = None
 
+# Checks the files of the runtime before they run, and repairs them
+# (runtime_repair.RuntimeRepair); set by the core at its start.
+runtime_check = None
+
 
 def _rknn_lib_dir():
     """Return the directory of the librknnrt.so to use, or None.
@@ -1698,6 +1702,9 @@ class NozcamBackend:
             # The CPU is the last backend there is (a CPU-only board or a
             # forced CPU): a CPU selection that fails means AI cannot start.
             raise self._cannot_start(exc) from exc
+        if runtime_check is not None and self._runtime_target != "legacy-in-tree":
+            runtime_check.look(os.path.dirname(self._bin_dir),
+                               (self._daemon_path, self._model_path))
 
     def _select_payload(self, kind, chip=None, model_name=None):
         """Select one runner/model pair from the owning runtime package.
@@ -1916,15 +1923,17 @@ class NozcamBackend:
             return os.path.join(self._model_dir, model_name)
         return default
 
-    def preflight(self):
-        """Raise BackendUnavailable unless the binary and model exist.
+    def preflight(self, wait=True):
+        """Raise BackendUnavailable unless the binary and model exist and are
+        as they were installed. The first look at a file reads all of it;
+        ``wait`` False leaves that out.
 
         An auto-selected accelerator whose files are missing switches to the
         bundled CPU fallback here, as a failed start does in ensure_started,
         so the startup probe, the Speed Test and detection all agree.
         """
         try:
-            self._preflight_files()
+            self._preflight_files(wait)
         except BackendUnavailable as exc:
             if self._may_fallback_to_cpu():
                 accelerator = self._failure_of_current(exc)
@@ -1932,7 +1941,7 @@ class NozcamBackend:
                     # A CPU selection that fails and CPU files that are
                     # missing are the same answer: both reasons.
                     self._fall_back_to_cpu(exc)
-                    self._preflight_files()
+                    self._preflight_files(wait)
                 except BackendUnavailable as cpu_exc:
                     raise self._cannot_start(
                         cpu_exc, failed=accelerator) from cpu_exc
@@ -1942,13 +1951,19 @@ class NozcamBackend:
             else:
                 raise
 
-    def _preflight_files(self):
-        """Raise BackendUnavailable unless this payload's files exist.
+    def _preflight_files(self, wait=True):
+        """Raise BackendUnavailable unless this payload's files are good.
 
         Also restores the executable bit: setuptools' package_data does
         not preserve mode bits, so a pip-installed daemon arrives 0644
         and exec() fails with EACCES.
         """
+        if runtime_check is not None:
+            for what, path in (("AI program", self._daemon_path),
+                               ("AI model", self._model_path)):
+                reason = runtime_check.reason(path, wait)
+                if reason:
+                    raise BackendUnavailable(f"the {what} {reason}")
         if not os.path.exists(self._daemon_path):
             raise BackendUnavailable(
                 f"daemon binary missing: {self._daemon_path}"

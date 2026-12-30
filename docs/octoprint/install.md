@@ -55,6 +55,39 @@ replaces the package for your board. Your settings stay.
   `pinozcam-runtime` and one more package, you can remove the old package:
   `~/oprint/bin/python -m pip uninstall -y pinozcam-runtime`.
 
+## When the AI model is damaged
+
+An SD card can damage a file after months or years. A damaged AI model can miss
+failures without an error. So PiNozCam checks the AI program and the AI models each
+time OctoPrint starts. A damaged file does not run.
+
+PiNozCam repairs this itself:
+
+- It downloads the package for your board again, from the place of the installation:
+  PyPI or the GitHub release. This is 30 to 80 MB. The **PiNozCam** tab shows it.
+- Until then the CPU does the checks if only the NPU or GPU file is damaged and
+  **Compute Backend** is **Auto**. The NPU or GPU works again the next time detection
+  starts.
+- If the CPU file is damaged on a board without an NPU or GPU, or the file for the
+  **Compute Backend** that you chose, the AI cannot start.
+  Nobody watches the print. The AI starts by itself after the repair.
+
+If the repair does not work, the tab shows the reason:
+
+- **No server:** make sure that the board has internet. PiNozCam tries again after 1
+  minute, 10 minutes, 1 hour and 6 hours, and at the next start of OctoPrint.
+- **The disk is full:** delete files that you do not need, then restart the board.
+- **The new files are damaged too:** the SD card can be worn out. Use a new one.
+- **Another reason:** install the package by hand. These commands are for OctoPi:
+
+  1. Show the name of your package:
+     `~/oprint/bin/python -m pip list | grep pinozcam-runtime`
+  2. Remove it. Use the name from step 1:
+     `~/oprint/bin/python -m pip uninstall -y pinozcam-runtime-a72`
+  3. [Install PiNozCam](#install) again. Your settings stay.
+
+**Reinstall** in the Plugin Manager alone does not replace a damaged file.
+
 ## Remove
 
 1. If you use Remote Control, first press **Unlock** in

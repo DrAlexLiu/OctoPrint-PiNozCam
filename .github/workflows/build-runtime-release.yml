@@ -10,7 +10,7 @@ on:
       version:
         description: Runtime Wheel version
         required: true
-        default: "1.1.2rc3"
+        default: "1.1.2rc4"
         type: string
       models_release:
         description: >-
@@ -78,55 +78,55 @@ jobs:
   cpu-x86:
     uses: ./.github/workflows/build-x86-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc4' }}
       models_release: ${{ inputs.models_release }}
 
   cpu-armhf:
     uses: ./.github/workflows/build-armhf-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc4' }}
       models_release: ${{ inputs.models_release }}
 
   cpu-macos-arm64:
     uses: ./.github/workflows/build-macos-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc4' }}
       models_release: ${{ inputs.models_release }}
 
   gpu-aarch64:
     uses: ./.github/workflows/build-gpu-aarch64-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc4' }}
       models_release: ${{ inputs.models_release }}
 
   gpu-x86:
     uses: ./.github/workflows/build-gpu-x86-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc4' }}
       models_release: ${{ inputs.models_release }}
 
   rockchip:
     uses: ./.github/workflows/build-rockchip-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc4' }}
       models_release: ${{ inputs.models_release }}
 
   a733:
     uses: ./.github/workflows/build-a733-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc4' }}
       models_release: ${{ inputs.models_release }}
 
   t527:
     uses: ./.github/workflows/build-t527-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc4' }}
       models_release: ${{ inputs.models_release }}
 
   rdkx5:
     uses: ./.github/workflows/build-rdkx5-runtime.yml
     with:
-      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
+      version: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc4' }}
       models_release: ${{ inputs.models_release }}
 
   bundle:
@@ -204,7 +204,7 @@ jobs:
 
       - name: Assemble release bundle and unified checksums
         env:
-          VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc3' }}
+          VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.version || '1.1.2rc4' }}
         run: |
           python3 src/runtime/assemble_release.py \
             --artifact-root build-products \

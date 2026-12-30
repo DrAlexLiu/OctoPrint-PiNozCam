@@ -585,6 +585,17 @@ class Host:
         """
         return 0
 
+    def download_runtime(self, folder: str) -> str:
+        """Download the runtime package that the installed PiNozCam asks for,
+        the same version from the same place, into the empty ``folder``, and
+        return the path of its Wheel. Nothing is installed.
+
+        For a file that the disk damaged (runtime_repair). Blocks until it
+        is done. Raises HostError with what pip said when that did not work,
+        and when this platform cannot do it.
+        """
+        raise HostError("ERROR: PiNozCam cannot download packages here")
+
     def runtime_roots(self) -> Tuple[str, ...]:
         """Directories a source checkout may keep static/bin + static/models
         in, for running without an installed runtime Wheel. () for none."""
@@ -599,8 +610,8 @@ REQUIRED_HOOKS = (
     "data_folder",
 )
 OPTIONAL_HOOKS = (
-    "instance_name", "plugin_version", "push_to_page", "picture_link",
-    "push_ready", "push_send", "runtime_roots",
+    "download_runtime", "instance_name", "plugin_version", "push_to_page",
+    "picture_link", "push_ready", "push_send", "runtime_roots",
 )
 
 

@@ -22,6 +22,8 @@ from pinozcam.host import (
     Temperature,
 )
 
+from . import runtime_package
+
 # OctoPrint's print events -> the contract's. A cancel fires PrintCancelled
 # and then PrintFailed; the core sees cancelled, then failed.
 PRINT_EVENTS = {
@@ -259,6 +261,11 @@ class OctoPrintHostMixin(Host):
     def plugin_version(self):
         """The version OctoPrint read from the installed package."""
         return getattr(self, "_plugin_version", None)
+
+    def download_runtime(self, folder):
+        """With OctoPrint's own pip, from PyPI or the GitHub Release."""
+        return runtime_package.download(folder, self.plugin_version(),
+                                        self._settings)
 
     def push_to_page(self, kind, data):
         """A plugin message {"type": kind, kind: data} to open pages.
