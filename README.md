@@ -2,7 +2,8 @@
 
 <p align="center"><strong>🔎 AI sees the failure. 🔔 Your phone tells you. 🌍 Your printer is with you, anywhere.</strong></p>
 <p align="center">Three features in one OctoPrint plugin.<br>
-<strong>Free. Open source. Privacy first.</strong> No subscription and no PiNozCam account.</p>
+<strong>Free. Open source. Privacy first.</strong> No subscription and no PiNozCam account.<br>
+The AI runs on your own board, even on a <strong>Raspberry Pi Zero 2 W (512 MB)</strong>.</p>
 
 <div align="center">
   <img src="assets/images/failure_detection1.jpg" alt="PiNozCam detecting a print failure" width="40%">
@@ -36,8 +37,8 @@ PiNozCam checks the pictures of your OctoPrint camera during a print. When the A
 sees spaghetti, it shows the failure with a box. **You** decide what happens then:
 only an alert, a pause or a stop.
 
-- **A small board is enough.** It runs on a Raspberry Pi 5 with **1 GB** and on a
-  Raspberry Pi Zero 2 W with **512 MB** of memory.
+- **A small board is enough.** It runs on the Raspberry Pi 5, 4 and 3, and also
+  on the Raspberry Pi Zero 2 W with only **512 MB** of memory.
 - **It uses the NPU, the GPU or the CPU** of your board. It selects the right
   one itself.
 - **Five sensitivity levels**, from strictest to loosest.
