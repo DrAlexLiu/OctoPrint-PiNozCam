@@ -12,6 +12,7 @@ bytes), which raises TransportError when no HTTP answer arrived. The
 default uses urllib. Pure standard library, no OctoPrint imports.
 """
 
+import http.client
 import json
 import random
 import re
@@ -87,7 +88,8 @@ MESSAGES = {
     "gateway_full": "This gateway already serves the most printers it can.",
     "name_invalid": "This printer name cannot be used.",
     "name_taken": "Another printer on this gateway already uses this name. "
-    "Choose another name, or rename the other printer.",
+    "Choose another name, or rename the other printer. If it was an earlier installation of "
+    "this printer (a new SD card, for example), choose another name.",
     "frozen": "The gateway is being removed by another printer right now. Try again later.",
     "propagation_timeout": "Cloudflare did not show the change in time. "
     "Try again; nothing is repeated twice.",
@@ -159,7 +161,14 @@ def urllib_transport(method, url, headers, body, timeout):
         except Exception:  # noqa: BLE001
             data = b""
         return exc.code, {k.lower(): v for k, v in (exc.headers or {}).items()}, data
-    except (urllib.error.URLError, socket.timeout, ssl.SSLError, ConnectionError, OSError) as exc:
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,  # an answer that ends in the middle
+        socket.timeout,
+        ssl.SSLError,
+        ConnectionError,
+        OSError,
+    ) as exc:
         raise TransportError(type(exc).__name__) from exc
 
 

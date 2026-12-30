@@ -533,6 +533,12 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
     if (op.id === watchedOp) rereadSettings();
     if (op.status !== "done") {
       if (op.id === removal && printersChanged(op.error)) unlockPlan();
+      const cls = op.error?.cls;
+      if (op.id === watchedOp && (op.kind === "upgrade" || op.kind === "rename") && (cls === "invalid_token" || cls === "token_inactive")) {
+        // The token is checked only while the operation runs.
+        self.remoteUnlockNeedsToken(true);
+        self.remoteGatewayError(`Paste a token for the same Cloudflare account, then press ${op.kind === "rename" ? "Rename" : "Update gateway"} again.`);
+      }
       return;
     }
     if (op.kind === "unlock") {
@@ -590,8 +596,13 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
       })
       .fail((xhr) => {
         if (seq !== stateSeq) return;
-        if (xhr && (xhr.status === 401 || xhr.status === 403)) self.remoteGatewayState(null);
-        else schedulePoll();
+        if (!xhr || (xhr.status !== 401 && xhr.status !== 403)) return schedulePoll();
+        self.remoteGatewayState(null);
+        if (waiting) {
+          // A new password ends the login of a page that came through the gateway.
+          waiting = null;
+          testOutcome(false, "This page is not logged in any more. If you saved a new password, load the page again and log in with it.");
+        }
       });
   };
 
@@ -1554,7 +1565,7 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
       if (!self.remoteSubdomainBusy.peek()) self.remoteSubdomainNote("");
     },
     dialogClosed() {
-      for (const shown of [self.remoteShowToken, self.remoteShowPassword, self.remoteShowAppUrl]) shown(false);
+      for (const shown of [self.remoteShowToken, self.remoteShowPassword, self.remoteShowAppUrl, self.remoteQrWithLogin]) shown(false);
       const op = self.remoteGatewayState.peek()?.op;
       if (op && op.status === "failed") oldOp(op.id);
     },

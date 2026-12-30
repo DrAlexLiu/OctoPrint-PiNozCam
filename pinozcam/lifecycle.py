@@ -12,7 +12,7 @@ import time
 
 from . import cpu_class, nozcam_backend, rknn_library
 from .detect import backend_config
-from .host import CapabilityMissing, PrintEvent, missing_capabilities
+from .host import CapabilityMissing, PrinterState, PrintEvent, missing_capabilities
 from .notify import TELL_AGAIN_ROUNDS
 from .nozcam_backend import AiCannotStart, BackendUnavailable, NozcamBackend
 
@@ -135,6 +135,14 @@ class LifecycleMixin:
             self._logger.info("Print %s belongs to an earlier print (%s); "
                               "the running print is not affected.",
                               event, file.name if file else "no file")
+            return False
+        if event == PrintEvent.PAUSED and self._printer_state() in (
+                PrinterState.PRINTING, PrinterState.RESUMING):
+            # OctoPrint tells of a pause when its preparation is over, also
+            # if somebody resumed at the printer meanwhile: RESUMED comes
+            # first then, and no other event before the end of the print.
+            self._logger.info("Print %s came late: the print goes on, and so "
+                              "does the detection.", event)
             return False
         if event in (PrintEvent.STARTED, PrintEvent.RESUMED):
             self._logger.info("Print started, beginning AI image processing.")

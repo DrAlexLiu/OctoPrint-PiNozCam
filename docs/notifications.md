@@ -14,9 +14,10 @@ All of them are off on a new install. You can use one or more of them.
 These buttons are under the messages in Telegram and Discord:
 
 - 🔍 **Check** sends the camera picture of this moment and the printer status.
-- 🔇 **Mute / Unmute** stops the alerts for this print, in Telegram, in Discord
-  and to the webhook, and starts them again. If a failure began in between and
-  continues, you get its alert after **Unmute**.
+- 🔇 **Mute / Unmute** stops the alerts for this print and starts them again. This
+  counts everywhere: in Telegram, in Discord, to the webhook and for browser
+  notifications. If a failure began in between and continues, you get its alert
+  after **Unmute**.
 - ⏸️ **Pause / Resume** pauses the print and continues it.
 - 🛑 **Stop** cancels the print.
 
@@ -156,6 +157,7 @@ Home Screen:
 - If a browser does not take messages any more, PiNozCam removes it from the
   list, and the page tells you. This happens when you block the notifications or
   delete the data of the website. Then add the device again.
+- **Mute** in Telegram or Discord also stops these notifications for this print.
 - **Unlock** ends the notifications of all devices. After **Rename** they
   continue. On an iPhone, then delete the old icon and add the new address.
 - With several printers, add the device on each printer.
@@ -509,8 +511,12 @@ alert before.
 - A typed command reaches **every** printer in the channel, also `!stop`. Use
   the buttons there.
 
-Give each OctoPrint its own name under **Settings → Appearance → Name**. Alerts
-and answers start with this name.
+Give each OctoPrint its own name under **Settings → Appearance → Name**. Failure
+alerts and the answers to **Check** and `!status` start with this name. These
+messages do not have it: the question before a pause or stop, and the ones about the
+camera, the AI and a lost connection. Press **Check** under such a message to see its
+printer. After a typed `!stop`, several printers ask the same question, so do not
+answer it there.
 
 ## Privacy notes
 

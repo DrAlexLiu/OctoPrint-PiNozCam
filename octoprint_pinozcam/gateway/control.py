@@ -1114,13 +1114,19 @@ class Controller(object):
     def _upgrade_flow(self, op, token):
         api = self._api(token)
         self._step(op, "checking_account")
+        self._update_gateway(op, api, self._own_account(api))
+        self._store.update({"cloudflareApiToken": token})
+
+    def _own_account(self, api):
+        """The account of the token, which must be the gateway's. Asked before
+        anything else: the other calls report a token that was deleted as one
+        without the permission, and the page asks for a new one only here."""
         account = api.account()
         api.verify(account)
         bound = self._get("cloudflareAccountId")
         if bound and account != bound:
             raise GatewayError("wrong_account")
-        self._update_gateway(op, api, account)
-        self._store.update({"cloudflareApiToken": token})
+        return account
 
     def _update_gateway(self, op, api, account):
         name = self.gateway_name()
@@ -1299,8 +1305,9 @@ class Controller(object):
         return self._start("rename", lambda op: self._rename_flow(op, printer, token))
 
     def _rename_flow(self, op, printer, token):
-        api, account = self._api(token), self._get("cloudflareAccountId")
+        api = self._api(token)
         self._step(op, "verifying")
+        account = self._own_account(api)
         if self._key_refused(self._worker_client(), api):
             raise GatewayError("cloudflare_error", LOGIN_NEWER)
         if self._outdated():
@@ -1964,6 +1971,18 @@ class Controller(object):
         return any(not r.get("named") for r in self._open())
 
     # --------------------------------------------------------------- Test
+    @staticmethod
+    def _limit_reached(checks, check):
+        """The Test's result when Cloudflare answers and not the printer's
+        object; `check` is the one that could not be made."""
+        return {
+            "ok": False,
+            "state": "unavailable",
+            "checks": checks + [{"id": check, "ok": False, "detail": "not checked"}],
+            "message": "The gateway cannot work now. Cloudflare's free limit for today is "
+            "probably used up. It starts again at midnight UTC.",
+        }
+
     def test(self, remote_enabled):
         """POST /remote/fixed/test; read-only."""
         printer = self.registered_printer()
@@ -2024,6 +2043,10 @@ class Controller(object):
                 "message": "The gateway was removed or does not know this printer.",
                 "checks": [{"id": "anonymous_refused", "ok": False, "detail": "no such address"}],
             }
+        if status == 429:
+            # The Worker answers a request without a login with 401. Only
+            # Cloudflare itself gives this: the free limit of the day.
+            return self._limit_reached([], "anonymous_refused")
         anon = status == 401 and realm in (headers.get("www-authenticate") or "")
         checks.append(
             {
@@ -2063,14 +2086,7 @@ class Controller(object):
         if status == 503 and headers.get("x-pinozcam-state") == "unavailable":
             # The printer's object did not answer (worker/src/responses.ts). It says the same
             # for a wrong login.
-            checks.append({"id": "credentials_accepted", "ok": False, "detail": "not checked"})
-            return {
-                "ok": False,
-                "state": "unavailable",
-                "checks": checks,
-                "message": "The gateway cannot work now. Cloudflare's free limit for today is "
-                "probably used up. It starts again at midnight UTC.",
-            }
+            return self._limit_reached(checks, "credentials_accepted")
         accepted = status != 401
         checks.append(
             {

@@ -475,11 +475,25 @@ class DetectMixin(ImageMixin):
     def _armed(self, now):
         """True once there is enough evidence to judge anything: the warm-up
         is over, and the ratio is not over the threshold only because the
-        window holds fewer pictures than usual (_least_pictures)."""
+        window holds fewer pictures than usual (_least_pictures), or only
+        with alarms from before a pause: the user may have repaired the
+        print since, and the pause took normal pictures out of the window."""
+        if not self._warmed_up(now):
+            return False
         seen, alarms = self.ai_results.seen, max(self.count, self.alarm_run)
-        return self._warmed_up(now) and not (
-            seen and alarms / self._least_pictures(alarms)
-            < self.failure_ratio <= self.count / seen)
+        if not seen or self.count / seen < self.failure_ratio:
+            return True
+        return (alarms / self._least_pictures(alarms) >= self.failure_ratio
+                and self._alarm_since_interruption())
+
+    def _alarm_since_interruption(self):
+        """Whether an alarm of the window is from after the last pause or
+        outage. The status page asks without the lock."""
+        since = self.interrupted_at
+        try:
+            return since is None or self.ai_results.alarm_since(since)
+        except RuntimeError:            # a picture was counted meanwhile
+            return True
 
     def _least_pictures(self, alarms):
         """The number of pictures that `alarms` are compared with, if the
@@ -629,6 +643,19 @@ class DetectMixin(ImageMixin):
         if seconds > 0:
             self.stop_event.wait(seconds)
         return self.ai_running and not self.stop_event.is_set()
+
+    def _wait_for_next_check(self, interval, since, least):
+        """_wait() until `interval` seconds after `since`, and at least
+        `least`. A shorter Min. Check Interval that is saved meanwhile counts
+        at once: it can have been 3600 s."""
+        first = time.monotonic() + least
+        while True:
+            now = time.monotonic()
+            due = max(first, since + min(interval, self.detection_interval))
+            if not self._wait(min(max(0.0, due - now), CONSUMER_WAIT)):
+                return False
+            if time.monotonic() >= due:
+                return True
 
     def _camera_watch(self, ok, now):
         """Edge-triggered camera-outage detector for the chat channels.
@@ -1246,10 +1273,20 @@ class DetectMixin(ImageMixin):
             # Not on the status of a print that started after this run
             # ended (_run_is_current, under self.lock then _run_lock).
             with self.lock, self._run_lock:
-                if self._run_is_current(run):
+                current = self._run_is_current(run)
+                if current:
                     self.backend_error = error
             self._logger.exception("Detection thread stopped unexpectedly: %s",
                                    exc)
+            if current:
+                # Nothing starts it again before the next print or resume.
+                try:
+                    self._notify_camera(
+                        "\u26a0\ufe0f PiNozCam has stopped after an error: print "
+                        "failure detection is OFF for this print. Pause and "
+                        "resume the print to start it again.")
+                except Exception:                          # noqa: BLE001
+                    self._logger.exception("The notice was not sent.")
         finally:
             self.backend_config_in_use = None
             # These operations are idempotent and cover unexpected exits.
@@ -1397,7 +1434,7 @@ class DetectMixin(ImageMixin):
                 # whole interval would leave the print unwatched for it.
                 interval = min(interval, CONSUMER_WAIT)
             waited_from = time.monotonic()
-            if not self._wait(max(interval - elapsed, backoff)):
+            if not self._wait_for_next_check(interval, cycle_started, backoff):
                 break
             if seen:
                 self.camera_ok_at += time.monotonic() - waited_from

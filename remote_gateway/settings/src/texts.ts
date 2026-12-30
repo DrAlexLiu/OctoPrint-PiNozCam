@@ -49,7 +49,7 @@ export const ERROR_HINTS: Readonly<Record<string, string>> = {
   gateway_newer: "The gateway in the account is newer than this PiNozCam. Update PiNozCam first.",
   gateway_full: "The gateway is full. It cannot serve more printers.",
   name_invalid: "Choose another printer name.",
-  name_taken: "Another printer already uses this name on the gateway. Choose another name, or rename the other printer.",
+  name_taken: "Another printer already uses this name on the gateway. Choose another name, or rename the other printer. If it was an earlier installation of this printer (a new SD card, for example), choose another name.",
   frozen: "Another board removes the gateway at the moment. Try again later.",
   propagation_timeout: "Cloudflare did not show the change in time. Press the button again to continue.",
   shared: "Other printers still use the gateway, so PiNozCam did not remove it.",

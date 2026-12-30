@@ -131,6 +131,12 @@ def hide_webhook_url(url):
             sorted(_webhook_patterns, key=len, reverse=True)))
 
 
+def is_refusal(status):
+    """Whether an HTTP status says that the credentials are wrong, and not
+    only that the service is busy (429) or has an error of its own."""
+    return 400 <= status < 500 and status not in (408, 429)
+
+
 def redact(text):
     """Redact credential-like fragments before writing to logs."""
     if not text:

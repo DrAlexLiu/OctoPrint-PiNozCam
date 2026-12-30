@@ -1783,6 +1783,7 @@ $(function () {
         self.brushCells = ko.observable(3);
         self.maskCoverage = ko.observable("0.0%");
         self.maskStatus = ko.observable("");
+        self.maskSaving = ko.observable(false);
         self.canUndo = ko.observable(false);
         self.canRedo = ko.observable(false);
 
@@ -1856,17 +1857,22 @@ $(function () {
                 editor.setMask(self.currentMaskImageData());
                 editor.setTool(self.maskTool());
                 editor.setBrush(self.brushCells());
+                // The user can already paint while the picture comes.
                 editor.loadBackground(function () {
-                    editor.setMask(self.currentMaskImageData());
+                    editor.setMask(self.draftMaskImageData());
                 });
             }
         };
         // The zone alone: the form may hold edits that the user has not saved.
+        // The dialog stays open until it is saved, so a failure loses no paint.
         self.saveMask = function () {
+            if (self.maskSaving()) return;
             var mask = self.draftMaskImageData();
+            self.maskSaving(true);
             OctoPrint.settings
                 .savePluginSettings("pinozcam", {maskImageData: mask})
                 .done(function () {
+                    self.maskSaving(false);
                     new PNotify({
                         title: "Success",
                         text: "Settings have been saved.",
@@ -1874,15 +1880,15 @@ $(function () {
                     });
                     self.newMaskImageData(mask);
                     self.currentMaskImageData(mask);
+                    document.getElementById("mask-dialog").close();
                 })
-                .fail(function () {
-                    new PNotify({
-                        title: "Error",
-                        text: "Failed to save settings.",
-                        type: "error",
-                    });
+                .fail(function (xhr) {
+                    self.maskSaving(false);
+                    // In the dialog: a message of the page would be behind it.
+                    self.maskStatus(xhr && xhr.status === 403
+                        ? "Not saved: only an administrator can change the zone."
+                        : "Not saved. Check the connection to OctoPrint, then press Save again.");
                 });
-            document.getElementById("mask-dialog").close();
         };
         self.cancelMask = function () {
             document.getElementById("mask-dialog").close();

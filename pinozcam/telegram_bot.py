@@ -265,6 +265,8 @@ class TelegramBot:
         self.post_errors = {}
         # verify() or getMe answered 401/404: the TOKEN is refused.
         self.token_refused = False
+        # Whether the last verify() got a refusal, and not only no answer.
+        self.refused = False
 
     def _timed(self, what, fn):
         """Run fn and log its elapsed time."""
@@ -505,6 +507,7 @@ class TelegramBot:
 
     def verify(self):
         """Return an error string if Telegram rejects the credentials."""
+        self.refused = False
         url = f"https://api.telegram.org/bot{self.token}/getChat"
         try:
             response = self._timed(
@@ -516,6 +519,7 @@ class TelegramBot:
                 return None
             if response.status_code in (401, 404):
                 self.token_refused = True   # a wrong chat is a 400
+            self.refused = credentials.is_refusal(response.status_code)
             error = (f"Telegram refused the credentials (HTTP {response.status_code}).")
         except Exception as exc:                            # noqa: BLE001
             error = credentials.redact(str(exc))

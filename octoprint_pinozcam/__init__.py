@@ -139,10 +139,14 @@ class PinozcamPlugin(PinozcamCore,
         self.core_startup(self._start_remote_parts)
 
     def _start_remote_parts(self):
-        """core_startup()'s platform step: after settings and the
-        backend, before the channels, so a failure here leaves none."""
+        """core_startup()'s platform step: after settings and the backend,
+        before the channels. Without remote access (a full SD card, for
+        example) the detection and the chats go on."""
         # The fixed address: pass the switch to the board, run the auto-off clock.
-        self.start_remote_fixed()
+        try:
+            self.start_remote_fixed()
+        except Exception:                               # noqa: BLE001
+            self._logger.exception("Remote access did not start.")
 
     def on_event(self, event, payload):
         """Hand OctoPrint's print events to the core (print_event)."""

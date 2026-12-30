@@ -78,6 +78,8 @@ TAKEN = {
     "resume": ("RESUMING", "PRINTING"),
     "cancel": ("CANCELLING",),
 }
+# In these the printer does it already, and its event is still to come.
+ON_ITS_WAY = {"pause": ("PAUSING",), "resume": ("RESUMING",), "cancel": ("CANCELLING",)}
 # The two reads say nothing certain when the state moved somewhere else
 # during the call: a cancel can be taken AND finished before the second read
 # (without position logging, cancelPrint() completes the preparation inside
@@ -226,6 +228,8 @@ class OctoPrintHostMixin(Host):
                 % type(exc).__name__) from exc
         if before not in taken and after in taken:
             return
+        if before in ON_ITS_WAY[verb] and after in taken:
+            return                      # somebody asked for it a moment ago
         if before in taken or after == before:
             # Already there, or nothing moved: OctoPrint returned quietly.
             raise PrinterActionError(

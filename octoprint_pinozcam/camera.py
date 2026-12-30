@@ -3,6 +3,7 @@
 import base64
 import logging
 import math
+import sys
 import threading
 import time
 from email.message import Message
@@ -49,10 +50,11 @@ class CameraMixin(ImageMixin):
         The camera's own JPEG with the turn still to apply (a decoded
         picture only from a camera that delivers those), from a source
         built as for detection and closed before this returns. The Speed
-        Test measures what detection does with it. `timeout` defaults to
-        SNAPSHOT_DEADLINE.
+        Test measures what detection does with it. `timeout` defaults to the
+        time that a silent stream needs until the snapshots take over: two
+        tries (framesource) and the first snapshot.
         """
-        timeout = self.SNAPSHOT_DEADLINE if timeout is None else timeout
+        timeout = 25.0 if timeout is None else timeout
         try:
             source = self._build_camera_source()
         except Exception as exc:                          # noqa: BLE001
@@ -139,23 +141,27 @@ class CameraMixin(ImageMixin):
         """
         sink, stop = producer.sink, producer.stopped
         source = None
-        source_generation = settings_saved = None
+        source_generation = settings_saved = setup = None
         last_sequence = 0
         warned_at = picture_at = 0.0
         try:
             while not stop.is_set() and not sink.closed:
                 generation = self._camera_source_generation
-                # A second way that works is kept. A settings change can
+                # A second way that works is kept. New camera settings can
                 # open the first one, so it is tried again then.
-                if source is not None and (
-                        source_generation != generation
-                        or (getattr(source, "fallback", False)
-                            and settings_saved != self._settings_saved_at())):
+                changed = source_generation != generation
+                if (source is not None and not changed
+                        and getattr(source, "fallback", False)
+                        and settings_saved != self._settings_saved_at()):
+                    settings_saved = self._settings_saved_at()
+                    changed = setup != self._camera_setup()
+                if source is not None and changed:
                     producer.release_source(self._close_source)
                     source = None
                 if source is None:
                     source_generation = generation
                     settings_saved = self._settings_saved_at()
+                    setup = self._camera_setup()
                     # The source starts its own reader thread, which
                     # inherits this thread's CPUs: place this one first.
                     place = getattr(sink, "place_reader", None)
@@ -174,8 +180,11 @@ class CameraMixin(ImageMixin):
                         continue
                     producer.set_source(source, self._close_source)
                     last_sequence = 0
-                    picture_at = time.monotonic()
+                    picture_at, fell_back = time.monotonic(), False
                 frame = source.wait_next(last_sequence, stop, 1.0)
+                if getattr(source, "fallback", False) and not fell_back:
+                    # The second way has its own time for a first picture.
+                    picture_at, fell_back = time.monotonic(), True
                 if frame is None:
                     # The second way can be an old address without a camera,
                     # and the first one can work again by now.
@@ -201,6 +210,22 @@ class CameraMixin(ImageMixin):
                 sink.fail(exc)
         finally:
             producer.release_source(self._close_source)
+
+    @staticmethod
+    def _camera_setup():
+        """What OctoPrint says of the camera that detection reads, to see
+        whether a save changed it; None if unknown. Never log it: an address
+        can have a password in it."""
+        try:
+            # OctoPrint has loaded it since 1.9; before, there is none.
+            config = sys.modules["octoprint.webcams"].get_snapshot_webcam().config
+        except Exception:                                 # noqa: BLE001
+            return None
+        compat = getattr(config, "compat", None)
+        return (getattr(config, "name", None),
+                getattr(config, "canSnapshot", None),
+                getattr(compat, "stream", None),
+                getattr(compat, "snapshot", None))
 
     def _settings_saved_at(self):
         """When OctoPrint last wrote its settings file, None if unknown."""
@@ -337,9 +362,17 @@ class CameraMixin(ImageMixin):
             url, self.SNAPSHOT_MAX_BYTES, self.SNAPSHOT_DEADLINE)
         return framesource._decode_source_image(raw)
 
+    def _camera_error(self, exc):
+        """`exc` for the log. The text of a failed request has the address in
+        it, and a camera can have its password there under any name."""
+        if not isinstance(exc, requests.RequestException):
+            return self.redact(str(exc))
+        status = getattr(exc.response, "status_code", None)
+        return type(exc).__name__ + (" (HTTP %d)" % status if status else "")
+
     def _log_camera_failure(self, name, exc):
         """Log one outage line once per camera outage cycle."""
-        text = self.redact(str(exc))
+        text = self._camera_error(exc)
         state = self._camera_failures.get(name)
         if state is not None and state["text"] == text:
             state["n"] += 1
@@ -598,7 +631,7 @@ class CameraMixin(ImageMixin):
         except requests.RequestException as e:
             if not quiet:
                 self._logger.error("Failed to fetch default snapshot: %s",
-                                   self.redact(str(e)))
+                                   self._camera_error(e))
             return None
         except OSError as e:
             if not quiet:

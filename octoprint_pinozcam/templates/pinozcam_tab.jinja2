@@ -43,7 +43,8 @@
                         </svg>
                     </a>
                     <button class="btn btn-primary pinozcam-icon-btn" type="button"
-                            data-bind="click: openMaskDialog"
+                            data-bind="click: openMaskDialog, visible: canSwitch"
+                            style="display:none;"
                             title="{{ _('Set Undetect Zone \u2014 paint the areas that the AI must ignore') }}"
                             aria-label="{{ _('Set Undetect Zone') }}"><i
                             class="fas fa-eye-slash" aria-hidden="true"></i></button>
@@ -145,7 +146,7 @@
                         title="Paint the areas that the AI must ignore. This camera picture also shows what is under the paint."></canvas>
                 <div class="mask-meta" data-bind="text: maskStatus"></div>
                 <div class="dialog-buttons">
-                    <button type="button" class="btn btn-primary" data-bind="click: saveMask" title="Save the zone and close">{{ _('Save') }}</button>
+                    <button type="button" class="btn btn-primary" data-bind="click: saveMask, disable: maskSaving" title="Save the zone and close">{{ _('Save') }}</button>
 
                     <button type="button" class="btn" data-bind="click: cancelMask" title="Close and keep the old zone">{{ _('Discard') }}</button>
                 </div>

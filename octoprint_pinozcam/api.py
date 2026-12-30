@@ -555,7 +555,10 @@ class ApiMixin:
             except Exception:                                 # noqa: BLE001
                 return "watching"
         if getattr(self, "want_ai_running", False):
-            return "starting"
+            # A thread that ended with an error does not start by itself.
+            ended = (self.backend_status()[0]
+                     and not getattr(self, "ai_starter_active", False))
+            return "unavailable" if ended else "starting"
         return "idle"
 
     def _telegram_state(self):
@@ -1479,8 +1482,8 @@ class ApiMixin:
             {
                 "key": "CONTROL",
                 "name": "Control PiNozCam",
-                "description": "Read the raw camera view, edit the Undetect "
-                               "Zone and test monitoring or alert channels.",
+                "description": "Read the raw camera view, and test "
+                               "monitoring or alert channels.",
                 "roles": ["control"],
                 "dangerous": False,
                 "default_groups": [octoprint.access.ADMIN_GROUP,

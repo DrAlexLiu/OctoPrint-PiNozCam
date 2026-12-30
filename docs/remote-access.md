@@ -452,12 +452,12 @@ The board answers too slowly. Apps wait only a few seconds.
 | **The gateway refused the saved login** | Press **Test** again. If the message stays, save a new password. |
 | **The gateway refused this board's key** | You see this after you restored an old backup. Press **New password**, then **Save**. |
 | **Too many wrong passwords** | Wait, or save a new password. After five different wrong passwords the gateway [makes visitors wait](#privacy). |
-| **The gateway cannot work now** | Today's [free limit](#what-it-costs) is probably used up. Look at **Daily usage**. |
+| **The gateway cannot work now** | Today's [free limit](#what-it-costs) is probably used up. Look at **Daily usage**. The limit is for your whole Cloudflare account: a second gateway or another program there uses it, too, and is not in these numbers. |
 | Your browser says **Not found** | The printer name in the address is missing or wrong. |
 | **The API token lacks a permission**, or **This API token reaches more than one account** | Make a new token as in [step 2](#step-2-make-a-token), for one account only. |
 | **A Worker with this name already exists** | Your account has another program with the name of the gateway. PiNozCam does not change it. Enter another **Gateway name** and press **Lock** again. |
 | **This account already has a PiNozCam gateway with another name** | Press **Use** with its name, and this printer joins it. See [step 3](#step-3-lock). |
-| **Another printer on this gateway already uses this name** | Enter another printer name, or rename the other printer. |
+| **Another printer on this gateway already uses this name** | Enter another printer name, or rename the other printer. If it was an earlier installation of this printer, for example before a new SD card, choose another name. The old name is free again only after you press **Unlock** on a printer, remove the gateway for all printers, and set them up again. |
 | **Another board connected with this printer's identity** | Somebody copied the SD card, or used a backup on a second board. On the original press **This is** with its name. On the copy press **This is another printer**. If you do not know the other board, press **New password** on the original after that, then **Save**. The other board can then not connect any more. |
 | **Removal not confirmed** | Press **Unlock** again. |
 | An app never asks for a login and never connects | The app has no login. Use the **Address for apps**, or the fields for the login. |

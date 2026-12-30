@@ -2696,7 +2696,12 @@ class NozcamBackend:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise BackendTimeout("deadline already passed")
-        if for_write:
+        if hasattr(select, "poll"):
+            # poll, not select: OctoPrint may have more than 1024 descriptors.
+            poller = select.poll()
+            poller.register(fd, select.POLLOUT if for_write else select.POLLIN)
+            ready = poller.poll(math.ceil(remaining * 1000))
+        elif for_write:
             _, ready, _ = select.select([], [fd], [], remaining)
         else:
             ready, _, _ = select.select([fd], [], [], remaining)

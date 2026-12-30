@@ -1268,7 +1268,8 @@ class FixedRemoteMixin(RemotePicturesMixin):
         if (self._settings.get(["remoteGatewayState"]) or "unlocked") == "unlocked":
             return flask.jsonify(ok=False, message="No gateway yet: Lock it first.")
         try:
-            # One Worker serves every printer: this is the account's usage.
+            # One Worker serves every printer. The limits are the account's:
+            # a second gateway in it uses them, too, and is not in here.
             return flask.jsonify(
                 ok=True,
                 scope="account",

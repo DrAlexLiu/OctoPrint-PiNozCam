@@ -148,8 +148,8 @@ If you move the camera, draw the zone again.
 | **Min. Check Interval (s)** | 0 | 0 to 3600 | The shortest time between two checks. 0 means as fast as possible. |
 | **Custom camera URL** | empty | | See the [camera guide](camera.md#supported-camera-sources). |
 
-If Telegram, Discord and the webhook are off, you see a failure only on the
-PiNozCam tab.
+If Telegram, Discord, the webhook and browser notifications are off, you see a
+failure only on the PiNozCam tab.
 
 **Show advanced settings** shows three more. Most users do not need them.
 
@@ -174,6 +174,7 @@ To prevent this, use a stricter level or a longer **Black Box Length (s)**. The
 [performance guide](performance.md#failure-ratio-resolution-on-a-slow-board) has
 the numbers.
 
-On every board the Black Box is small at the start of a print. Two alarming pictures
-of the first 20 are 10%. This is enough at each level. If the start of your prints
-causes false alerts, use **Detection Start Delay (s)**.
+The Black Box is small at the start of a print. On a board that needs 1.5 seconds or
+more for a check, two alarming pictures of the first 20 are 10%. This is enough at
+each level. A faster board compares them with the pictures of 30 seconds. If the
+start of your prints causes false alerts, use **Detection Start Delay (s)**.

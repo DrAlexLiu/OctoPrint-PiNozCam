@@ -463,9 +463,12 @@ class MjpegFrameSource(FrameSource):
         # When the part that comes now began at the earliest: with the
         # request, or with the piece that has the end of the one before.
         began_at = time.monotonic()
+        stall = self._stall_timeout
+        if not self._sequence and self._snapshots_worked_at >= self._picture_at:
+            # The last try of a stream without any picture (_outlasted).
+            stall = min(stall, FIRST_PICTURE_SECONDS)
         response = requests.get(
-            self._spec.url, stream=True,
-            timeout=(self._connect_timeout, self._stall_timeout))
+            self._spec.url, stream=True, timeout=(self._connect_timeout, stall))
         with self._resp_lock:
             self._response = response
         try:

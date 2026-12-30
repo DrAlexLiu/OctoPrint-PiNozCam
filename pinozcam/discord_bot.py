@@ -158,6 +158,8 @@ class DiscordBot:
         self.thread = None
         self.stop_event = threading.Event()
         self.last_error = None
+        # Whether the last check() got a refusal, and not only no answer.
+        self.refused = False
         # Why the last post was refused for good (HTTP 400/401/403/404), or
         # None: a channel the bot can see but not post in passes check().
         self.post_error = None
@@ -216,6 +218,7 @@ class DiscordBot:
         the gateway's and READY clears it: a caller that reads it after
         a False can find it gone.
         """
+        self.refused = False
         try:
             response = requests.get(f"{API}/channels/{self.channel_id}",
                                     headers=self._headers(),
@@ -237,7 +240,7 @@ class DiscordBot:
                 error = (f"Discord channel {self.channel_id} cannot take "
                          f"messages (type {kind}: {name}). Right-click a "
                          "text channel and Copy Channel ID.")
-                self.last_error = error
+                self.last_error, self.refused = error, True
                 return error
             return None
         # A local: READY on the gateway thread can clear last_error
@@ -246,6 +249,7 @@ class DiscordBot:
                  f"(HTTP {response.status_code}). Check the bot token, that "
                  "the bot was invited to the server, and that it can see "
                  "the channel.")
+        self.refused = credentials.is_refusal(response.status_code)
         self.last_error = error
         return error
 

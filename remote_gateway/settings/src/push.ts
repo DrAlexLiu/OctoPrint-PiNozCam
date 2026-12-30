@@ -29,6 +29,8 @@ export interface PushDevice {
 export interface PushMembers {
   pushDevices: Observable<PushDevice[]>;
   pushAny: Computed<boolean>;
+  // The list was read, and it is empty.
+  pushNone: Computed<boolean>;
   // Why this browser cannot be added here, or "".
   pushWhy: Computed<string>;
   // The remote address, for a page that was opened at home; else "".
@@ -68,6 +70,9 @@ const WHY: Readonly<Record<string, string>> = {
   none: "This browser cannot show notifications here. A private window never can. Use Chrome, Edge, Firefox or Safari.",
   blocked: "This browser blocks the notifications of this page. Allow them in the browser's settings for this address. Then load the page again.",
 };
+
+// A browser can show its question only as a small icon, or never answer.
+const ANSWER_MS = 60_000;
 
 // What went wrong, for the user.
 class Refusal extends Error {}
@@ -129,6 +134,7 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
   const own = ko.observable("");
   self.pushDevices = ko.observable<PushDevice[]>([]);
   self.pushAny = ko.pureComputed(() => self.pushDevices().length > 0);
+  self.pushNone = ko.pureComputed(() => state() !== null && !self.pushAny());
   self.pushBusy = ko.observable<boolean>(false);
   self.pushResult = ko.observable<string>("");
   self.pushOk = ko.observable<boolean>(false);
@@ -172,6 +178,26 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
     });
   }
 
+  // Rename gives the printer another path, and memory() goes by the path. The
+  // ids are random, so one that is on this printer's list is this browser.
+  function renamed(storage: Storage): string {
+    for (let i = 0; i < storage.length; i++) {
+      const key = storage.key(i)!, id = storage.getItem(key)!;
+      if (!key.startsWith("pinozcam.push") || !state()!.devices.some((d) => d.id === id)) continue;
+      storage.removeItem(key);
+      storage.setItem(memory(), id);
+      return id;
+    }
+    return "";
+  }
+
+  function inTime<T>(answer: Promise<T>, late: string): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Refusal(late)), ANSWER_MS);
+      answer.then(resolve, reject).then(() => clearTimeout(timer));
+    });
+  }
+
   async function load(): Promise<void> {
     const s = await ask("state");
     state({
@@ -180,8 +206,8 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
       gone: list(s["gone"]).map((g) => ({ name: text(g["name"]), at: Number(g["at"]) || 0 })),
     });
     let mine = "";
-    try { mine = w.localStorage.getItem(memory()) ?? ""; } catch { /* storage is off */ }
-    own(home() ? mine : "");
+    try { if (home()) mine = w.localStorage.getItem(memory()) ?? renamed(w.localStorage); } catch { /* storage is off */ }
+    own(mine);
     self.pushDevices(state()!.devices.map((d) => ({ id: d.id, name: d.name, problem: d.problem,
       note: `added ${day(d.added)}${d.id === own() ? " (this device)" : ""}` })));
   }
@@ -227,9 +253,12 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
 
   self.pushAdd = () => run(async () => {
     // First of all: a browser asks the user only right after a press.
-    if (await w.Notification.requestPermission() !== "granted") {
+    const permission = w.Notification.requestPermission();
+    self.pushResult("Allow notifications in the browser's question. It can be a small icon beside the address.");
+    if (await inTime(permission, "The browser's question got no answer. Press the button again and allow notifications.") !== "granted") {
       throw new Refusal("The browser did not allow notifications. Press the button again and allow them.");
     }
+    self.pushResult("");
     const reg = await registration();
     const res = await w.fetch(folder() + "key", { cache: "no-store" });
     const key = res.ok ? text((await res.json() as Record<string, unknown>)["key"]) : "";
@@ -242,7 +271,7 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
     }
     const known = sub !== null;
     try {
-      sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(key) });
+      sub ??= await inTime(reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(key) }), "");
     } catch {
       throw new Refusal("The browser got no address for notifications from its maker. Try again. In Brave, first switch on "
         + "\"Use Google services for push messaging\".");
@@ -280,6 +309,9 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
     self.pushResult("");
     self.pushOk(false);
     self.pushBad(false);
-    load().catch(() => undefined);
+    load().catch((e: Error) => {
+      self.pushResult(e.message);
+      self.pushBad(true);
+    });
   } };
 }

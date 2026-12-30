@@ -560,14 +560,20 @@ class NotifyMixin:
         `guard()` says whether this generation still owns the settings, so
         a slow answer for credentials that have already been replaced
         publishes nothing.
+
+        Only a refusal is kept. After a power cut the board starts before the
+        router, and no network at that moment says nothing about the token:
+        the bot itself shows how its connection is from then on.
         """
+        def refused(bot):
+            return getattr(bot, "refused", True)
         if name == "telegram":
             if not (self.enable_telegram and self.telegram_server_running):
                 return
             bot = self.telegram_bot            # the client being verified
             error = self.telegram_verify()
             if guard():
-                self.telegram_error = error
+                self.telegram_error = error if refused(bot) else None
                 if getattr(bot, "token_refused", False):
                     # The TOKEN is refused (a wrong chat is a 400): stop
                     # THIS client, and detach it only while it is still the
@@ -584,7 +590,7 @@ class NotifyMixin:
             # clears that, and READY proves the token, not the channel.
             error, _ms = self._timed("discord verify", bot.check)
             if guard():
-                self.discord_error = error
+                self.discord_error = error if refused(bot) else None
 
     def _welcome_image(self):
         """The picture a welcome carries. Slow: it fetches a camera frame."""
@@ -1356,7 +1362,7 @@ class NotifyMixin:
         if self.shutting_down.is_set():
             return 0, 0
         attempted = delivered = 0
-        targets = []
+        targets, chat_held = [], False
         for name, configured, muted, send in self._media():
             if only is not None and name not in only:
                 continue
@@ -1376,6 +1382,7 @@ class NotifyMixin:
             if respect_confirm and self._confirm_pending(name):
                 self._logger.info("No message to %s: a Yes/No question is "
                                   "still open there.", name)
+                chat_held = True
                 if on_held is not None:
                     on_held(name)
                 continue
@@ -1421,12 +1428,13 @@ class NotifyMixin:
             #
             # Next to a chat the webhook does not count: a receiver in the
             # home network also answers while no chat can be reached, and
-            # one that hangs would hold back the chats' result.
+            # one that hangs would hold back the chats' result. That is also
+            # so while a chat only waits for the answer to its question.
             counted = {target[0] for target in targets}
-            if counted & {"telegram", "discord"}:
+            if chat_held or counted & {"telegram", "discord"}:
                 counted.discard("webhook")
             settling = None
-            if on_settled is not None:
+            if on_settled is not None and counted:
                 settling = AlertReceipt(len(counted), on_settled,
                                         self._logger)
             for name, send, picture, extra in targets:
@@ -1448,6 +1456,8 @@ class NotifyMixin:
                     # Never queued, never will be sent -- the receipt hears
                     # it here or waits forever.
                     receipt.report(False)
+            if on_settled is not None and not counted and delivered:
+                on_settled(False)       # the webhook alone has it
         return attempted, delivered
 
     def discord_deliver(self, image=None, caption="", components=None,
