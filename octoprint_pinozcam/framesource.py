@@ -150,6 +150,11 @@ def _next_backoff(current, cap):
 # camera that restarts or has too many viewers can refuse for a moment, and
 # its snapshots can have another shape, which suspends the Undetect Zone.
 KEEP_WAY_SECONDS = 30.0
+# A stream that has given no picture at all: its address can be wrong or old.
+FIRST_PICTURE_SECONDS = 5.0
+# The stream waits this long for the answer of the snapshots. A later answer
+# counts too.
+SNAPSHOT_ANSWER_SECONDS = 1.0
 
 MJPEG_CONNECT_TIMEOUT = 5.0
 # The per-read timeout is also the bound on a stalled close operation.
@@ -217,8 +222,9 @@ class MjpegFrameSource(FrameSource):
 
     `snapshots`, an unstarted source of the same camera, takes over when the
     camera refuses the stream (_refusal): at once when the stream has given
-    no picture yet, else when the refusals last KEEP_WAY_SECONDS. An outage
-    never changes the way.
+    no picture yet, else when the refusals last KEEP_WAY_SECONDS. After an
+    outage it takes over only when it gives a picture and the stream still
+    does not (_outlasted).
     """
 
     def __init__(self, spec, logger=None,
@@ -251,6 +257,11 @@ class MjpegFrameSource(FrameSource):
         self._down = False
         self._counts = dict(received=0, yielded=0, dropped=0, errors=0,
                             reconnects=0)
+        # For _outlasted(): when the last picture came, the thread that asks
+        # the snapshots, when it may ask, and when they gave a picture.
+        self._picture_at = self._ask_at = time.monotonic()
+        self._asking = None
+        self._snapshots_worked_at = -math.inf
 
         self._stop = threading.Event()
         self._thread = None
@@ -348,16 +359,19 @@ class MjpegFrameSource(FrameSource):
         attempt = 0
         # The first of the refusals that came one after the other, or None.
         refused_since = None
+        self._picture_at = time.monotonic()
         while not self._stop.is_set():
             if attempt > 0:
                 with self._cv:
                     self._counts["reconnects"] += 1
             attempt += 1
-            pictures = self._sequence
+            pictures, tried_at = self._sequence, time.monotonic()
+            ended = "it ends"
             try:
                 self._stream_once()
                 refused_since = None
             except Exception as exc:          # noqa: BLE001
+                ended = type(exc).__name__
                 with self._cv:
                     self._counts["errors"] += 1
                     self._clear_latest_locked()
@@ -371,7 +385,8 @@ class MjpegFrameSource(FrameSource):
                 if (refusal is not None
                         and (not self._sequence
                              or now - refused_since >= KEEP_WAY_SECONDS)
-                        and self._use_snapshots(refusal)):
+                        and self._use_snapshots(
+                            "The camera refuses its stream address", refusal)):
                     return
                 # URL and exception text may both contain camera credentials.
                 self._logger.warning(
@@ -379,11 +394,47 @@ class MjpegFrameSource(FrameSource):
                     self._spec.identity, type(exc).__name__)
             if self._stop.is_set():
                 return
+            if self._outlasted(tried_at) and self._use_snapshots(
+                    "The stream address of the camera gives no picture", ended):
+                return
             if self._stop.wait(self._backoff):
                 return
             self._backoff = _next_backoff(self._backoff, self._max_backoff)
 
-    def _use_snapshots(self, refusal):
+    def _outlasted(self, tried_at):
+        """True when the stream is away for long and the snapshots are not.
+
+        `tried_at` is when the last try of the stream began. The snapshots
+        must give a picture first, and the stream then has one more try: a
+        camera that only restarted has both again and keeps its stream. A
+        camera that is off gives neither and is asked again after
+        KEEP_WAY_SECONDS. A thread asks, because a webcam plugin can block
+        and the stream must go on; there is never a second one beside it.
+        """
+        now = time.monotonic()
+        if (self._snapshots is None or now - self._picture_at < (
+                KEEP_WAY_SECONDS if self._sequence else FIRST_PICTURE_SECONDS)):
+            return False
+        if self._picture_at <= self._snapshots_worked_at <= tried_at:
+            return True
+        if now >= self._ask_at and (
+                self._asking is None or not self._asking.is_alive()):
+            self._ask_at = now + KEEP_WAY_SECONDS
+            self._asking = threading.Thread(
+                target=self._ask_snapshots, name="pinozcam-snapshot-question",
+                daemon=True)
+            self._asking.start()
+            self._asking.join(SNAPSHOT_ANSWER_SECONDS)
+        if self._snapshots_worked_at >= self._picture_at:
+            self._backoff = self._initial_backoff
+        return False
+
+    def _ask_snapshots(self):
+        """Note when the snapshots give a picture (_outlasted)."""
+        if self._snapshots.works():
+            self._snapshots_worked_at = time.monotonic()
+
+    def _use_snapshots(self, what, why):
         """Let the snapshot source take over; False when it must not."""
         if self._snapshots is None:
             return False
@@ -394,9 +445,8 @@ class MjpegFrameSource(FrameSource):
             self.fallback = True
             self._cv.notify_all()
         self._logger.warning(
-            "The camera refuses its stream address (%s). Detection uses the "
-            "snapshots of this camera instead: %s", refusal,
-            self._spec.identity)
+            "%s (%s). Detection uses the snapshots of this camera instead: %s",
+            what, why, self._spec.identity)
         return True
 
     def _clear_latest_locked(self):
@@ -473,6 +523,7 @@ class MjpegFrameSource(FrameSource):
             self._latest = EncodedFrame(
                 jpeg_bytes, captured_at, self._sequence, info, began_at)
             self._cv.notify_all()
+        self._picture_at = captured_at
         if self._down:
             self._down = False
             self._logger.info(
@@ -625,6 +676,20 @@ class HttpSnapshotFrameSource(FrameSource):
         deadline = time.monotonic() + self._deadline_seconds
         return _read_bounded(self._provider(), self._max_bytes, deadline,
                              self._deadline_seconds)
+
+    def works(self):
+        """True when the camera gives a snapshot now; it is not published.
+
+        For the owner of a source that has not started.
+        """
+        try:
+            return _looks_like_jpeg(self._fetch())
+        except Exception as exc:                          # noqa: BLE001
+            # URL and exception text may both contain camera credentials.
+            self._logger.debug(
+                "No snapshot either (%s): %s", self._spec.identity,
+                type(exc).__name__)
+            return False
 
     def _try_fetch_one(self):
         """Fetch, cheaply validate, and publish one encoded frame.

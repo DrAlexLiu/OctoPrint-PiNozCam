@@ -147,7 +147,8 @@ class RknnLibrary:
                 return
             self.problem = (
                 "PiNozCam is downloading the Rockchip NPU library (%s) from "
-                "Rockchip. The NPU is not used until then." % LIBRARY)
+                "Rockchip. It is used the next time detection starts."
+                % LIBRARY)
             self._thread = threading.Thread(
                 target=self._run, args=(wanted,), daemon=True,
                 name="pinozcam-rknn-library")

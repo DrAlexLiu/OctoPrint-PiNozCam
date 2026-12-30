@@ -52,14 +52,17 @@ The AI cannot read every stream of OctoPrint. It cannot read
 
 - HLS and WebRTC,
 - an address without the name of the board, such as `/webcam/?action=stream`,
-- a stream that refuses it because of a login or a certificate.
+- a stream that refuses it because of a login or a certificate,
+- a stream address that does not answer, for example the old address of a board
+  that is in another network now.
 
 It then uses the snapshots of the same camera, with the settings that OctoPrint
 has for them. So set the snapshot address in OctoPrint too.
 
-If a stream worked before and then refuses for more than 30 seconds, PiNozCam
-changes to the snapshots. If the snapshots give no picture for 30 seconds, it
-tries the stream again. The next print starts with the stream.
+If a stream worked before and then gives no picture for more than 30 seconds,
+PiNozCam changes to the snapshots, if they work. If the snapshots give no
+picture for 30 seconds, it tries the stream again. The next print starts with
+the stream.
 
 ## The picture on the PiNozCam tab
 
