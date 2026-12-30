@@ -83,6 +83,7 @@ MESSAGES = {
     "it was left untouched. A new gateway needs another name.",
     "other_gateway": "This account already has a PiNozCam gateway with another name. "
     "PiNozCam added nothing.",
+    "gateway_alone": "This gateway belongs to a Mainsail printer. Choose another gateway name.",
     "gateway_newer": "The gateway in this account was set up by a newer PiNozCam. "
     "Update this plugin first.",
     "gateway_full": "This gateway already serves the most printers it can.",
@@ -288,14 +289,16 @@ class WorkerInfo(object):
     kind: "absent", "ours", "legacy", "foreign" or "newer"; protocol,
     build and version from our marker (None otherwise; "" for an older
     gateway, whose marker has no version); installs: install IDs among
-    its secret bindings, when listed."""
+    its secret bindings, when listed; root: the gateway of one Mainsail
+    printer, which is at the root of its address."""
 
-    def __init__(self, kind, protocol=None, build=None, installs=(), version=None):
+    def __init__(self, kind, protocol=None, build=None, installs=(), version=None, root=False):
         self.kind = kind
         self.protocol = protocol
         self.build = build
         self.version = version
         self.installs = list(installs)
+        self.root = root
 
     def __repr__(self):
         return "WorkerInfo(%s, protocol=%r, build=%r)" % (self.kind, self.protocol, self.build)
@@ -322,12 +325,13 @@ def classify_worker(result):
         if isinstance(marker, dict) and marker.get("app") == MARKER_APP:
             protocol, build = marker.get("protocol"), marker.get("build")
             version = marker.get("version") if isinstance(marker.get("version"), str) else ""
+            root = marker.get("root") is True
             if type(protocol) is not int or type(build) is not int:
                 return WorkerInfo("foreign")
             if protocol > SUPPORTED_PROTOCOL:
-                return WorkerInfo("newer", protocol, build, installs, version)
+                return WorkerInfo("newer", protocol, build, installs, version, root)
             if protocol == SUPPORTED_PROTOCOL:
-                return WorkerInfo("ours", protocol, build, installs, version)
+                return WorkerInfo("ours", protocol, build, installs, version, root)
             return WorkerInfo("foreign", protocol, build)
     secret_names = {
         b.get("name") for b in bindings if isinstance(b, dict) and b.get("type") == "secret_text"
@@ -556,15 +560,15 @@ class Cloudflare(object):
         return self.scripts(account).get(name)
 
     def gateways(self, account, scripts):
-        """The names of the PiNozCam gateways among `scripts` (call 12). A
-        gateway has a migration, but so have other programs: call 4 says
-        which it is."""
+        """The names of the PiNozCam gateways among `scripts` (call 12) that
+        this printer can join: not that of a Mainsail printer. A gateway has a
+        migration, but so have other programs: call 4 says which it is."""
         found = []
         for name in sorted(name for name, tag in scripts.items() if tag):
-            kind = self.worker(account, name).kind
-            if kind == "absent":
+            info = self.worker(account, name)
+            if info.kind == "absent":
                 raise GatewayError("cloudflare_error", WORKERS_INCOMPLETE)
-            if kind in ("ours", "newer"):
+            if info.kind in ("ours", "newer") and not info.root:
                 found.append(name)
         return found
 

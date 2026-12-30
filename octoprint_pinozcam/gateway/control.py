@@ -331,6 +331,8 @@ class WorkerClient(object):
         status, answer = self._call("POST", "claim", {"printer": printer})
         if status == 200 and answer.get("owner") is True:
             return True
+        if status == 409 and answer.get("problem") == "root":
+            raise GatewayError("gateway_alone", field="gatewayName")
         if status == 409:
             raise GatewayError("name_taken", field="printerName")
         if status == 400:
@@ -1038,6 +1040,8 @@ class Controller(object):
             self._may_add(api, account, name, listed, asked, join)
         elif asked and not join:
             raise GatewayError("other_gateway", THERE_NOW)
+        elif info.root:
+            raise GatewayError("gateway_alone", field="gatewayName")
         elif install not in listed and len(listed) >= cf.MAX_INSTALLS:
             raise GatewayError("gateway_full")
         # A Lock that breaks off goes on with this name in this account, also
