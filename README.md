@@ -229,7 +229,7 @@ It does not run on Windows, Intel Macs, FreeBSD or Android (Octo4a).
 | Mac with Apple Silicon | Neural Engine | tested on a Mac mini M4 |
 | Radxa ROCK 4D (RK3576) | NPU | tested |
 | Radxa Cubie A7S (Allwinner A733) | NPU | tested |
-| Allwinner T527 boards | NPU | **not tested on real hardware** |
+| WalnutPi 2B (Allwinner T527) | NPU | tested |
 
 Every other ARM board with Linux uses its CPU. If the NPU or GPU cannot start, or
 if it fails on three pictures in a row, the CPU takes over. The PiNozCam tab then
@@ -276,17 +276,19 @@ this: [what to do](docs/performance.md#if-it-is-much-slower-than-the-table).
 about 190 MB on boards of the Raspberry Pi 4 class and 100 MB on a Raspberry
 Pi 5.
 
-**⚠️ Raspberry Pi with 512 MB (Zero 2 W, CM0, 3 A+): change the video memory first.**
-Sometimes the system gives 128 MB to the video chip. The AI then has too little
-memory. On a Zero 2 W, one check took:
+**💡 Raspberry Pi with 512 MB (Zero 2 W, CM0, 3 A+): more memory for your plugins.**
+PiNozCam runs on these boards as they are. Sometimes the system gives 128 MB to the
+video chip. Then PiNozCam works, but little memory is left for other plugins and
+programs. You can change this in a few minutes:
 
-| Video memory | Time for one check |
-|---|---:|
-| 128 MB | 10 to 13 s |
-| **32 MB** | **2.5 s** |
+| Video memory | On a Zero 2 W |
+|---|---|
+| 128 MB | PiNozCam works: about 3 s for one check. Use no other large plugins or programs. |
+| 64 MB | 2.5 to 2.8 s, also with other programs. Good for WebRTC video. |
+| **32 MB, our advice** | **2.5 s**, also with other programs. It leaves the most memory. |
 
-If you have a USB camera, set 32 MB and switch zram on:
-[what to do](docs/performance.md#video-memory-of-a-512-mb-raspberry-pi).
+[How to change the video memory and switch zram on](docs/performance.md#video-memory-of-a-512-mb-raspberry-pi).
+If you have a ribbon camera, read this page first.
 
 ## 📦 Install
 

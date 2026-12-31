@@ -19,8 +19,8 @@ Platform code that sets and saves settings of its own takes the same lock
 and calls _settle_owed() first. The lock comes after _switch_lock and
 mask_lock and before lock; nothing that holds it takes any of the others.
 A platform's own save (of other plugins, of the platform's settings page)
-does not go through here and can still write a value set meanwhile; only
-our writers are kept apart.
+does not go through here: settings_exclusive() of the host, taken directly
+after the lock, keeps it away from the set and the save.
 """
 
 from .host import HostError
@@ -74,7 +74,7 @@ class SettingsStoreMixin:
         while putting back -- propagates, after the same undo.
         """
         what = what or ", ".join(values)
-        with self.settings_write_lock:
+        with self.settings_write_lock, self.settings_exclusive():
             try:
                 # An owed key this change replaces is put back to its owed
                 # value if this change fails too.

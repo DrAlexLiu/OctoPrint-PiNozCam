@@ -27,12 +27,9 @@ version 1.1.2: from the JPEG picture of the camera to the boxes.
 | `rknn3576` | RKNN | 1280x736 | Radxa ROCK 4D: 0.18 s |
 | `rknn3588` | RKNN | 1280x736 | LubanCat-4: 0.13 s |
 | `awnn` | AWNN, VIPLite v2.0 | 1280x736 | Radxa Cubie A7S (A733): 0.47 s |
-| `awnnt527` | AWNN, VIPLite v1.13 | 1280x736 | **not tested on real hardware** (T527) |
+| `awnnt527` | AWNN, VIPLite v1.13 | 1280x736 | WalnutPi 2B (T527): 0.50 s |
 | `bpu_x5` | libdnn | 1280x736 | RDK X5: 0.25 s |
 | `acl` | CANN | 1280x736 | not released: there is no package for the Ascend 310B |
-
-For the target without a hardware test, the model ran only in the simulator of the
-chip maker.
 
 ## How the programs work
 
@@ -60,12 +57,13 @@ the same results. No other chip was measured.
 
 ## Checking a target on its board
 
-You can test a board that the table shows as not tested:
+You can test a board that is not in the table:
 
 1. Set up the driver and the library with the guide of the chip maker above.
 2. Install PiNozCam and restart OctoPrint.
 3. Find the line `Inference backend ready` in `octoprint.log`. It must name the
-   program of your chip, for example `nozcam_daemon.rknn.aarch64`.
+   program of your chip, for example `nozcam_daemon.rknn.aarch64`. A later line with
+   **failed to start** means that the CPU does the work.
 4. Open **Settings → PiNozCam → AI Detection** and press **Test** beside
    **Speed Test**. Write down the time. The answer must not say **Ran on the CPU**.
 5. Start a print with **Alert only**. The PiNozCam tab must show **AI watching**, and

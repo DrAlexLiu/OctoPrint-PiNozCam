@@ -61,9 +61,10 @@ core_startup(platform_start) (a failure reported through
 core.startup_failed(); platform_start starts the platform's own parts
 before the channels) and core_shutdown() (pinozcam/lifecycle.py).
 Platform code that sets and saves settings of its own does so under
-core.settings_write_lock, after core._settle_owed()
-(pinozcam/settings_store.py).
+core.settings_write_lock and settings_exclusive(), after
+core._settle_owed() (pinozcam/settings_store.py).
 """
+import contextlib
 import inspect
 import math
 import numbers
@@ -501,6 +502,18 @@ class Host:
         """
         raise CapabilityMissing("settings_save")
 
+    def settings_exclusive(self):
+        """A context manager: no other save of the platform's settings, by
+        the platform itself or another plugin, happens while it is held.
+
+        For a platform whose save reads the settings back from the file: a
+        value set meanwhile would be lost, and nobody would hear of it. The
+        core holds it from the first setting_set to the end of
+        settings_save, and calls only the settings hooks inside. May be
+        entered again by the same thread. The default keeps nothing away.
+        """
+        return contextlib.nullcontext()
+
     # ---- camera (required) -----------------------------------------------
 
     def camera_start(self, sink: PictureSink) -> None:
@@ -612,6 +625,7 @@ REQUIRED_HOOKS = (
 OPTIONAL_HOOKS = (
     "download_runtime", "instance_name", "plugin_version", "push_to_page",
     "picture_link", "push_ready", "push_send", "runtime_roots",
+    "settings_exclusive",
 )
 
 

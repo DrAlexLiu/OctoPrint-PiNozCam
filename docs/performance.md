@@ -27,6 +27,7 @@ default CPU setting. The Threadripper PC used only 6 of its 24 cores.
 | Radxa ROCK 4D (RK3576) | NPU | 0.18 s | 330 |
 | D-Robotics RDK X5 | NPU (BPU) | 0.25 s | 240 |
 | Radxa Cubie A7S (Allwinner A733) | NPU | 0.47 s | 130 |
+| WalnutPi 2B (Allwinner T527) | NPU | 0.50 s | 120 |
 | Jetson Orin Nano Super | GPU | 0.09 s | 650 |
 | PC, AMD Threadripper 7960X, 6 cores | CPU | 0.09 s | 700 |
 | PC, NVIDIA RTX 5090 | GPU | 0.009 s | as fast as the camera |
@@ -34,7 +35,7 @@ default CPU setting. The Threadripper PC used only 6 of its 24 cores.
 | Mac mini M4 | CPU | 0.08 s | 730 |
 
 **Not measured with these models:** Raspberry Pi 4 with a 64-bit system, Raspberry
-Pi 5 with a 32-bit system, AMD and Intel graphics cards, and Allwinner T527.
+Pi 5 with a 32-bit system, and AMD and Intel graphics cards.
 
 A few checks each minute are enough to find a print failure. Your number can be
 lower for these reasons:
@@ -189,25 +190,34 @@ The system uses it only when zram is full.
 
 ### Video memory of a 512 MB Raspberry Pi
 
+PiNozCam runs on a Raspberry Pi with 512 MB as it is. With a smaller video memory, more
+is left for your other plugins.
+
 The video chip takes a fixed part of the memory. Sometimes the system sets this part
-to 128 MB, because an old camera program needs it for a ribbon camera. On a board
-with 512 MB, this is too much. With 32 MB, Linux had 97 MB more on a Zero 2 W. PiNozCam shows a
-hint beside the time of a check and below the **Speed Test** when this happens.
+to 128 MB, because an old camera program needs it for a ribbon camera. PiNozCam works
+with it, but little memory is left. If you then use other large plugins or programs,
+the AI becomes slower. PiNozCam shows a hint beside the time of a check and below the
+**Speed Test**.
+
+**We recommend 32 MB.** On a Zero 2 W, Linux then had 97 MB more. If 32 MB does not work
+for you, 64 MB is good too.
 
 Time for one check on a Zero 2 W with zram and a USB camera at 1280x720:
 
-| `gpu_mem` | Time for one check | Swap on the SD card |
-|---:|---:|---|
-| 128 | 10 to 13 s | in use |
-| 64 | 2.5 s | not in use |
-| 32 | 2.5 s | not in use |
+| `gpu_mem` | Only OctoPrint and PiNozCam | With two more programs |
+|---:|---:|---:|
+| 128 | about 3 s | 5 to 13 s |
+| 64 | not measured | 2.5 to 2.8 s |
+| 32 | not measured | 2.5 s |
 
-**Keep 128 MB in these two cases:**
+**Two cases need another value than 32 MB:**
 
 - You have a ribbon camera with the old camera program. It needs `start_x=1` and
   `gpu_mem=128`.
-- You want WebRTC video from camera-streamer. At 1280x720 it worked with 128 MB, but
-  not with 32 MB. The AI is then much slower.
+- You want WebRTC video from camera-streamer with a USB camera. Set `gpu_mem=64` and
+  let the camera send YUYV (`--camera-format=YUYV`). On a Zero 2 W this worked at
+  1280x720. One check took 2.5 s, and 3.3 s while somebody watched the video. 32 MB
+  is too little for this. With 32 MB, use the normal MJPEG video: it is 1280x720 too.
 
 If you have a USB camera, switch zram on as in the section above. Then change the
 video memory:
@@ -219,7 +229,7 @@ video memory:
    sudoedit /boot/firmware/config.txt
    ```
 
-3. Find `start_x` and `gpu_mem`. Set these values:
+3. Find `start_x` and `gpu_mem`. Set these values (`gpu_mem=64` for WebRTC video):
 
    ```ini
    start_x=0
@@ -227,7 +237,7 @@ video memory:
    ```
 
 4. Start the board again with `sudo reboot`.
-5. Make sure that the answer to this command is `gpu=32M`:
+5. Make sure that the answer to this command is `gpu=32M`, or `gpu=64M` for 64:
 
    ```bash
    vcgencmd get_mem gpu

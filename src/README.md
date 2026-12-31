@@ -112,36 +112,35 @@ redistributed here.
 
 Which model each runtime Wheel ships is pinned in
 [`runtime/models.json`](runtime/models.json), the one source of truth for
-local and CI builds. All files are one network ("mix") in three sizes: ARM CPUs
-run it at 640x384, or at 640x352 where every core is a Cortex-A53; x86, macOS,
+local and CI builds. All files are one network in three sizes: ARM CPUs run
+it at 640x384, or at 640x352 where every core is a Cortex-A53; x86, macOS,
 GPU and NPU targets run it at 1280x736. The daemons read the canvas from the
 model, so no daemon or plugin setting changes with it.
 
 | Runtime target (packager) | File in the Wheel | Model | Canvas | SHA-256 |
 | --- | --- | --- | --- | --- |
-| `armhf`, `aarch64` (ARM CPU, standard class: `pinozcam-runtime`) | `nozcam-cpu.pte` | mix 640x384, wpad stem (every board not below, Pi 5 in 32-bit mode) | 640x384 | `b9d10aaf…` |
-| `aarch64_sdot` (`pinozcam-runtime-sdot`) | `nozcam-cpu.pte` | mix 640x384 with wino8, 16 layers, wpad stem (all Cortex-A55 / A76 / A78 / A78AE: Pi 5, Orin CPU, RK3588, RK3566) | 640x384 | `eb6a1b7a…` |
-| `armhf_a72`, `aarch64_a72` (`pinozcam-runtime-a72`) | `nozcam-cpu.pte` | mix 640x384, full Winograd + res2 (43 layers), wpad stem (Cortex-A72: Pi 4, CM4) | 640x384 | `04d6d0b3…` |
-| `armhf_a53`, `aarch64_a53` (`pinozcam-runtime-a53`) | `nozcam-cpu.pte` | mix 640x352, full Winograd + res2 (43 layers), wpad stem (all Cortex-A53: Pi 3, Orange Pi Zero 2) | 640x352 | `58c2b8d8…` |
-| `armhf_lowmem`, `aarch64_lowmem` (`pinozcam-runtime-lowmem`) | `nozcam-cpu.pte` | mix 640x352, r5f5 + res2 Winograd (39 layers), wpad stem (MemTotal < 768 MiB: Zero 2 W) | 640x352 | `e7bd381f…` |
-| `x86_64`, `macos_arm64` (CPU) | `nozcam-cpu.pte` | mix 1280x736 int8 (XNNPACK), s2dp stem | 1280x736 | `ebb70b0e…` |
-| `macos_arm64` | `nozcam-coreml.pte` | mix 1280x736 CoreML W8A8 | 1280x736 | `c6765be0…` |
-| `vulkan` (aarch64, Jetson), `vulkan_x86_64` | `nozcam-gpu.pte` | mix 1280x736 Vulkan int8 | 1280x736 | `279a33a3…` |
-| `rknn3566` | `nozcam-rk3566.rknn` | mix 1280x736 RKNN int8, ends before the sigmoid | 1280x736 | `ab8d2ed8…` |
-| `rknn3588` | `nozcam-rk3588.rknn` | mix 1280x736 RKNN int8, ends before the sigmoid | 1280x736 | `a43a5ccc…` |
-| `rknn3576` | `nozcam-rk3576.rknn` | mix 1280x736 RKNN int8, ends before the sigmoid | 1280x736 | `58676710…` |
-| `bpu_x5` | `nozcam-x5.bin` | mix 1280x736 BPU int8 | 1280x736 | `d4db46e4…` |
-| `acl` (Ascend 310B4) | `nozcam-ascend310b.om` | mix 1280x736 Ascend int8 | 1280x736 | `7bbe7981…` |
-| `awnn` (A733) | `nozcam-a733.nb` | mix 1280x736 NBG int8 | 1280x736 | `7edab445…` |
-| `awnnt527` (T527) | `nozcam-t527.nb` | mix 1280x736 NBG int8 (simulated, no board yet) | 1280x736 | `211bfe09…` |
-| `vulkan`, `rknn3566`, `rknn3588`, `awnn`, `awnnt527`, `bpu_x5`, `acl` | `nozcam-cpu.pte` (CPU fallback) | mix 640x384 with wino8: the `aarch64_sdot` model (their boards have SDOT cores) | 640x384 | `eb6a1b7a…` |
-| `rknn3576` | `nozcam-cpu.pte` (CPU fallback) | mix 640x384, full Winograd + res2: the `aarch64_a72` model (Cortex-A72 + A53) | 640x384 | `04d6d0b3…` |
-| `vulkan_x86_64` | `nozcam-cpu.pte` (CPU fallback) | mix 1280x736 int8 (XNNPACK), s2dp stem | 1280x736 | `ebb70b0e…` |
+| `armhf`, `aarch64` (ARM CPU, standard class: `pinozcam-runtime`) | `nozcam-cpu.pte` | 640x384, wpad stem (every board not below, Pi 5 in 32-bit mode) | 640x384 | `b9d10aaf…` |
+| `aarch64_sdot` (`pinozcam-runtime-sdot`) | `nozcam-cpu.pte` | 640x384 with wino8, 16 layers, wpad stem (all Cortex-A55 / A76 / A78 / A78AE: Pi 5, Orin CPU, RK3588, RK3566) | 640x384 | `eb6a1b7a…` |
+| `armhf_a72`, `aarch64_a72` (`pinozcam-runtime-a72`) | `nozcam-cpu.pte` | 640x384, full Winograd + res2 (43 layers), wpad stem (Cortex-A72: Pi 4, CM4) | 640x384 | `04d6d0b3…` |
+| `armhf_a53`, `aarch64_a53` (`pinozcam-runtime-a53`) | `nozcam-cpu.pte` | 640x352, full Winograd + res2 (43 layers), wpad stem (all Cortex-A53: Pi 3, Orange Pi Zero 2) | 640x352 | `58c2b8d8…` |
+| `armhf_lowmem`, `aarch64_lowmem` (`pinozcam-runtime-lowmem`) | `nozcam-cpu.pte` | 640x352, r5f5 + res2 Winograd (39 layers), wpad stem (MemTotal < 768 MiB: Zero 2 W) | 640x352 | `e7bd381f…` |
+| `x86_64`, `macos_arm64` (CPU) | `nozcam-cpu.pte` | 1280x736 int8 (XNNPACK), s2dp stem | 1280x736 | `ebb70b0e…` |
+| `macos_arm64` | `nozcam-coreml.pte` | 1280x736 CoreML W8A8 | 1280x736 | `c6765be0…` |
+| `vulkan` (aarch64, Jetson), `vulkan_x86_64` | `nozcam-gpu.pte` | 1280x736 Vulkan int8 | 1280x736 | `279a33a3…` |
+| `rknn3566` | `nozcam-rk3566.rknn` | 1280x736 RKNN int8, ends before the sigmoid | 1280x736 | `ab8d2ed8…` |
+| `rknn3588` | `nozcam-rk3588.rknn` | 1280x736 RKNN int8, ends before the sigmoid | 1280x736 | `a43a5ccc…` |
+| `rknn3576` | `nozcam-rk3576.rknn` | 1280x736 RKNN int8, ends before the sigmoid | 1280x736 | `58676710…` |
+| `bpu_x5` | `nozcam-x5.bin` | 1280x736 BPU int8 | 1280x736 | `d4db46e4…` |
+| `acl` (Ascend 310B4) | `nozcam-ascend310b.om` | 1280x736 Ascend int8 | 1280x736 | `7bbe7981…` |
+| `awnn` (A733) | `nozcam-a733.nb` | 1280x736 NBG int8 | 1280x736 | `7edab445…` |
+| `awnnt527` (T527) | `nozcam-t527.nb` | 1280x736 NBG int8 | 1280x736 | `211bfe09…` |
+| `vulkan`, `rknn3566`, `rknn3588`, `awnn`, `awnnt527`, `bpu_x5`, `acl` | `nozcam-cpu.pte` (CPU fallback) | 640x384 with wino8: the `aarch64_sdot` model (their boards have SDOT cores) | 640x384 | `eb6a1b7a…` |
+| `rknn3576` | `nozcam-cpu.pte` (CPU fallback) | 640x384, full Winograd + res2: the `aarch64_a72` model (Cortex-A72 + A53) | 640x384 | `04d6d0b3…` |
+| `vulkan_x86_64` | `nozcam-cpu.pte` (CPU fallback) | 1280x736 int8 (XNNPACK), s2dp stem | 1280x736 | `ebb70b0e…` |
 
-How the files are made: `tools/model_export` (CPU, Vulkan, Core ML) and
-`tools/model_export/mix_npu` (NPU), in the development repository only. The
-detector was trained on BGR pictures and the daemons feed RGB; every mix file
-has that channel flip folded into its first layer. The `.rknn` files end before
+How the files are made: `tools/model_export`, in the development repository
+only. The network reads BGR and the daemons feed RGB; every file has that
+channel flip folded into its first layer. The `.rknn` files end before
 the sigmoid and need a daemon that knows it
 ([`rockchip/README.md`](rockchip/README.md)).
 

@@ -310,3 +310,12 @@ class OctoPrintHostMixin(Host):
         setting something, so there is always something to write.
         """
         self._settings_call(lambda: self._settings.save(force=True))
+
+    def settings_exclusive(self):
+        """The lock of OctoPrint's save, which writes config.yaml and then
+        replaces the settings in memory by that file: a value set in
+        between is gone, and the save after it writes the file without it.
+        OctoPrint before 1.9 has no such lock."""
+        settings = getattr(self._settings, "settings", None)
+        lock = getattr(settings, "_lock", None)
+        return super().settings_exclusive() if lock is None else lock

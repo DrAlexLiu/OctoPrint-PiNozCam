@@ -15,7 +15,7 @@ on:
       version:
         description: Runtime Wheel version
         required: true
-        default: "1.1.2rc5"
+        default: "1.1.2rc6"
         type: string
       models_release:
         description: >-

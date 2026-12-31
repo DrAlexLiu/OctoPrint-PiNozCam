@@ -210,7 +210,7 @@ one of them by hand, the label shows <strong>Custom</strong>.
    .help-block: after a good Speed Test that is green. #}
 {% macro video_memory_hint(visible) -%}
 <div class="ai-detail" data-bind="visible: {{ visible }}" style="display:none;">{{
-    _('The video chip takes too much of the memory of this board. This makes the AI slow.') }}
+    _('PiNozCam works on this board, but little memory is left for other plugins. You can get more.') }}
     <a href="https://pinozcam.readthedocs.io/en/latest/performance/#raspberry-pi-zero-2-w--pi-cm0-enable-zram"
        target="_blank" rel="noopener noreferrer">{{ _('What to do') }}</a></div>
 {%- endmacro %}

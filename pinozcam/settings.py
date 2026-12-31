@@ -603,7 +603,7 @@ class SettingsMixin(SettingsStoreMixin):
         """
         if self.printer_id:
             return
-        with self.settings_write_lock:
+        with self.settings_write_lock, self.settings_exclusive():
             self.printer_id = (self._settings_owed.get("printerId")
                                or uuid.uuid4().hex)
             self._settings_owed["printerId"] = self.printer_id

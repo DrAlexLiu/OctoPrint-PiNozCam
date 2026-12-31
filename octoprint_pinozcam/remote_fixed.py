@@ -669,7 +669,7 @@ class FixedRemoteMixin(RemotePicturesMixin):
         on = bool(on)
         with self._switch_lock:
             live = on and self._remote_registered()
-            with self.settings_write_lock:
+            with self.settings_write_lock, self.settings_exclusive():
                 self._settle_owed()
                 # Switch, clock and session change together for a renewal
                 # (it takes only _remote_control_lock); saved after it. A
@@ -735,7 +735,7 @@ class FixedRemoteMixin(RemotePicturesMixin):
             on = bool(self._settings.get_boolean(["enableRemote"]))
             if on != bool(was_on):
                 live = on and self._remote_registered()
-                with self.settings_write_lock:
+                with self.settings_write_lock, self.settings_exclusive():
                     self._settle_owed()
                     self._remote_new_session(time.time() if live else None)
                     self._settings.save()
@@ -876,7 +876,7 @@ class FixedRemoteMixin(RemotePicturesMixin):
             # every write below (the session, the auto-off, the switch)
             # then publishes "off".
             if self._settings.get_boolean(["enableRemote"]):
-                with self.settings_write_lock:
+                with self.settings_write_lock, self.settings_exclusive():
                     with self._remote_control_lock:
                         # On from config.yaml or an earlier version: no
                         # session yet. Or this process published the session
@@ -1036,7 +1036,7 @@ class FixedRemoteMixin(RemotePicturesMixin):
             # On with no start time (turned on in config.yaml or by an older
             # version): the minutes count from now, in the session on now if
             # it goes on (open app connections stay), else a new one.
-            with self.settings_write_lock:
+            with self.settings_write_lock, self.settings_exclusive():
                 self._settle_owed()
                 with self._remote_control_lock:
                     # Checked again under the lock: a stop since the check
@@ -1284,7 +1284,7 @@ class FixedRemoteMixin(RemotePicturesMixin):
 
 class _SettingsStore(object):
     """The plugin's settings as gateway/control.py's store: each update()
-    is one saved change under settings_write_lock."""
+    is one saved change (pinozcam/settings_store.py)."""
 
     _BOOLEAN = ("enableRemote",)
     _INT = ("remoteCredVersion", "remoteGatewayBuild")
@@ -1302,7 +1302,7 @@ class _SettingsStore(object):
 
     def update(self, values):
         plugin = self._plugin
-        with plugin.settings_write_lock:
+        with plugin.settings_write_lock, plugin.settings_exclusive():
             plugin._settle_owed()
             for key, value in values.items():
                 plugin._settings.set([key], value)

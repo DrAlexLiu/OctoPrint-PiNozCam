@@ -119,7 +119,8 @@ it shows a cross, see [When it does not work](#when-it-does-not-work).
 
 **In a browser:**
 
-1. Clear **Include the login name and password (for apps)**.
+1. Clear **Include the login name and password**. The QR code then contains no
+   password.
 2. Scan the **QR code** with the camera of your phone. The address opens.
 3. The login page of the gateway opens. Enter the login name and the password
    of step 4.
@@ -131,29 +132,49 @@ If OctoPrint says **Possible external access detected**, press **Ignore**. The
 message is correct, because you come from outside. OctoPrint remembers your
 answer for this browser.
 
+On a computer, Chrome and Firefox can log in without typing. See
+[The two addresses](#the-two-addresses).
+
 **In an app:** see [Phone apps](#phone-apps).
 
 For a test from outside, switch off the Wi-Fi of your phone.
 
+## The two addresses
+
+The page shows two addresses of the same printer:
+
+- **Address for browsers** contains the login name and the password. Copy it and
+  open it in a browser. The eye button shows the password. If you select
+  **Include the login name and password**, the QR code contains this address.
+  **Treat this address like a password.** Do not send screenshots of it.
+- **Address for apps** contains no login. Enter it in an app, and enter the login
+  name and the password in the login fields of the app. In a browser it opens the
+  login page of the gateway. Use it for bookmarks and for
+  [passkeys](#log-in-with-a-passkey).
+
+| Browser | What the **Address for browsers** does |
+|---|---|
+| Chrome, Firefox | The browser logs in at the gateway by itself. |
+| Safari, and every browser on an iPhone or iPad | The login page opens. Enter the login name and the password. |
+
+After the login, press **Add a passkey** or **Continue**. Then OctoPrint asks for
+its own login.
+
 ## Phone apps
 
-The page shows two addresses:
-
-- **Address** has no login in it.
-- **Address for apps** has the login name and the password in it. The eye
-  button shows it. If you select **Include the login name and password (for
-  apps)**, the QR code has them too. **Treat this address like a password.** Do
-  not send screenshots of it.
+Enter the **Address for apps**, the login name and the password. **OctoApp is
+different:** it needs the **Address for browsers**, because it reads the login
+name and the password from the address.
 
 Use the address exactly as the page shows it. It ends with the printer name,
 without a slash.
 
 | App | Phone and store | What to enter |
 |---|---|---|
-| **OctoApp** | [iPhone](https://apps.apple.com/us/app/octoapp-for-octoprint-klipper/id1658133862), [Android](https://play.google.com/store/apps/details?id=de.crysxd.octoapp) | The **Address for apps**. |
-| **OctoPod**, [open source](https://github.com/gdombiak/OctoPod) | [iPhone](https://apps.apple.com/us/app/octopod-for-octoprint/id1412557625) | The plain **Address**, and login name and password in the reverse-proxy fields. |
-| **Polymer** | [iPhone](https://apps.apple.com/us/app/polymer-octoprint-3d-printing/id1260531874) | Manual Setup, the plain **Address**, and login name and password under HTTP Authentication. |
-| **Printoid** | Android: [Lite](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.trial), [Premium](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.premium) | The plain **Address**, login name and password in the basic authentication settings, and an API key. |
+| **OctoApp** | [iPhone](https://apps.apple.com/us/app/octoapp-for-octoprint-klipper/id1658133862), [Android](https://play.google.com/store/apps/details?id=de.crysxd.octoapp) | The **Address for browsers**. It contains the login name and the password. |
+| **OctoPod**, [open source](https://github.com/gdombiak/OctoPod) | [iPhone](https://apps.apple.com/us/app/octopod-for-octoprint/id1412557625) | The **Address for apps**, and login name and password in the reverse-proxy fields. |
+| **Polymer** | [iPhone](https://apps.apple.com/us/app/polymer-octoprint-3d-printing/id1260531874) | Manual Setup, the **Address for apps**, and login name and password under HTTP Authentication. |
+| **Printoid** | Android: [Lite](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.trial), [Premium](https://play.google.com/store/apps/details?id=fr.yochi76.printoid.phones.premium) | The **Address for apps**, login name and password in the basic authentication settings, and an API key. |
 | **OctoRemote** | [Android](https://play.google.com/store/apps/details?id=com.kabacon.octoremote) | The same as Printoid. |
 
 Printoid Lite is free. The video needs Printoid Premium.
@@ -240,11 +261,11 @@ two more are connected. Move the mouse over the label to see all of them. An
 administrator can press it to open the settings. If you do not know one of them,
 make a new password.
 
-**Make a new password.** If somebody saw the address for apps, press
+**Make a new password.** If somebody saw the **Address for browsers**, press
 **New password**, then **Save**. This logs out all browsers and apps of this
-printer at once. Then give your apps the new address or the new password. The
-board also gets a new key for the gateway: a copy of its SD card cannot connect
-any more. A new login name does the same.
+printer at once. Then enter the new password in your apps. OctoApp needs the new
+**Address for browsers**. The board also gets a new key for the gateway: a copy of
+its SD card cannot connect any more. A new login name does the same.
 
 **Get the alerts on your phone.** With remote access on, your phone or computer
 can show each alert as a notification, without Telegram or Discord. See
@@ -255,7 +276,7 @@ can show each alert as a notification, without Telegram or Discord. See
 A passkey is Face ID, Touch ID or the lock of your device. It replaces the
 password of the gateway in a browser. Apps do not use it.
 
-1. Open the address in the browser and log in with the password.
+1. Open the **Address for apps** in the browser and log in with the password.
 2. Press **Add a passkey**.
 3. At the next login press **Use a passkey**.
 
@@ -460,7 +481,7 @@ The board answers too slowly. Apps wait only a few seconds.
 | **Another printer on this gateway already uses this name** | Enter another printer name, or rename the other printer. If it was an earlier installation of this printer, for example before a new SD card, choose another name. The old name is free again only after you press **Unlock** on a printer, remove the gateway for all printers, and set them up again. |
 | **Another board connected with this printer's identity** | Somebody copied the SD card, or used a backup on a second board. On the original press **This is** with its name. On the copy press **This is another printer**. If you do not know the other board, press **New password** on the original after that, then **Save**. The other board can then not connect any more. |
 | **Removal not confirmed** | Press **Unlock** again. |
-| An app never asks for a login and never connects | The app has no login. Use the **Address for apps**, or the fields for the login. |
+| An app never asks for a login and never connects | The app has no login. Enter the login name and the password in the login fields of the app. In OctoApp, enter the **Address for browsers**. |
 | Pages work, but there is no camera picture | Look at the camera address in OctoPrint's webcam settings. Remote access shows only cameras that are set up there. |
 | No camera picture on an iPhone only | See [the camera guide](camera.md#no-picture-on-an-iphone-ipad-or-in-safari). |
 | You cannot upload a file of more than 100 MB | Cloudflare does not take it. Upload the file at home. |

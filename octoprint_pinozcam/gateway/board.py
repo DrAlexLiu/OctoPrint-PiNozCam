@@ -189,6 +189,9 @@ UNSENT_OPTION = getattr(
 )
 # A polite close of the gateway link gets this long. Then its socket is shut down.
 CLOSE_GRACE = 1.0
+# Said to the Worker before a link closes because remote access went off: visitors get "off"
+# instead of "offline" until the board is back.
+SWITCHED_OFF = {"op": "state", "state": "off"}
 # The gateway pauses a response its client is not reading. A phone that went
 # away without closing (an iOS app sent to the background) leaves the pause
 # in place for good, and its client would count as present for ever. So a
@@ -3159,9 +3162,7 @@ class Board:
         if not now or replaced:
             self.end_live("remote access was turned off")
         if ws is not None:
-            # Switched off: the Worker is told first, so visitors get "off"
-            # rather than "offline" until the board is back.
-            self.disconnect(ws, None if now else {"op": "state", "state": "off"})
+            self.disconnect(ws, None if now else SWITCHED_OFF)
             self.drop_all()
         # Reported only now: no older connection attempt can come up any more.
         self.control_version = self.clients.control_version = version
@@ -3491,6 +3492,8 @@ class Board:
                     # link was opened in was switched off or replaced: nothing
                     # more is dispatched, even before the control watcher
                     # closes the link.
+                    if not self.permitted():
+                        self.disconnect(ws, SWITCHED_OFF)
                     raise ConnectionError("remote access ended (lease, auto-off or a new session)")
                 if op == websocket.ABNF.OPCODE_PONG:
                     self.stats["pongs"] += 1

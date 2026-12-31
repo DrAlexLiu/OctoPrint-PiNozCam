@@ -85,7 +85,7 @@ these rules are permanent:
 
     ```bash
     old=1.1.2rc2
-    new=1.1.2rc5
+    new=1.1.2rc6
     grep -rl "$old" setup.py README.md .github/workflows \
       remote_gateway/worker/src/version.ts | xargs sed -i "s/$old/$new/g"
     npm run build        # development repository: the gateway has this version too
@@ -115,8 +115,8 @@ these rules are permanent:
 ## 2. Tag
 
 ```bash
-git tag -a 1.1.2rc5 -m "PiNozCam 1.1.2rc5"
-git push origin 1.1.2rc5
+git tag -a 1.1.2rc6 -m "PiNozCam 1.1.2rc6"
+git push origin 1.1.2rc6
 ```
 
 Push this one tag by its name. Never use `git push --tags`: it makes every tag of

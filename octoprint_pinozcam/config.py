@@ -135,7 +135,7 @@ class ConfigMixin:
         self.initialize_cameras()
         # One change for a lease renewal, which reads both under this lock:
         # the old start with the new time could be over already.
-        with self._remote_control_lock:
+        with self.settings_exclusive(), self._remote_control_lock:
             before = copy.deepcopy(self._settings.get_all_data(
                 merged=False, incl_defaults=False))
             try:

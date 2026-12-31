@@ -127,8 +127,9 @@ def gateway_name(stored, origin):
 def printer_address(origin, printer):
     """The address people see and enter, without a slash at the end: phone
     apps add their own paths ("/api/..."). A browser is sent on to
-    /<printer>/ by the Worker, with a relative redirect that keeps a login
-    in the address."""
+    /<printer>/ by the Worker, with a relative redirect. Chrome and Firefox
+    keep a login in the address over it; WebKit drops it. The page calls
+    this one "Address for apps"."""
     return "%s/%s" % (origin, printer)
 
 
@@ -138,7 +139,8 @@ def _uri_component(text):
 
 def app_address(origin, printer, login, password):
     """The address with user and password percent-encoded separately, as
-    encodeURIComponent does."""
+    encodeURIComponent does. The page calls it "Address for browsers"; only
+    OctoApp takes it among the apps."""
     scheme = origin.find("://")
     if scheme < 0:
         raise ValueError("origin without a scheme")

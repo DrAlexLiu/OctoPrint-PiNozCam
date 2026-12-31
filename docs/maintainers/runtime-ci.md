@@ -42,7 +42,7 @@ stops the build. There are three sources, and none replaces another:
 
   ```bash
   gh workflow run build-runtime-release.yml --ref BRANCH \
-    -f version=1.1.2rc1 -f models_release=ci-models-20261227
+    -f version=1.1.2rc1 -f models_release=RELEASE
   ```
 
 - **A local folder** is for local builds, with `PINOZCAM_LOCAL_MODELS`

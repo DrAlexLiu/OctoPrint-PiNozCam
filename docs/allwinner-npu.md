@@ -8,10 +8,11 @@ for the Allwinner A733 and T527.
 **A733: tested** on a Radxa Cubie A7S with version 1.1.2. The NPU needs 0.47 s for one
 check.
 
-> **T527: not tested on real hardware.** The AI model of version 1.1.2 ran only in the
-> simulator of the chip maker. An older PiNozCam with a smaller model ran on a
-> WalnutPi with the T527. If the NPU does not start, PiNozCam uses the CPU and tells
-> you.
+**T527: tested** on a WalnutPi 2B with version 1.1.2. The NPU needs 0.50 s for one
+check. The desktop system of WalnutPi already has the libraries for the NPU, and
+PiNozCam finds them.
+
+If the NPU does not start, PiNozCam uses the CPU and tells you.
 
 ## What the board must have
 
@@ -98,7 +99,9 @@ Inference backend ready: nozcam_daemon.awnn113.aarch64 + nozcam-t527.nb
 ```
 
 `awnn113` is the program for the T527. `awnn` without a number is the one for the
-A733. If the line names a program without `awnn`, the CPU does the work.
+A733. If the line names a program without `awnn`, the CPU does the work. The line
+shows only which program PiNozCam selected. If a later line says **failed to start**,
+the CPU does the work. **Speed Test** shows it for certain.
 
 If **Compute Backend** is **Auto**, the CPU takes over when the NPU fails. To see
 only the error of the NPU, select **a733 NPU**, also for the T527. Go back to

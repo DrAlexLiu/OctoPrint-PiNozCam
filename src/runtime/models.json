@@ -11,7 +11,7 @@
     "armhf / aarch64 = standard, _a72 (Pi 4 / CM4), _a53 (Pi 3), _lowmem (Pi",
     "Zero 2 W) and aarch64_sdot (Pi 5, Orin CPU, RK3588, RK3566, ...: the wino8",
     "operator); setup.py installs the class's Wheel.",
-    "All files are one network (mix) in three sizes: 640x352 where every core is",
+    "All files are one network in three sizes: 640x352 where every core is",
     "a Cortex-A53, 640x384 on every other ARM CPU, 1280x736 on x86, macOS, GPU",
     "and NPU. Every file finds at least 25 of the 34 reference pictures at score",
     "0.87, area 4 %.",
@@ -20,8 +20,6 @@
     "RK3576), the a72 model on the RK3576 (A72 + A53).",
     "The .rknn files end before the sigmoid and need a daemon that knows it",
     "(src/rockchip/README.md).",
-    "awnnt527 (T527): not run on a board yet, see",
-    "src/allwinner/README.md.",
     "models: key = file name in a local model directory; hf_path = path in the",
     "Hugging Face repository at the commit hf_revision; hf_uploaded false = not",
     "there yet (a fetch from Hugging Face fails until it is uploaded and",
@@ -30,213 +28,213 @@
   ],
   "format": 1,
   "hf_repo": "DrAlexLiu/PiNozCam",
-  "hf_revision": "0d375d602befc5d1a7575fb307271b886fb92895",
+  "hf_revision": "ca51fec374c041e52c9f202da3fa5d70b2e2f8ba",
   "targets": {
     "armhf": {
-      "nozcam-cpu.pte": "mix_384.wpad.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_384.wpad.int8.pte"
     },
     "armhf_a72": {
-      "nozcam-cpu.pte": "mix_384.wino-res2-wpad.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_384.wino-res2-wpad.int8.pte"
     },
     "armhf_a53": {
-      "nozcam-cpu.pte": "mix_352.wino-res2-wpad.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_352.wino-res2-wpad.int8.pte"
     },
     "armhf_lowmem": {
-      "nozcam-cpu.pte": "mix_352.wino-lmres2-wpad.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_352.wino-lmres2-wpad.int8.pte"
     },
     "aarch64": {
-      "nozcam-cpu.pte": "mix_384.wpad.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_384.wpad.int8.pte"
     },
     "aarch64_a72": {
-      "nozcam-cpu.pte": "mix_384.wino-res2-wpad.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_384.wino-res2-wpad.int8.pte"
     },
     "aarch64_a53": {
-      "nozcam-cpu.pte": "mix_352.wino-res2-wpad.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_352.wino-res2-wpad.int8.pte"
     },
     "aarch64_lowmem": {
-      "nozcam-cpu.pte": "mix_352.wino-lmres2-wpad.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_352.wino-lmres2-wpad.int8.pte"
     },
     "aarch64_sdot": {
-      "nozcam-cpu.pte": "mix_384.wino8-wpad.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_384.wino8-wpad.int8.pte"
     },
     "x86_64": {
-      "nozcam-cpu.pte": "mix_736.s2dp.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_736.s2dp.int8.pte"
     },
     "macos_arm64": {
-      "nozcam-cpu.pte": "mix_736.s2dp.int8.pte",
-      "nozcam-coreml.pte": "mix_736.coreml.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_736.s2dp.int8.pte",
+      "nozcam-coreml.pte": "pinozcam_736.coreml.int8.pte"
     },
     "vulkan": {
-      "nozcam-cpu.pte": "mix_384.wino8-wpad.int8.pte",
-      "nozcam-gpu.pte": "mix_736.vk.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_384.wino8-wpad.int8.pte",
+      "nozcam-gpu.pte": "pinozcam_736.vk.int8.pte"
     },
     "vulkan_x86_64": {
-      "nozcam-cpu.pte": "mix_736.s2dp.int8.pte",
-      "nozcam-gpu.pte": "mix_736.vk.int8.pte"
+      "nozcam-cpu.pte": "pinozcam_736.s2dp.int8.pte",
+      "nozcam-gpu.pte": "pinozcam_736.vk.int8.pte"
     },
     "rknn3566": {
-      "nozcam-cpu.pte": "mix_384.wino8-wpad.int8.pte",
-      "nozcam-rk3566.rknn": "mix_736.rk3566.int8.rknn"
+      "nozcam-cpu.pte": "pinozcam_384.wino8-wpad.int8.pte",
+      "nozcam-rk3566.rknn": "pinozcam_736.rk3566.int8.rknn"
     },
     "rknn3576": {
-      "nozcam-cpu.pte": "mix_384.wino-res2-wpad.int8.pte",
-      "nozcam-rk3576.rknn": "mix_736.rk3576.int8.rknn"
+      "nozcam-cpu.pte": "pinozcam_384.wino-res2-wpad.int8.pte",
+      "nozcam-rk3576.rknn": "pinozcam_736.rk3576.int8.rknn"
     },
     "rknn3588": {
-      "nozcam-cpu.pte": "mix_384.wino8-wpad.int8.pte",
-      "nozcam-rk3588.rknn": "mix_736.rk3588.int8.rknn"
+      "nozcam-cpu.pte": "pinozcam_384.wino8-wpad.int8.pte",
+      "nozcam-rk3588.rknn": "pinozcam_736.rk3588.int8.rknn"
     },
     "awnn": {
-      "nozcam-cpu.pte": "mix_384.wino8-wpad.int8.pte",
-      "nozcam-a733.nb": "mix_736.a733.int8.nb"
+      "nozcam-cpu.pte": "pinozcam_384.wino8-wpad.int8.pte",
+      "nozcam-a733.nb": "pinozcam_736.a733.int8.nb"
     },
     "awnnt527": {
-      "nozcam-cpu.pte": "mix_384.wino8-wpad.int8.pte",
-      "nozcam-t527.nb": "mix_736.t527.int8.nb"
+      "nozcam-cpu.pte": "pinozcam_384.wino8-wpad.int8.pte",
+      "nozcam-t527.nb": "pinozcam_736.t527.int8.nb"
     },
     "bpu_x5": {
-      "nozcam-cpu.pte": "mix_384.wino8-wpad.int8.pte",
-      "nozcam-x5.bin": "mix_736.x5.bin"
+      "nozcam-cpu.pte": "pinozcam_384.wino8-wpad.int8.pte",
+      "nozcam-x5.bin": "pinozcam_736.x5.bin"
     },
     "acl": {
-      "nozcam-cpu.pte": "mix_384.wino8-wpad.int8.pte",
-      "nozcam-ascend310b.om": "mix_736.ascend310b4.int8.om"
+      "nozcam-cpu.pte": "pinozcam_384.wino8-wpad.int8.pte",
+      "nozcam-ascend310b.om": "pinozcam_736.ascend310b4.int8.om"
     }
   },
   "models": {
-    "mix_384.wpad.int8.pte": {
+    "pinozcam_384.wpad.int8.pte": {
       "sha256": "b9d10aaf51c9b84c735d345d21b322e73930df2c6ffa12f02503a79a336ef42b",
       "bytes": 33513488,
       "canvas": "640x384",
-      "network": "mix 640x384 int8, wpad stem",
+      "network": "pinozcam 640x384 int8, wpad stem",
       "backend": "xnnpack",
-      "hf_path": "cpu/mix_384.wpad.int8.pte",
+      "hf_path": "cpu/pinozcam_384.wpad.int8.pte",
       "hf_uploaded": true
     },
-    "mix_384.wino-res2-wpad.int8.pte": {
+    "pinozcam_384.wino-res2-wpad.int8.pte": {
       "sha256": "04d6d0b31c595c672e71735a4a8424465bbe18b5d200849cfc52b333f2bef4fb",
       "bytes": 34946320,
       "canvas": "640x384",
-      "network": "mix 640x384 int8, int16 Winograd F(4,3), 43 layers, wpad stem",
+      "network": "pinozcam 640x384 int8, int16 Winograd F(4,3), 43 layers, wpad stem",
       "backend": "xnnpack+winograd",
-      "hf_path": "cpu/mix_384.wino-res2-wpad.int8.pte",
+      "hf_path": "cpu/pinozcam_384.wino-res2-wpad.int8.pte",
       "hf_uploaded": true
     },
-    "mix_384.wino8-wpad.int8.pte": {
+    "pinozcam_384.wino8-wpad.int8.pte": {
       "sha256": "eb6a1b7a44a29df435be328ef7346440f78a2fc4edfda98e1e59df6b73a4f795",
       "bytes": 46834576,
       "canvas": "640x384",
-      "network": "mix 640x384 int8, requantized int8 Winograd wino8 (16 layers: F2 res3/4/5 conv2 + fpn_output5, F4 fpn_output3/4; rq_mode 1), wpad stem",
+      "network": "pinozcam 640x384 int8, requantized int8 Winograd wino8 (16 layers: F2 res3/4/5 conv2 + fpn_output5, F4 fpn_output3/4; rq_mode 1), wpad stem",
       "backend": "xnnpack+wino8",
-      "hf_path": "cpu/mix_384.wino8-wpad.int8.pte",
+      "hf_path": "cpu/pinozcam_384.wino8-wpad.int8.pte",
       "hf_uploaded": true
     },
-    "mix_352.wino-res2-wpad.int8.pte": {
+    "pinozcam_352.wino-res2-wpad.int8.pte": {
       "sha256": "58c2b8d8a56b617beab5a2e4c0139f4bedbe91bed9eeedb3bb003047d9cd88c9",
       "bytes": 34946320,
       "canvas": "640x352",
-      "network": "mix 640x352 int8, int16 Winograd F(4,3), 43 layers, wpad stem",
+      "network": "pinozcam 640x352 int8, int16 Winograd F(4,3), 43 layers, wpad stem",
       "backend": "xnnpack+winograd",
-      "hf_path": "cpu/mix_352.wino-res2-wpad.int8.pte",
+      "hf_path": "cpu/pinozcam_352.wino-res2-wpad.int8.pte",
       "hf_uploaded": true
     },
-    "mix_352.wino-lmres2-wpad.int8.pte": {
+    "pinozcam_352.wino-lmres2-wpad.int8.pte": {
       "sha256": "e7bd381f100b3d74a5179dfedb85479cab38ea9edfe240a2738dd5200d12a569",
       "bytes": 34954384,
       "canvas": "640x352",
-      "network": "mix 640x352 int8, int16 Winograd F(4,3), 39 layers (no res5 conv2 / fpn_output5: memory), wpad stem",
+      "network": "pinozcam 640x352 int8, int16 Winograd F(4,3), 39 layers (no res5 conv2 / fpn_output5: memory), wpad stem",
       "backend": "xnnpack+winograd",
-      "hf_path": "cpu/mix_352.wino-lmres2-wpad.int8.pte",
+      "hf_path": "cpu/pinozcam_352.wino-lmres2-wpad.int8.pte",
       "hf_uploaded": true
     },
-    "mix_736.s2dp.int8.pte": {
+    "pinozcam_736.s2dp.int8.pte": {
       "sha256": "ebb70b0e91e8085063ce937e9f94e8d1f2d1947f802e20ab5f1a15592470b169",
       "bytes": 33516688,
       "canvas": "1280x736",
-      "network": "mix 1280x736 int8, s2dp stem (first layer as 4x4 over the 12 channels of the 2x2 space-to-depth input)",
+      "network": "pinozcam 1280x736 int8, s2dp stem (first layer as 4x4 over the 12 channels of the 2x2 space-to-depth input)",
       "backend": "xnnpack",
-      "hf_path": "cpu/mix_736.s2dp.int8.pte",
+      "hf_path": "cpu/pinozcam_736.s2dp.int8.pte",
       "hf_uploaded": true
     },
-    "mix_736.vk.int8.pte": {
+    "pinozcam_736.vk.int8.pte": {
       "sha256": "279a33a3e4a95c96a2f3ca494a68482b79acfc206124dc0b08d4397c3bd44f80",
       "bytes": 33490444,
       "canvas": "1280x736",
-      "network": "mix 1280x736 Vulkan int8, one delegate",
+      "network": "pinozcam 1280x736 Vulkan int8, one delegate",
       "backend": "vulkan",
-      "hf_path": "gpu/mix_736.vk.int8.pte",
+      "hf_path": "gpu/pinozcam_736.vk.int8.pte",
       "hf_uploaded": true
     },
-    "mix_736.coreml.int8.pte": {
+    "pinozcam_736.coreml.int8.pte": {
       "sha256": "c6765be0913ac337b2c6b35472b78a19177f67b6c32eb360e0af2ff34684f627",
       "bytes": 34388242,
       "canvas": "1280x736",
-      "network": "mix 1280x736 CoreML W8A8 (compute units ALL)",
+      "network": "pinozcam 1280x736 CoreML W8A8 (compute units ALL)",
       "backend": "coreml",
-      "hf_path": "npu/mix_736.coreml.int8.pte",
+      "hf_path": "npu/pinozcam_736.coreml.int8.pte",
       "hf_uploaded": true
     },
-    "mix_736.rk3566.int8.rknn": {
+    "pinozcam_736.rk3566.int8.rknn": {
       "sha256": "ab8d2ed8d1371bb385f9ee9d0a690d83b8bf37114351cbc3ce1960e937b59337",
       "bytes": 41928432,
       "canvas": "1280x736",
-      "network": "mix 1280x736 RKNN int8, ends before the sigmoid",
+      "network": "pinozcam 1280x736 RKNN int8, ends before the sigmoid",
       "backend": "rknn",
-      "hf_path": "npu/mix_736.rk3566.int8.rknn",
+      "hf_path": "npu/pinozcam_736.rk3566.int8.rknn",
       "hf_uploaded": true
     },
-    "mix_736.rk3588.int8.rknn": {
+    "pinozcam_736.rk3588.int8.rknn": {
       "sha256": "a43a5cccdf92f50264561419be4950e6e495f80dea2a57301512cf8b706c7638",
       "bytes": 45336560,
       "canvas": "1280x736",
-      "network": "mix 1280x736 RKNN int8, ends before the sigmoid",
+      "network": "pinozcam 1280x736 RKNN int8, ends before the sigmoid",
       "backend": "rknn",
-      "hf_path": "npu/mix_736.rk3588.int8.rknn",
+      "hf_path": "npu/pinozcam_736.rk3588.int8.rknn",
       "hf_uploaded": true
     },
-    "mix_736.x5.bin": {
+    "pinozcam_736.x5.bin": {
       "sha256": "d4db46e410851b40b01a23fde59461a9da0b379a4c07808c48145db21a746a33",
       "bytes": 32839046,
       "canvas": "1280x736",
-      "network": "mix 1280x736 BPU int8 (bayes-e)",
+      "network": "pinozcam 1280x736 BPU int8 (bayes-e)",
       "backend": "bpu",
-      "hf_path": "npu/mix_736.x5.bin",
+      "hf_path": "npu/pinozcam_736.x5.bin",
       "hf_uploaded": true
     },
-    "mix_736.rk3576.int8.rknn": {
+    "pinozcam_736.rk3576.int8.rknn": {
       "sha256": "586767101d8899993ab6e4bfcac8fde5d3159c8f5370ef23ac327568dea01e83",
       "bytes": 47071536,
       "canvas": "1280x736",
-      "network": "mix 1280x736 RKNN int8, ends before the sigmoid",
+      "network": "pinozcam 1280x736 RKNN int8, ends before the sigmoid",
       "backend": "rknn",
-      "hf_path": "npu/mix_736.rk3576.int8.rknn",
+      "hf_path": "npu/pinozcam_736.rk3576.int8.rknn",
       "hf_uploaded": true
     },
-    "mix_736.ascend310b4.int8.om": {
+    "pinozcam_736.ascend310b4.int8.om": {
       "sha256": "7bbe798165d8261c859afe1d699cebae2a0dac350f137ddd691ecb47985a34df",
       "bytes": 35274868,
       "canvas": "1280x736",
-      "network": "mix 1280x736 Ascend int8 (msmodelslim min-max, ATC Ascend310B4)",
+      "network": "pinozcam 1280x736 Ascend int8 (msmodelslim min-max, ATC Ascend310B4)",
       "backend": "acl",
-      "hf_path": "npu/mix_736.ascend310b4.int8.om",
+      "hf_path": "npu/pinozcam_736.ascend310b4.int8.om",
       "hf_uploaded": false
     },
-    "mix_736.a733.int8.nb": {
+    "pinozcam_736.a733.int8.nb": {
       "sha256": "7edab445cb1e9227309833cc883e4dd725b06857855838d2fb255bc999635a5b",
       "bytes": 34966672,
       "canvas": "1280x736",
-      "network": "mix 1280x736 VIPLite v2.0 NBG int8",
+      "network": "pinozcam 1280x736 VIPLite v2.0 NBG int8",
       "backend": "viplite",
-      "hf_path": "npu/mix_736.a733.int8.nb",
+      "hf_path": "npu/pinozcam_736.a733.int8.nb",
       "hf_uploaded": true
     },
-    "mix_736.t527.int8.nb": {
+    "pinozcam_736.t527.int8.nb": {
       "sha256": "211bfe0997e603ff9df911c41f0e55da44bdc332c412cc3f09cdd476293a3edf",
       "bytes": 34926528,
       "canvas": "1280x736",
-      "network": "mix 1280x736 VIPLite v1.13 NBG int8, no board test yet",
+      "network": "pinozcam 1280x736 VIPLite v1.13 NBG int8",
       "backend": "viplite",
-      "hf_path": "npu/mix_736.t527.int8.nb",
+      "hf_path": "npu/pinozcam_736.t527.int8.nb",
       "hf_uploaded": true
     }
   }

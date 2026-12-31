@@ -10,12 +10,13 @@ daemon output is byte-identical to the standard 640x384 model's. The 640x352
 models of the `_a53` (43 layers) and `_lowmem` (39 layers) Wheels use it the
 same way.
 
-The models (`mix_384.wino-res2-wpad.int8.pte`, `mix_352.wino-res2-wpad.int8.pte`,
-`mix_352.wino-lmres2-wpad.int8.pte`) use it for the three `res2.*.conv2` layers
-too: 43 layers for `_a72` and `_a53`, 39 for `_lowmem` (which leaves res5 conv2
-and fpn_output5 in XNNPACK, for memory). Their stem input is padded in width
-before the input quantize (`wpad`), which XNNPACK patch 0005 runs as a 7x1
-convolution over 21 channels; outputs stay byte-identical to the plain model's.
+The models (`pinozcam_384.wino-res2-wpad.int8.pte`,
+`pinozcam_352.wino-res2-wpad.int8.pte`, `pinozcam_352.wino-lmres2-wpad.int8.pte`)
+use it for the three `res2.*.conv2` layers too: 43 layers for `_a72` and
+`_a53`, 39 for `_lowmem` (which leaves res5 conv2 and fpn_output5 in XNNPACK,
+for memory). Their stem input is padded in width before the input quantize
+(`wpad`), which XNNPACK patch 0005 runs as a 7x1 convolution over 21 channels;
+outputs stay byte-identical to the plain model's.
 `src/runtime/models.json` says which class ships which model.
 
 `../build.sh` compiles these sources into the CPU daemon when

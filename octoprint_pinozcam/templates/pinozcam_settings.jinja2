@@ -669,26 +669,13 @@
       <span class="muted" data-bind="visible: !remoteQrSvg()">{{ _('Not generated yet') }}</span>
       <div class="pinozcam-qr-login" data-bind="visible: remoteAppUrl">
         <label class="checkbox">
-          <input type="checkbox" data-bind="checked: remoteQrWithLogin"> {{ _('Include the login name and password (for apps)') }}
+          <input type="checkbox" data-bind="checked: remoteQrWithLogin"> {{ _('Include the login name and password') }}
         </label>
       </div>
     </div>
     {% endset %}
     {% call f.shell(_('QR code'), 'help-remote-qr', control) %}
-      Scan this code with the camera of your phone to open the address of this printer in a browser. For an app, select <strong>Include the login name and password (for apps)</strong>. The code then contains the login, so treat it like a password.
-    {% endcall %}
-
-    {% set control %}
-    <div>
-      <div class="pinozcam-remote-readout">
-        <a target="_blank" rel="noopener noreferrer" data-bind="visible: remoteAddress, attr: {href: remoteAddress}, text: remoteAddress"></a>
-        <span class="muted" data-bind="visible: !remoteAddress()">{{ _('Not generated yet') }}</span>
-        <button type="button" class="btn btn-mini" title="{{ _('Copy') }}" aria-label="{{ _('Copy the address') }}" data-bind="visible: remoteAddress, click: function () { copyText(remoteAddress()); }"><i class="fas fa-copy" aria-hidden="true"></i></button>
-      </div>
-    </div>
-    {% endset %}
-    {% call f.shell(_('Address'), 'help-remote-address', control) %}
-      Open this address in a browser. The gateway asks for the login name and password above, and then OctoPrint asks for its own login. The address stays the same until you rename the printer, change the subdomain or remove the printer with <strong>Unlock</strong>.
+      Scan this code with the camera of your phone. The browser opens the login page of the gateway. If you select <strong>Include the login name and password</strong>, the code contains the <strong>Address for browsers</strong>. Then treat the code like a password.
     {% endcall %}
 
     {% set control %}
@@ -697,21 +684,35 @@
              data-bind="value: remoteAppUrlShown"/>
       <button type="button" class="btn add-on" title="{{ _('Show or hide') }}" aria-label="{{ _('Show or hide the password in the address') }}"
               data-bind="click: function () { remoteShowAppUrl(!remoteShowAppUrl()); }, disable: !remoteAppUrl()"><i class="fas" data-bind="css: remoteShowAppUrl() ? 'fa-eye-slash' : 'fa-eye'" aria-hidden="true"></i></button>
-      <button type="button" class="btn add-on" title="{{ _('Copy') }}" aria-label="{{ _('Copy the address for apps') }}"
+      <button type="button" class="btn add-on" title="{{ _('Copy') }}" aria-label="{{ _('Copy the address for browsers') }}"
               data-bind="click: function () { copyText(remoteAppUrl()); }, disable: !remoteAppUrl()"><i class="fas fa-copy" aria-hidden="true"></i></button>
     </span>
     {% endset %}
-    {% call f.shell(_('Address for apps'), 'help-remote-app-url', control, field_id='settings-pinozcam-remoteAppUrl') %}
-      This address contains the login name and password, for apps that accept a login in the address. The password is hidden until you press the eye button. Enter the address exactly as this page shows it.
+    {% call f.shell(_('Address for browsers'), 'help-remote-app-url', control, field_id='settings-pinozcam-remoteAppUrl') %}
+      Copy this address and open it in a browser. It contains the login name and password, so Chrome and Firefox log in at the gateway by themselves. Safari, and every browser on an iPhone or iPad, opens the login page. Enter the login name and password there. Then OctoPrint asks for its own login.<br><br>
+      The password is hidden until you press the eye button. Treat this address like a password, and do not send screenshots of it. Everybody who has it can see the camera and open the login page of OctoPrint.
+    {% endcall %}
+
+    {% set control %}
+    <div>
+      <div class="pinozcam-remote-readout">
+        <a target="_blank" rel="noopener noreferrer" data-bind="visible: remoteAddress, attr: {href: remoteAddress}, text: remoteAddress"></a>
+        <span class="muted" data-bind="visible: !remoteAddress()">{{ _('Not generated yet') }}</span>
+        <button type="button" class="btn btn-mini" title="{{ _('Copy') }}" aria-label="{{ _('Copy the address for apps') }}" data-bind="visible: remoteAddress, click: function () { copyText(remoteAddress()); }"><i class="fas fa-copy" aria-hidden="true"></i></button>
+      </div>
+    </div>
+    {% endset %}
+    {% call f.shell(_('Address for apps'), 'help-remote-address', control) %}
+      Enter this address in an app, exactly as this page shows it. It contains no login.
       <table class="table table-condensed pinozcam-remote-apps">
         <thead><tr><th>App</th><th>What to enter</th></tr></thead>
         <tbody>
-          <tr><td><strong>OctoApp</strong></td><td>This address.</td></tr>
-          <tr><td><strong>OctoPod</strong>, <strong>Polymer</strong></td><td>The plain <strong>Address</strong>. Enter the login name and password in the login fields of the app.</td></tr>
+          <tr><td><strong>OctoPod</strong>, <strong>Polymer</strong></td><td>This address. Enter the login name and password in the login fields of the app.</td></tr>
           <tr><td><strong>Printoid</strong>, <strong>OctoRemote</strong></td><td>The same, and an API key from <strong>Settings &rarr; Application Keys</strong> in OctoPrint.</td></tr>
+          <tr><td><strong>OctoApp</strong></td><td>Not this address. Enter the <strong>Address for browsers</strong>. OctoApp reads the login name and password from it.</td></tr>
         </tbody>
       </table>
-      Treat this address like a password. Everybody who has it can see the camera and open the login page of OctoPrint. <a href="https://pinozcam.readthedocs.io/en/latest/remote-access/#phone-apps" target="_blank" rel="noopener noreferrer">More about phone apps</a>
+      In a browser, this address opens the login page of the gateway. Use it for bookmarks and passkeys. It stays the same until you rename the printer, change the subdomain or remove the printer with <strong>Unlock</strong>. <a href="https://pinozcam.readthedocs.io/en/latest/remote-access/#phone-apps" target="_blank" rel="noopener noreferrer">More about phone apps</a>
     {% endcall %}
     </fieldset>
 

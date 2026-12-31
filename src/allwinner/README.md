@@ -44,22 +44,14 @@ result each time: 26 alarm at score 0.87 and area 4 %, and 24 at 0.90 and 5 %
 (the CPU file of this size: 27 and 24). Median 469 ms from the JPEG to the boxes,
 31 MB of memory for the daemon.
 
-**The T527 file has not run on a board yet.** Known without a board:
+**The T527 file runs on a WalnutPi 2B** (VIPLite v1.13, kernel 5.15.147, 1.1.2rc5).
+The same 34 photos, three rounds with the same result each time: 27 alarm at score
+0.87 and area 4 %, and 25 at 0.90 and 5 % (the CPU file of this size: 27 and 24).
+Median 501 ms from the JPEG to the boxes. The daemon needs about 30 MB of memory, and
+the NPU about 80 MB more.
 
-- The vendor's `nbinfo` lists exactly these tensors, in this order, for both
-  files. The outputs are int8; `awnn_lib.c` turns them into float.
-- In the vendor's simulator 27 of the 34 reference pictures alarm at score
-  0.87 and area 4 %, and 24 at 0.90 and 5 %, the same counts as the CPU file.
-- The daemon ran with the vendor's `awnn_lib.c` on a stand-in for the driver
-  library, at 640x384 and 1280x736, under the address and undefined-behaviour
-  sanitizers.
-- Both daemons, built as in CI with the vendor's libraries, stop with a clear
-  reason where there is no NPU; the plugin then uses the CPU.
-
-Not known for the T527: whether the driver loads the file, the time per picture
-and the memory in use. `nbinfo` says 76 MB (A733) and 79 MB (T527) of video memory; an
-int16 model that needs 126 MB has run on the T527. The check for a board is in
-[`docs/native-npu.md`](../../docs/native-npu.md).
+If the NPU cannot start, the daemon stops with a clear reason, and the plugin uses the
+CPU.
 
 ## Requirements
 

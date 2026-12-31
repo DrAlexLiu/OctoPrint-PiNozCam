@@ -46,10 +46,10 @@
        "sha256": "50606cd3dc85828bc013120acc73c8af17bb05dccc10b8e32e580f5dae42c3b6"}
     ],
     "alarms": {
-      "mix_352": {"0.70": [1, 2, 3], "0.87": []},
-      "mix_384": {"0.70": [1, 2, 3], "0.87": []},
-      "mix_384_wino8": {"0.70": [1, 2, 3], "0.87": [3]},
-      "mix_736": {"0.70": [1, 2], "0.87": [1]}
+      "pinozcam_352": {"0.70": [1, 2, 3], "0.87": []},
+      "pinozcam_384": {"0.70": [1, 2, 3], "0.87": []},
+      "pinozcam_384_wino8": {"0.70": [1, 2, 3], "0.87": [3]},
+      "pinozcam_736": {"0.70": [1, 2], "0.87": [1]}
     }
   },
   "sensitivity": 0.04,
@@ -274,8 +274,8 @@
         "30490e6d662e95b89aa4ede5eb7076adea0670850d2e8c2fd95ad1442795fabb": "a720_736.s2dp.int8.pte"
       }
     },
-    "mix_384": {
-      "network": "mix int8 (640x384)",
+    "pinozcam_384": {
+      "network": "pinozcam int8 (640x384)",
       "canvas": "640x384",
       "exact_group": true,
       "alarms": {
@@ -310,12 +310,12 @@
         ]
       },
       "models": {
-        "b9d10aaf51c9b84c735d345d21b322e73930df2c6ffa12f02503a79a336ef42b": "mix_384.wpad.int8.pte, no Winograd layer + wpad stem",
-        "04d6d0b31c595c672e71735a4a8424465bbe18b5d200849cfc52b333f2bef4fb": "mix_384.wino-res2-wpad.int8.pte, Winograd 43 layers + wpad stem"
+        "b9d10aaf51c9b84c735d345d21b322e73930df2c6ffa12f02503a79a336ef42b": "pinozcam_384.wpad.int8.pte, no Winograd layer + wpad stem",
+        "04d6d0b31c595c672e71735a4a8424465bbe18b5d200849cfc52b333f2bef4fb": "pinozcam_384.wino-res2-wpad.int8.pte, Winograd 43 layers + wpad stem"
       }
     },
-    "mix_384_wino8": {
-      "network": "mix int8 + requantized int8 Winograd (wino8): not bit-exact (640x384)",
+    "pinozcam_384_wino8": {
+      "network": "pinozcam int8 + requantized int8 Winograd (wino8): not bit-exact (640x384)",
       "canvas": "640x384",
       "exact_group": false,
       "alarms": {
@@ -405,11 +405,11 @@
         ]
       },
       "models": {
-        "eb6a1b7a44a29df435be328ef7346440f78a2fc4edfda98e1e59df6b73a4f795": "mix_384.wino8-wpad.int8.pte, rq_mode 1, 16 wino8 layers + wpad stem"
+        "eb6a1b7a44a29df435be328ef7346440f78a2fc4edfda98e1e59df6b73a4f795": "pinozcam_384.wino8-wpad.int8.pte, rq_mode 1, 16 wino8 layers + wpad stem"
       }
     },
-    "mix_352": {
-      "network": "mix int8 (640x352)",
+    "pinozcam_352": {
+      "network": "pinozcam int8 (640x352)",
       "canvas": "640x352",
       "exact_group": true,
       "alarms": {
@@ -442,12 +442,12 @@
         ]
       },
       "models": {
-        "58c2b8d8a56b617beab5a2e4c0139f4bedbe91bed9eeedb3bb003047d9cd88c9": "mix_352.wino-res2-wpad.int8.pte, Winograd 43 layers + wpad stem",
-        "e7bd381f100b3d74a5179dfedb85479cab38ea9edfe240a2738dd5200d12a569": "mix_352.wino-lmres2-wpad.int8.pte, Winograd 39 layers (memory) + wpad stem"
+        "58c2b8d8a56b617beab5a2e4c0139f4bedbe91bed9eeedb3bb003047d9cd88c9": "pinozcam_352.wino-res2-wpad.int8.pte, Winograd 43 layers + wpad stem",
+        "e7bd381f100b3d74a5179dfedb85479cab38ea9edfe240a2738dd5200d12a569": "pinozcam_352.wino-lmres2-wpad.int8.pte, Winograd 39 layers (memory) + wpad stem"
       }
     },
-    "mix_736": {
-      "network": "mix int8 (1280x736); 0.90 is the score of the Strict level, here with area 0.04 like all",
+    "pinozcam_736": {
+      "network": "pinozcam int8 (1280x736); 0.90 is the score of the Strict level, here with area 0.04 like all",
       "canvas": "1280x736",
       "exact_group": false,
       "alarms": {
@@ -508,7 +508,7 @@
         ]
       },
       "models": {
-        "ebb70b0e91e8085063ce937e9f94e8d1f2d1947f802e20ab5f1a15592470b169": "mix_736.s2dp.int8.pte, s2dp stem"
+        "ebb70b0e91e8085063ce937e9f94e8d1f2d1947f802e20ab5f1a15592470b169": "pinozcam_736.s2dp.int8.pte, s2dp stem"
       }
     }
   }

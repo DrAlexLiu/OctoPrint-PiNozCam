@@ -53,7 +53,7 @@ The plugin keeps the board's state in `<plugin data folder>/gateway/` (mode
 | File | Written by | What it holds |
 |---|---|---|
 | `gateway.json` (0600) | the plugin, after a confirmed Save | Who the board is: origin, printer, installation, board key, version of the login |
-| `registration.json` (0600) | the plugin | The login in effect and the address for apps |
+| `registration.json` (0600) | the plugin | The login in effect, the address, and the address with the login (`appAddress`; the page calls it **Address for browsers**) |
 | `registration.pending.json` (0600) | the plugin, before it sends a new login to the gateway | That login, its version and its board key, until the board has them in effect. With the ones of earlier tries that got no answer |
 | `control.json` | the plugin | The switch and its lease, `maxFps`, `octoAppDirect`, `debug` |
 | `live.json` (0600) | `board.py` | Open direct video sessions, for the clean-up after a crash |
