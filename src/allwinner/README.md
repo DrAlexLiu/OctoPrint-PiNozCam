@@ -38,8 +38,13 @@ The daemon takes the canvas and the head sizes from the `.nb`: one FP16 input
 [w, h, 36, 1], strides 8 to 128, w = W / stride, h = ceil(H / stride). Any
 other model ends the start with exit status 3 and the reason in the last line.
 
-**The 1280x736 files have not run on an A733 or T527 board yet.** Known
-without a board:
+**The A733 file runs on a Radxa Cubie A7S** (VIPLite v2.0, kernel
+5.15.147-21-a733, 1.1.2rc5). 34 reference photos, three rounds with the same
+result each time: 26 alarm at score 0.87 and area 4 %, and 24 at 0.90 and 5 %
+(the CPU file of this size: 27 and 24). Median 469 ms from the JPEG to the boxes,
+31 MB of memory for the daemon.
+
+**The T527 file has not run on a board yet.** Known without a board:
 
 - The vendor's `nbinfo` lists exactly these tensors, in this order, for both
   files. The outputs are int8; `awnn_lib.c` turns them into float.
@@ -51,8 +56,8 @@ without a board:
 - Both daemons, built as in CI with the vendor's libraries, stop with a clear
   reason where there is no NPU; the plugin then uses the CPU.
 
-Not known: whether the driver loads the files, the time per picture and the
-memory in use. `nbinfo` says 76 MB (A733) and 79 MB (T527) of video memory; an
+Not known for the T527: whether the driver loads the file, the time per picture
+and the memory in use. `nbinfo` says 76 MB (A733) and 79 MB (T527) of video memory; an
 int16 model that needs 126 MB has run on the T527. The check for a board is in
 [`docs/native-npu.md`](../../docs/native-npu.md).
 

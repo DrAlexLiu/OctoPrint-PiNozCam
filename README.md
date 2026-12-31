@@ -227,7 +227,8 @@ It does not run on Windows, Intel Macs, FreeBSD or Android (Octo4a).
 | PC with NVIDIA, AMD or Intel graphics | GPU | tested on an NVIDIA card; AMD was tested with version 1.1.0 |
 | Other PC | CPU | tested |
 | Mac with Apple Silicon | Neural Engine | tested on a Mac mini M4 |
-| RK3576, Allwinner A733 and T527 boards | NPU | **not tested on real hardware** |
+| Radxa Cubie A7S (Allwinner A733) | NPU | tested |
+| RK3576 and Allwinner T527 boards | NPU | **not tested on real hardware** |
 
 Every other ARM board with Linux uses its CPU. If the NPU or GPU cannot start, or
 if it fails on three pictures in a row, the CPU takes over. The PiNozCam tab then
@@ -273,6 +274,18 @@ this: [what to do](docs/performance.md#if-it-is-much-slower-than-the-table).
 124 MB stayed free there with OctoPrint and without a print. The program uses
 about 190 MB on boards of the Raspberry Pi 4 class and 100 MB on a Raspberry
 Pi 5.
+
+**⚠️ Raspberry Pi with 512 MB (Zero 2 W, CM0, 3 A+): change the video memory first.**
+A new OctoPi 1.1.0 gives 128 MB to the video chip and has no zram. The AI then
+has too little memory. On a Zero 2 W, one check took:
+
+| Video memory | Time for one check |
+|---|---:|
+| 128 MB, the default of OctoPi | 10 to 13 s |
+| **32 MB** | **2.5 s** |
+
+If you have a USB camera, set 32 MB and switch zram on:
+[what to do](docs/performance.md#video-memory-of-a-512-mb-raspberry-pi).
 
 ## 📦 Install
 

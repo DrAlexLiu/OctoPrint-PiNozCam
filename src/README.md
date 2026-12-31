@@ -132,7 +132,7 @@ model, so no daemon or plugin setting changes with it.
 | `rknn3576` | `nozcam-rk3576.rknn` | mix 1280x736 RKNN int8, ends before the sigmoid (simulated, no board yet) | 1280x736 | `58676710…` |
 | `bpu_x5` | `nozcam-x5.bin` | mix 1280x736 BPU int8 | 1280x736 | `d4db46e4…` |
 | `acl` (Ascend 310B4) | `nozcam-ascend310b.om` | mix 1280x736 Ascend int8 | 1280x736 | `7bbe7981…` |
-| `awnn` (A733) | `nozcam-a733.nb` | mix 1280x736 NBG int8 (simulated, no board yet) | 1280x736 | `7edab445…` |
+| `awnn` (A733) | `nozcam-a733.nb` | mix 1280x736 NBG int8 | 1280x736 | `7edab445…` |
 | `awnnt527` (T527) | `nozcam-t527.nb` | mix 1280x736 NBG int8 (simulated, no board yet) | 1280x736 | `211bfe09…` |
 | `vulkan`, `rknn3566`, `rknn3588`, `awnn`, `awnnt527`, `bpu_x5`, `acl` | `nozcam-cpu.pte` (CPU fallback) | mix 640x384 with wino8: the `aarch64_sdot` model (their boards have SDOT cores) | 640x384 | `eb6a1b7a…` |
 | `rknn3576` | `nozcam-cpu.pte` (CPU fallback) | mix 640x384, full Winograd + res2: the `aarch64_a72` model (Cortex-A72 + A53) | 640x384 | `04d6d0b3…` |

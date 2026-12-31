@@ -1134,6 +1134,7 @@ $(function () {
         self.ratio = ko.observable(null);
         self.ratioAct = ko.observable(0.3);
         self.inferenceMs = ko.observable(null);
+        self.videoMemoryTooLarge = ko.observable(false);
         self.detectionInterval = ko.observable(0);
         self.cores = ko.observable(null);
         self.totalCores = ko.observable(null);
@@ -1333,12 +1334,13 @@ $(function () {
             self.openSettingsAt("notify", "pinozcam-section-push");
         };
 
-        function tester(url, busy, result, okFlag, badFlag, draft) {
+        function tester(url, busy, result, okFlag, badFlag, draft, memoryFlag) {
             return function () {
                 if (busy()) return;
                 busy(true);
                 okFlag(false);
                 badFlag(false);
+                if (memoryFlag) memoryFlag(false);
                 result("");
                 var body = {};
                 Object.keys(draft || {}).forEach(function (key) {
@@ -1359,6 +1361,9 @@ $(function () {
                         // a pass for the accelerator the user chose.
                         okFlag(r.ok === true && !r.fallback);
                         badFlag(r.ok === false || !!r.fallback);
+                        if (memoryFlag) {
+                            memoryFlag(r.ok === true && !!r.videoMemoryTooLarge);
+                        }
                     })
                     .fail(function (xhr) {
                         // A refusal (400 bad draft, 409 busy) says why.
@@ -1387,6 +1392,7 @@ $(function () {
         self.testInferenceResult = ko.observable("");
         self.testInferenceOk = ko.observable(false);
         self.testInferenceBad = ko.observable(false);
+        self.testInferenceMemory = ko.observable(false);
         self.testInferenceLabel = ko.observable("Test");
         self.testInference = tester("plugin/pinozcam/test_inference",
                                     self.testInferenceBusy,
@@ -1395,7 +1401,8 @@ $(function () {
                                     self.testInferenceBad,
                                     {cpuSpeedControl:
                                          self.newCpuSpeedControl,
-                                     aiBackend: self.newAiBackend});
+                                     aiBackend: self.newAiBackend},
+                                    self.testInferenceMemory);
 
         self.testTelegramBusy = ko.observable(false);
         self.testTelegramResult = ko.observable("");
@@ -1740,6 +1747,11 @@ $(function () {
                            + self.pythonPictures());
             }
             return parts.join("  \u00b7  ");
+        });
+        // Beside the time only: without one there is nothing to explain.
+        self.memoryNote = ko.computed(function () {
+            return self.videoMemoryTooLarge() && !!self.inferenceMs()
+                && !self.aiUnavailable();
         });
         function coresText() {
             return self.cores() + "/" + (self.affinityPoolCores() || self.totalCores())
@@ -2149,6 +2161,7 @@ $(function () {
                     self.ratio(r.failureRatio);
                     self.ratioAct(r.failureRatioThreshold);
                     self.inferenceMs(r.inferenceMs);
+                    self.videoMemoryTooLarge(!!r.videoMemoryTooLarge);
                     self.detectionInterval(r.detectionInterval);
                     self.cores(r.cores);
                     self.totalCores(r.totalCores);

@@ -345,6 +345,24 @@ def is_low_memory(mem_total):
     return mem_total is None or mem_total < LOWMEM_THRESHOLD_MIB
 
 
+# A Raspberry Pi gives its video chip a fixed part of the memory (gpu_mem).
+# With 512 MB, MemTotal was 457 MiB at gpu_mem=32, 425 at 64 and 362 at 128,
+# the default of OctoPi 1.1.0. At 128 one check of a Zero 2 W took 10 to 13 s
+# in place of 2.5 s, and the SD card was in use as swap.
+VIDEO_MEMORY_MIB = 400
+
+
+def video_memory_too_large(board_model, mem_total):
+    """Whether the video chip of this Raspberry Pi takes memory the AI needs.
+
+    True only for a Raspberry Pi whose MemTotal is known and below
+    VIDEO_MEMORY_MIB: every other board with so little memory has another
+    reason for it, and no gpu_mem to change.
+    """
+    return bool(board_model and board_model.startswith("Raspberry Pi")
+                and mem_total is not None and mem_total < VIDEO_MEMORY_MIB)
+
+
 def winograd_board(board_model, cpuinfo_text, machine_tag):
     """Return (eligible, reason): is this a Winograd board?
 

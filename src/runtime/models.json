@@ -20,7 +20,7 @@
     "RK3576), the a72 model on the RK3576 (A72 + A53).",
     "The .rknn files end before the sigmoid and need a daemon that knows it",
     "(src/rockchip/README.md).",
-    "awnn (A733), awnnt527 (T527) and rknn3576: not run on a board yet, see",
+    "awnnt527 (T527) and rknn3576: not run on a board yet, see",
     "src/allwinner/README.md.",
     "models: key = file name in a local model directory; hf_path = path in the",
     "Hugging Face repository at the commit hf_revision; hf_uploaded false = not",
@@ -225,7 +225,7 @@
       "sha256": "7edab445cb1e9227309833cc883e4dd725b06857855838d2fb255bc999635a5b",
       "bytes": 34966672,
       "canvas": "1280x736",
-      "network": "mix 1280x736 VIPLite v2.0 NBG int8, no board test yet",
+      "network": "mix 1280x736 VIPLite v2.0 NBG int8",
       "backend": "viplite",
       "hf_path": "npu/mix_736.a733.int8.nb",
       "hf_uploaded": true

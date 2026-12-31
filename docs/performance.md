@@ -25,6 +25,7 @@ default CPU setting. The Threadripper PC used only 6 of its 24 cores.
 | Radxa Zero 3 (RK3566), NPU at 900 MHz | NPU | 0.57 s | 105 |
 | LubanCat-4 (RK3588) | NPU | 0.13 s | 460 |
 | D-Robotics RDK X5 | NPU (BPU) | 0.25 s | 240 |
+| Radxa Cubie A7S (Allwinner A733) | NPU | 0.47 s | 130 |
 | Jetson Orin Nano Super | GPU | 0.09 s | 650 |
 | PC, AMD Threadripper 7960X, 6 cores | CPU | 0.09 s | 700 |
 | PC, NVIDIA RTX 5090 | GPU | 0.009 s | as fast as the camera |
@@ -32,8 +33,7 @@ default CPU setting. The Threadripper PC used only 6 of its 24 cores.
 | Mac mini M4 | CPU | 0.08 s | 730 |
 
 **Not measured with these models:** Raspberry Pi 4 with a 64-bit system, Raspberry
-Pi 5 with a 32-bit system, AMD and Intel graphics cards, RK3576, Allwinner A733 and
-T527.
+Pi 5 with a 32-bit system, AMD and Intel graphics cards, RK3576 and Allwinner T527.
 
 A few checks each minute are enough to find a print failure. Your number can be
 lower for these reasons:
@@ -186,10 +186,55 @@ cat /proc/swaps
 `/dev/zram0` must have the priority `100`. Do not switch off the other swap file.
 The system uses it only when zram is full.
 
-**The memory of the old camera system.** An OctoPi with the old camera program
-needs `start_x=1` and `gpu_mem=128` in its start settings. Only if you are sure
-that your camera does not use the old system, set `start_x=0` and `gpu_mem=32`. On
-a Zero 2 W, this gave Linux 97 MB more.
+### Video memory of a 512 MB Raspberry Pi
+
+The video chip takes a fixed part of the memory. OctoPi 1.1.0 sets 128 MB, because
+its old camera program needs it for a ribbon camera. On a board with 512 MB, this
+part is too large. With 32 MB, Linux had 97 MB more on a Zero 2 W. PiNozCam shows a
+hint beside the time of a check and below the **Speed Test** when the part is too
+large.
+
+Time for one check on a Zero 2 W with zram and a USB camera at 1280x720:
+
+| `gpu_mem` | Time for one check | Swap on the SD card |
+|---:|---:|---|
+| 128 | 10 to 13 s | in use |
+| 64 | 2.5 s | not in use |
+| 32 | 2.5 s | not in use |
+
+**Keep 128 MB in these two cases:**
+
+- You have a ribbon camera with the old camera program. It needs `start_x=1` and
+  `gpu_mem=128`.
+- You want WebRTC video from camera-streamer. At 1280x720 it worked with 128 MB, but
+  not with 32 MB. The AI is then much slower.
+
+If you have a USB camera, switch zram on as in the section above. Then change the
+video memory:
+
+1. Make sure that the printer does not print.
+2. Open the start settings:
+
+   ```bash
+   sudoedit /boot/firmware/config.txt
+   ```
+
+3. Find `start_x` and `gpu_mem`. Set these values:
+
+   ```ini
+   start_x=0
+   gpu_mem=32
+   ```
+
+4. Start the board again with `sudo reboot`.
+5. Make sure that the answer to this command is `gpu=32M`:
+
+   ```bash
+   vcgencmd get_mem gpu
+   ```
+
+6. Look at the camera picture in OctoPrint. If you see no picture, set the old values
+   again.
 
 ## CPU cores and print quality
 

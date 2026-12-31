@@ -6,6 +6,7 @@ lazy placeholder while the module is imported, so a decorator evaluated
 then raises AttributeError on every call.
 """
 
+import functools
 import hashlib
 import json
 import multiprocessing
@@ -17,7 +18,7 @@ import octoprint.plugin
 from flask import Response
 from octoprint.access.permissions import Permissions
 
-from pinozcam import cpu_affinity, settings_schema, webhook
+from pinozcam import cpu_affinity, cpu_class, settings_schema, webhook
 from pinozcam.host import HostError, Picture, PictureInfo
 from pinozcam.image import AnalysisFrame
 from pinozcam.mask import MASK_GRID
@@ -31,6 +32,14 @@ from pinozcam.nozcam_backend import (
 )
 
 from . import camera
+
+
+@functools.lru_cache(maxsize=1)
+def _video_memory_too_large():
+    """cpu_class.video_memory_too_large() of this board. Read once: neither
+    value changes while OctoPrint runs, and /check asks every second."""
+    return cpu_class.video_memory_too_large(cpu_class.read_board_model(),
+                                            cpu_class.mem_total_mib())
 
 
 def _sample_undervoltage(logger):
@@ -414,6 +423,9 @@ class ApiMixin:
             "pythonPictures": self.redact(self.python_pictures()) or None,
             "inferenceMs": None if self.last_elapsed_time is None
             else int(self.last_elapsed_time * 1000),
+            # The tab says beside the time that the video chip of this
+            # Raspberry Pi takes memory the AI needs, and what to do.
+            "videoMemoryTooLarge": _video_memory_too_large(),
             "backendKind": backend_kind,
             # The accelerator auto mode gave up on, and why; null when the
             # backend in use is the one that was selected.
@@ -1269,6 +1281,7 @@ class ApiMixin:
             "frame_source": frame_source,
             "per_min_basis": "check_ms",
             "undervoltage": undervoltage,
+            "videoMemoryTooLarge": _video_memory_too_large(),
             "message": (f"{check_ms:.0f} ms per check {where} "
                         f"= at most {per_min:.0f} checks/min"
                         f"{frame_note}{power_note}"

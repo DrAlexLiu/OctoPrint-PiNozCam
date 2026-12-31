@@ -10,7 +10,7 @@
 
 
 {% macro shell(label, help_id, control, error_for=None, link=None,
-               field_id=None, state=None, result=None) -%}
+               field_id=None, state=None, result=None, note=None) -%}
 
 <div class="control-group"{% if state %}
      data-bind="css: {success: {{ state }}Ok, error: {{ state }}Bad}"{% endif %}>
@@ -30,6 +30,9 @@
         {%- endif %}
         {%- if result %}
         <span class="help-block" data-bind="visible: {{ result }}, text: {{ result }}"></span>
+        {%- endif %}
+        {%- if note %}
+        {{ note }}
         {%- endif %}
         <div class="help-block pinozcam-help-text" id="{{ help_id }}" hidden>{{ caller() }}</div>
     </div>
@@ -186,7 +189,7 @@ one of them by hand, the label shows <strong>Custom</strong>.
 
 
 {% macro action(label, help_id, click, text_bind, fallback, state=None,
-                result=None, disabled=None) -%}
+                result=None, disabled=None, note=None) -%}
 {%- set control -%}
 
 <button type="button" class="btn"
@@ -198,7 +201,18 @@ one of them by hand, the label shows <strong>Custom</strong>.
         data-bind="text: {{ text_bind }}">{{ fallback }}</span></button>
 {%- endset -%}
 {%- set helptext = caller() -%}
-{% call shell(label, help_id, control, state=state, result=result) %}{{ helptext }}{% endcall %}
+{% call shell(label, help_id, control, state=state, result=result, note=note) %}{{ helptext }}{% endcall %}
+{%- endmacro %}
+
+
+{# The video chip of a Raspberry Pi with 512 MB takes memory the AI needs. The
+   link opens the part about zram; the video memory is the next heading. Not a
+   .help-block: after a good Speed Test that is green. #}
+{% macro video_memory_hint(visible) -%}
+<div class="ai-detail" data-bind="visible: {{ visible }}" style="display:none;">{{
+    _('The video chip takes too much of the memory of this board. This makes the AI slow.') }}
+    <a href="https://pinozcam.readthedocs.io/en/latest/performance/#raspberry-pi-zero-2-w--pi-cm0-enable-zram"
+       target="_blank" rel="noopener noreferrer">{{ _('What to do') }}</a></div>
 {%- endmacro %}
 
 

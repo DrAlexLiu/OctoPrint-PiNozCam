@@ -122,7 +122,8 @@
     {% endcall %}
 
     {% call f.action(_('Speed Test'), 'help-speed-test', 'testInference', 'testInferenceLabel',
-                     _('Test'), state='testInference', result='testInferenceResult') %}
+                     _('Test'), state='testInference', result='testInferenceResult',
+                     note=f.video_memory_hint('testInferenceMemory')) %}
       PiNozCam runs one check and shows the time and the chip. It uses the
       <strong>Compute Backend</strong> and the <strong>CPU Cores Used</strong> on
       this page, also before you save. The time does not include the camera.

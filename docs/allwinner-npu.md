@@ -5,10 +5,13 @@
 An NPU is a part of the chip that is made for AI. PiNozCam has an NPU package
 for the Allwinner A733 and T527.
 
-> **Not tested on real hardware.** The AI model of version 1.1.2 ran only in the
-> simulator of the chip maker, not on an A733 or T527 board. An older PiNozCam with
-> a smaller model ran on a Radxa board with the A733 and on a WalnutPi with the T527.
-> If the NPU does not start, PiNozCam uses the CPU and tells you.
+**A733: tested** on a Radxa Cubie A7S with version 1.1.2. The NPU needs 0.47 s for one
+check.
+
+> **T527: not tested on real hardware.** The AI model of version 1.1.2 ran only in the
+> simulator of the chip maker. An older PiNozCam with a smaller model ran on a
+> WalnutPi with the T527. If the NPU does not start, PiNozCam uses the CPU and tells
+> you.
 
 ## What the board must have
 

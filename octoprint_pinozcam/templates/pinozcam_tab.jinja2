@@ -1,3 +1,4 @@
+{% import 'pinozcam_fields.jinja2' as f with context %}
     <div id="printout-threads-container">
 
 
@@ -104,6 +105,7 @@
             </div>
 
             <div class="ai-detail" data-bind="text: rateDetail, attr: {title: rateTitle}"></div>
+            {{ f.video_memory_hint('memoryNote') }}
 
 
             <div class="alert alert-error" data-bind="visible: aiUnavailableNote, text: aiUnavailableNote" style="display:none;"></div>
