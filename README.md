@@ -276,8 +276,8 @@ about 190 MB on boards of the Raspberry Pi 4 class and 100 MB on a Raspberry
 Pi 5.
 
 **⚠️ Raspberry Pi with 512 MB (Zero 2 W, CM0, 3 A+): change the video memory first.**
-Some systems give 128 MB to the video chip and have no zram. The AI then has too
-little memory. On a Zero 2 W, one check took:
+Sometimes the system gives 128 MB to the video chip. The AI then has too little
+memory. On a Zero 2 W, one check took:
 
 | Video memory | Time for one check |
 |---|---:|
