@@ -188,8 +188,8 @@ The system uses it only when zram is full.
 
 ### Video memory of a 512 MB Raspberry Pi
 
-The video chip takes a fixed part of the memory. OctoPi 1.1.0 sets 128 MB, because
-its old camera program needs it for a ribbon camera. On a board with 512 MB, this
+The video chip takes a fixed part of the memory. Some systems set 128 MB, because
+an old camera program needs it for a ribbon camera. On a board with 512 MB, this
 part is too large. With 32 MB, Linux had 97 MB more on a Zero 2 W. PiNozCam shows a
 hint beside the time of a check and below the **Speed Test** when the part is too
 large.

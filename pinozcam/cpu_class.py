@@ -347,8 +347,8 @@ def is_low_memory(mem_total):
 
 # A Raspberry Pi gives its video chip a fixed part of the memory (gpu_mem).
 # With 512 MB, MemTotal was 457 MiB at gpu_mem=32, 425 at 64 and 362 at 128,
-# the default of OctoPi 1.1.0. At 128 one check of a Zero 2 W took 10 to 13 s
-# in place of 2.5 s, and the SD card was in use as swap.
+# which some systems set. At 128 one check of a Zero 2 W took 10 to 13 s in
+# place of 2.5 s, and the SD card was in use as swap.
 VIDEO_MEMORY_MIB = 400
 
 

@@ -276,12 +276,12 @@ about 190 MB on boards of the Raspberry Pi 4 class and 100 MB on a Raspberry
 Pi 5.
 
 **⚠️ Raspberry Pi with 512 MB (Zero 2 W, CM0, 3 A+): change the video memory first.**
-A new OctoPi 1.1.0 gives 128 MB to the video chip and has no zram. The AI then
-has too little memory. On a Zero 2 W, one check took:
+Some systems give 128 MB to the video chip and have no zram. The AI then has too
+little memory. On a Zero 2 W, one check took:
 
 | Video memory | Time for one check |
 |---|---:|
-| 128 MB, the default of OctoPi | 10 to 13 s |
+| 128 MB | 10 to 13 s |
 | **32 MB** | **2.5 s** |
 
 If you have a USB camera, set 32 MB and switch zram on:
