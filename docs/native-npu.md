@@ -24,15 +24,15 @@ version 1.1.2: from the JPEG picture of the camera to the boxes.
 | target | vendor runtime | canvas | tested on |
 |---|---|---|---|
 | `rknn3566` | RKNN | 1280x736 | Orange Pi 3B, NPU at 600 MHz: 0.7 to 0.8 s. Radxa Zero 3, NPU at 900 MHz: 0.57 s |
-| `rknn3576` | RKNN | 1280x736 | **not tested on real hardware** |
+| `rknn3576` | RKNN | 1280x736 | Radxa ROCK 4D: 0.18 s |
 | `rknn3588` | RKNN | 1280x736 | LubanCat-4: 0.13 s |
 | `awnn` | AWNN, VIPLite v2.0 | 1280x736 | Radxa Cubie A7S (A733): 0.47 s |
 | `awnnt527` | AWNN, VIPLite v1.13 | 1280x736 | **not tested on real hardware** (T527) |
 | `bpu_x5` | libdnn | 1280x736 | RDK X5: 0.25 s |
 | `acl` | CANN | 1280x736 | not released: there is no package for the Ascend 310B |
 
-For the two targets without a hardware test, the model ran only in the simulator
-of the chip maker.
+For the target without a hardware test, the model ran only in the simulator of the
+chip maker.
 
 ## How the programs work
 

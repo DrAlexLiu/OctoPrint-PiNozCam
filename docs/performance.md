@@ -24,6 +24,7 @@ default CPU setting. The Threadripper PC used only 6 of its 24 cores.
 | Orange Pi 3B (RK3566), NPU at 600 MHz | NPU | 0.7 to 0.8 s | 75 to 90 |
 | Radxa Zero 3 (RK3566), NPU at 900 MHz | NPU | 0.57 s | 105 |
 | LubanCat-4 (RK3588) | NPU | 0.13 s | 460 |
+| Radxa ROCK 4D (RK3576) | NPU | 0.18 s | 330 |
 | D-Robotics RDK X5 | NPU (BPU) | 0.25 s | 240 |
 | Radxa Cubie A7S (Allwinner A733) | NPU | 0.47 s | 130 |
 | Jetson Orin Nano Super | GPU | 0.09 s | 650 |
@@ -33,7 +34,7 @@ default CPU setting. The Threadripper PC used only 6 of its 24 cores.
 | Mac mini M4 | CPU | 0.08 s | 730 |
 
 **Not measured with these models:** Raspberry Pi 4 with a 64-bit system, Raspberry
-Pi 5 with a 32-bit system, AMD and Intel graphics cards, RK3576 and Allwinner T527.
+Pi 5 with a 32-bit system, AMD and Intel graphics cards, and Allwinner T527.
 
 A few checks each minute are enough to find a print failure. Your number can be
 lower for these reasons:

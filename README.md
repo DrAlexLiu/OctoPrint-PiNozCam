@@ -227,8 +227,9 @@ It does not run on Windows, Intel Macs, FreeBSD or Android (Octo4a).
 | PC with NVIDIA, AMD or Intel graphics | GPU | tested on an NVIDIA card; AMD was tested with version 1.1.0 |
 | Other PC | CPU | tested |
 | Mac with Apple Silicon | Neural Engine | tested on a Mac mini M4 |
+| Radxa ROCK 4D (RK3576) | NPU | tested |
 | Radxa Cubie A7S (Allwinner A733) | NPU | tested |
-| RK3576 and Allwinner T527 boards | NPU | **not tested on real hardware** |
+| Allwinner T527 boards | NPU | **not tested on real hardware** |
 
 Every other ARM board with Linux uses its CPU. If the NPU or GPU cannot start, or
 if it fails on three pictures in a row, the CPU takes over. The PiNozCam tab then

@@ -14,7 +14,7 @@ page if the PiNozCam tab says that the NPU is not used.
 | RK3566 | Orange Pi 3B, NPU at 600 MHz | 0.7 to 0.8 s |
 | RK3566 | Radxa Zero 3, NPU at 900 MHz | 0.57 s |
 | RK3588 | LubanCat-4 | 0.13 s |
-| RK3576 | **not tested on real hardware** | not known |
+| RK3576 | Radxa ROCK 4D | 0.18 s |
 
 Other boards with these chips can also work, but we did not test them with this
 version.

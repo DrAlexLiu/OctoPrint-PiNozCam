@@ -129,7 +129,7 @@ model, so no daemon or plugin setting changes with it.
 | `vulkan` (aarch64, Jetson), `vulkan_x86_64` | `nozcam-gpu.pte` | mix 1280x736 Vulkan int8 | 1280x736 | `279a33a3…` |
 | `rknn3566` | `nozcam-rk3566.rknn` | mix 1280x736 RKNN int8, ends before the sigmoid | 1280x736 | `ab8d2ed8…` |
 | `rknn3588` | `nozcam-rk3588.rknn` | mix 1280x736 RKNN int8, ends before the sigmoid | 1280x736 | `a43a5ccc…` |
-| `rknn3576` | `nozcam-rk3576.rknn` | mix 1280x736 RKNN int8, ends before the sigmoid (simulated, no board yet) | 1280x736 | `58676710…` |
+| `rknn3576` | `nozcam-rk3576.rknn` | mix 1280x736 RKNN int8, ends before the sigmoid | 1280x736 | `58676710…` |
 | `bpu_x5` | `nozcam-x5.bin` | mix 1280x736 BPU int8 | 1280x736 | `d4db46e4…` |
 | `acl` (Ascend 310B4) | `nozcam-ascend310b.om` | mix 1280x736 Ascend int8 | 1280x736 | `7bbe7981…` |
 | `awnn` (A733) | `nozcam-a733.nb` | mix 1280x736 NBG int8 | 1280x736 | `7edab445…` |
