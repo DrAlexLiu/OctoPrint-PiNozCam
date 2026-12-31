@@ -8,7 +8,9 @@ contain credentials and must never be logged.
 
 import logging
 import math
+import os
 import socket
+import stat
 import threading
 import time
 from collections import namedtuple
@@ -16,6 +18,8 @@ from io import BytesIO
 
 import requests
 from PIL import Image
+
+from pinozcam import lowmem
 
 from . import mjpegstream
 
@@ -116,6 +120,25 @@ def _fetch_snapshot_bytes(url, max_bytes, deadline_seconds):
         response.close()
 
 
+def _read_picture_file(url, max_bytes=mjpegstream.MAX_PART_BYTES):
+    """The bytes of the picture behind a file:// address.
+
+    Only a file, and not more than max_bytes: a device can have no end, and
+    a pipe can have nobody who writes to it.
+    """
+    path = url.partition("file://")[2]
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError("the camera address is not a file")
+    # It can change into a pipe before this open, which must not wait then.
+    with open(path, "rb", opener=lambda name, flags: os.open(
+            name, flags | getattr(os, "O_NONBLOCK", 0))) as handle:
+        raw = handle.read(max_bytes + 1) or b""
+    if len(raw) > max_bytes:
+        raise OSError("the picture file is larger than "
+                      f"{max_bytes // (1024 * 1024)} MB")
+    return raw
+
+
 def _refusal(exc):
     """Why the camera refuses an address, for the log; None for an outage.
 
@@ -135,7 +158,7 @@ def _refusal(exc):
 def _decode_source_image(raw_bytes):
     """Fully decode bytes now, rather than returning Pillow's lazy image."""
     image = Image.open(BytesIO(raw_bytes))
-    image.load()
+    lowmem.load(image)
     return image
 
 
@@ -800,9 +823,7 @@ class StaticFileFrameSource(FrameSource):
 
     def _read_and_validate(self):
         """Read raw file bytes and verify a complete Pillow decode."""
-        file_path = self._spec.url.partition("file://")[2]
-        with open(file_path, "rb") as handle:
-            raw = handle.read()
+        raw = _read_picture_file(self._spec.url)
         _decode_source_image(raw)
         return raw
 

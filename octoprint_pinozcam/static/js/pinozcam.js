@@ -107,6 +107,43 @@ $(function () {
         return OctoPrint.get(OctoPrint.getBlueprintUrl("pinozcam") + path);
     }
 
+    // 75 -> "01:15"
+    function clockText(seconds) {
+        return (seconds < 600 ? "0" : "") + Math.floor(seconds / 60)
+            + ":" + ("0" + seconds % 60).slice(-2);
+    }
+
+    // The seconds of the warm-up, each second also between two answers of
+    // /check: changed([seconds left, seconds in all]), or changed(null). An
+    // answer moves the clock only if it is 2 s off or more: another warm-up,
+    // or a page that slept.
+    function Countdown(changed, env) {
+        env = env || {
+            now: function () { return Date.now(); },
+            setTimeout: function (f, ms) { return setTimeout(f, ms); },
+            clearTimeout: function (id) { clearTimeout(id); }
+        };
+        var end = null, total = 0, timer = null;
+
+        function tick() {
+            env.clearTimeout(timer);
+            if (end === null) { changed(null); return; }
+            var ms = Math.max(0, end - env.now());
+            changed([Math.ceil(ms / 1000), total]);
+            if (ms > 0) timer = env.setTimeout(tick, (ms % 1000 || 1000) + 20);
+        }
+
+        this.answer = function (left) {
+            var at = left ? env.now() + left[0] * 1000 : null;
+            if (!left || end === null || left[1] !== total
+                    || Math.abs(at - end) >= 2000) {
+                end = at;
+            }
+            if (left) total = left[1];
+            tick();
+        };
+    }
+
     function PiNozCAMViewModel(parameters) {
         var self = this;
 
@@ -215,7 +252,7 @@ $(function () {
         self.newEnableMaxFailureCountNotification = ko.observable();
 
         self.currentCountTime = ko.observable();
-        self.newCountTime = validated(undefined, function (v) { return parseInt(v, 10); }, 10, 3600, "Black Box Length (s)");
+        self.newCountTime = validated(undefined, function (v) { return parseInt(v, 10); }, 10, 3600, "Black Box Duration (s)");
 
         self.currentFailureRatio = ko.observable();
         self.newFailureRatio = validated(undefined, parseFloat, 0.01, 1, "Failure Ratio Threshold");
@@ -1126,6 +1163,10 @@ $(function () {
         self.aiState = ko.observable("idle");
         self.telegramState = ko.observable("unconfigured");
         self.armed = ko.observable(false);
+        // [seconds left, seconds in all] while the warm-up fills the Black
+        // Box, or null.
+        self.warmUp = ko.observable(null);
+        var warmUpClock = new Countdown(self.warmUp);
         self.telegramOn = ko.observable(false);
         self.cpuTemperature = ko.observable(0);
         self.failureCount = ko.observable(0);
@@ -1668,7 +1709,12 @@ $(function () {
             return "chip" + (self.cpuTemperature() >= 80 ? " chip-hot" : "");
         });
 
+        // ---- the failure-ratio bar. While the warm-up fills the Black Box it
+        // is a green countdown with the time in its middle: full at first,
+        // empty at the end. Then it is red, and as long as the ratio.
         self.gaugeFraction = ko.computed(function () {
+            var w = self.warmUp();
+            if (w) return clamp01(w[0] / w[1]);
             var act = self.ratioAct() || 0.3;
             return clamp01(self.ratio() === null ? 0 : self.ratio() / act);
         });
@@ -1676,13 +1722,21 @@ $(function () {
             return (self.gaugeFraction() * 100).toFixed(1) + "%";
         });
         self.gaugeClass = ko.computed(function () {
-            return self.gaugeFraction() >= 1 ? "gauge-fill gauge-act"
-                                             : "gauge-fill";
+            return self.warmUp() ? "gauge-fill gauge-wait" : "gauge-fill";
+        });
+        self.gaugeClock = ko.computed(function () {
+            return self.warmUp() ? clockText(self.warmUp()[0]) : "";
         });
         self.actMarkStyle = ko.computed(function () {
-            return { left: "100%" };
+            return { left: "100%", display: self.warmUp() ? "none" : "" };
         });
         self.gaugeValue = ko.computed(function () {
+            var w = self.warmUp();
+            if (w) {
+                // A long Black Box is not full when the warm-up is over.
+                return w[1] < self.countTime() ? "warming up"
+                                               : "filling the Black Box";
+            }
             if (self.ratio() === null) {
                 return "no data yet";
             }
@@ -1696,7 +1750,11 @@ $(function () {
                     : "detection starts when a print does";
             }
             var text = self.failureCount() + " of " + self.windowFrames()
-                     + " pictures with a failure (last " + self.countTime() + "s)";
+                     + " pictures with a failure";
+            if (self.warmUp()) {
+                return text + " so far (ratio " + self.ratio().toFixed(2) + ")";
+            }
+            text += " (last " + self.countTime() + "s)";
             if (!self.armed()) text += "  \u00b7  still warming up";
             return text;
         });
@@ -2146,6 +2204,7 @@ $(function () {
                                        || (r.telegramStatus === "ON"
                                            ? "on" : "unconfigured"));
                     self.armed(!!r.armed);
+                    warmUpClock.answer(r.warmUp || null);
                     self.telegramOn(r.telegramStatus === "ON"
                                     || r.telegramState === "muted"
                                     || r.telegramState === "starting");
@@ -2278,6 +2337,7 @@ $(function () {
                         id: item.id,
                         age: ko.observable(Math.round(item.age)),
                         severity: item.severity.toFixed(2),
+                        area: (item.area || 0).toFixed(2),
                         failureCount: item.failureCount,
                         windowFrames: item.windowFrames,
                         image: ko.observable(""),

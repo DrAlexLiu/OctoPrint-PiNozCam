@@ -23,6 +23,7 @@ import type { Guard } from "./guard.ts";
 import { KIND_BINARY, KIND_BODY, KIND_TEXT, frame, parseFrame } from "./frames.ts";
 import { Logins } from "./passkeystore.ts";
 import type { Login, LoginAnswer, NewPasskey, Owner, Passkey, Problem } from "./passkeystore.ts";
+import { prefixOf } from "./platform.ts";
 import { closeCode, encode, parseFromBoard } from "./protocol.ts";
 import type { FromBoard, RequestMeta, ToBoard } from "./protocol.ts";
 import { PUSH_KEY, PUSH_PATH, Push, pushKey } from "./push.ts";
@@ -44,9 +45,9 @@ type Attachment =
   // gives credit for uploads, and each may start with so many bytes.
   // credVersion: of the record that its key was compared with. pictures: it
   // serves the pictures of alerts. data: it can open a data link, and shows
-  // this ticket for it.
+  // this ticket for it. root: its printer is at the root (platform.ts).
   | { role: "board"; gen: number; printer: string; install: string; credVersion?: number; view?: boolean; credit?: number;
-      pictures?: true; data?: string }
+      pictures?: true; data?: string; root?: true }
   | DataAttachment
   // install and credVersion: the credentials the socket was opened under.
   | { role: "app"; id: number; install: string; credVersion: number; printer: string };
@@ -313,7 +314,7 @@ export class Gateway extends DurableObject<Env> {
   // The board's {op: "push"}. Its link waits for nothing meanwhile.
   private async sendPush(m: Extract<FromBoard, { op: "push" }>, ws: WebSocket): Promise<void> {
     const att = attachment(ws) as Extract<Attachment, { role: "board" }>;
-    const answer = await this.push.send(m.raw, att.printer, att.install);
+    const answer = await this.push.send(m.raw, att);
     try { ws.send(encode({ op: "push", id: m.id, ...answer })); } catch { /* the link is gone; the board asks again */ }
   }
 
@@ -597,7 +598,7 @@ export class Gateway extends DurableObject<Env> {
     // Also while the board is away: a browser looks for a new service worker.
     if (meta.path.startsWith(PUSH_PATH)) {
       if (meta.note) this.toBoard({ op: "note", msg: meta.note });
-      return this.push.page(request.method, meta.path, meta.printer, meta.install);
+      return this.push.page(request.method, meta.path, meta);
     }
     this.pruneBoards();
     const board = this.board();
@@ -616,8 +617,8 @@ export class Gateway extends DurableObject<Env> {
     }
     const url = new URL(request.url);
     const rm: RequestMeta = {
-      id: this.newId(), path: meta.path, headers: boardHeaders(request.headers, meta.printer),
-      ip: request.headers.get("CF-Connecting-IP") || "", host: url.host, prefix: "/" + meta.printer,
+      id: this.newId(), path: meta.path, headers: boardHeaders(request.headers, meta),
+      ip: request.headers.get("CF-Connecting-IP") || "", host: url.host, prefix: prefixOf(meta),
     };
     if ((request.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
       // Browsers attach the Basic Auth credentials they cached for this host
@@ -677,13 +678,13 @@ export class Gateway extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, ["board"]);
     server.serializeAttachment({
       role: "board", gen, printer: meta.printer, install: meta.install, credVersion: meta.credVersion,
-      ...(meta.pictures ? { pictures: true } : {}),
+      ...(meta.pictures ? { pictures: true } : {}), ...(meta.root ? { root: true } : {}),
     } satisfies Attachment);
     this.ctx.storage.kv.delete(OFF_KEY);
     const url = new URL(request.url);
     // Before anything else: the board checks this against its own config.
     server.send(encode({
-      op: "hello", protocol: GATEWAY_PROTOCOL, printer: meta.printer, prefix: "/" + meta.printer,
+      op: "hello", protocol: GATEWAY_PROTOCOL, printer: meta.printer, prefix: prefixOf(meta),
       origin: url.protocol + "//" + url.host, install: meta.install, credVersion: meta.credVersion,
       build: GATEWAY_BUILD,
     }));

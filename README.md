@@ -85,26 +85,24 @@ Setup guide: [docs/notifications.md](docs/notifications.md)
 Your printer gets its own fixed `https` address. Open it at work, on the train or
 on holiday. You see your **whole OctoPrint**: camera, temperatures, files,
 G-code viewer and all your plugins. You can also upload G-code files of up to
-100 MB and start a print. Several printers can share one gateway, and each has
-its own address and login.
+100 MB and start a print. Each of your printers has its own address and login.
 
 **You need no VPN, no domain, no open port in your router and no bank card.**
 
 ### 🔗 An address that you can remember
 
 ```text
-https://pz.your-name.workers.dev/my-printer
+https://my-printer.your-name.workers.dev
 ```
 
 | Part | What it is |
 |---|---|
-| `pz` | the name of your gateway. You choose it in the settings. The default is `pz` |
-| `your-name` | the name of your Cloudflare account. You choose it once |
 | `my-printer` | the name of this printer. You choose it in the settings |
+| `your-name` | the name of your Cloudflare account. You choose it once |
 
-A second printer has the same address with another last part, for example
-`/garage` and `/office`. The address stays the same after a restart and when your
-internet provider gives you a new number.
+A second printer has another first part, for example `garage` and `office`. The
+address stays the same after a restart and when your internet provider gives you a
+new number.
 
 ### 💪 Why this way is better for a printer
 
@@ -120,8 +118,9 @@ internet provider gives you a new number.
 - **28 hours of HD video each day**, at 20 fps. That is more than a day has.
 - **Several connections at the same time**, for example Chrome on your computer and an
   app on your phone.
-- **All your printers share one gateway.** A view has no time limit. The free plan of
-  some other services allows only one printer, or only 5 fps.
+- **For all your printers.** One free Cloudflare account is enough for all of them. A
+  view has no time limit. The free plan of some other services allows only one
+  printer, or only 5 fps.
 - **Log in with Face ID, Touch ID or your fingerprint.** Save a **passkey** once. After that
   your browser opens the address without a password.
 - **Encrypted, with two logins:** one for the address, and the one of your OctoPrint.

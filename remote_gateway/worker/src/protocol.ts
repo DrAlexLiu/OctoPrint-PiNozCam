@@ -12,8 +12,9 @@
 export type HeaderPairs = [string, string][];
 
 // What the Worker tells the board about a client request or WebSocket.
-// `prefix` is "/" + the printer the Worker routed on, never client input;
-// `path` is the rest of the raw path plus the query.
+// `prefix` is "/" + the printer the Worker routed on, or "" for one at the
+// root (platform.ts), never client input; `path` is the rest of the raw path
+// plus the query.
 export interface RequestMeta {
   id: number;
   path: string;

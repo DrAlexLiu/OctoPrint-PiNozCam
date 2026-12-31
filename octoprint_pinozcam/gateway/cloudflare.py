@@ -47,12 +47,13 @@ COMPAT_DATE = "2026-09-01"
 COMPAT_FLAGS = ["enable_request_signal"]
 MIGRATION_TAG = "v1"
 SUPPORTED_PROTOCOL = 2
-MAX_INSTALLS = 60
 LEGACY_SECRETS = ("BOARD_KEY", "APP_PASS")
 # Codes that mean "this token is not a token" on calls 1, 2 and 8.
 INVALID_TOKEN_CODES = frozenset((1000, 6003, 6111, 9106, 9109))
 RATE_LIMIT_CODE = 971
 NOT_FOUND_CODE = 10007
+# The account has as many Workers, or classes of Durable Objects, as its plan allows.
+ACCOUNT_FULL_CODES = frozenset((10037, 10067))
 # "The Worker was modified concurrently by another request": two printers
 # wrote their records at the same moment and one of them must ask again.
 CONFLICT_CODE = 11024
@@ -78,15 +79,17 @@ MESSAGES = {
     "Check this printer's internet connection and try again.",
     "rate_limited": "Cloudflare asked to slow down. Wait a little and try again.",
     "foreign_worker": "A Worker with this name already exists in the account "
-    "and is not a PiNozCam gateway; it was left untouched. A new gateway needs another name.",
+    "and is not a PiNozCam gateway; it was left untouched. Choose another printer name.",
     "legacy_worker": "A Worker with this name is an older single-printer PiNozCam gateway; "
-    "it was left untouched. A new gateway needs another name.",
-    "other_gateway": "This account already has a PiNozCam gateway with another name. "
-    "PiNozCam added nothing.",
-    "gateway_alone": "This gateway belongs to a Mainsail printer. Choose another gateway name.",
+    "it was left untouched. Choose another printer name.",
+    "name_used": "Another printer in this Cloudflare account has this name. PiNozCam changed "
+    "nothing. Choose another printer name. If it was this printer, for example before a new SD "
+    "card, you can also delete the Worker with this name at Cloudflare, and press Lock again.",
+    "account_full": "Your Cloudflare account has no room for one more gateway. Its free plan "
+    "allows 100 Workers. PiNozCam added nothing. Delete a Worker that you do not need at "
+    "Cloudflare and press Lock again, or use another Cloudflare account.",
     "gateway_newer": "The gateway in this account was set up by a newer PiNozCam. "
     "Update this plugin first.",
-    "gateway_full": "This gateway already serves the most printers it can.",
     "name_invalid": "This printer name cannot be used.",
     "name_taken": "Another printer on this gateway already uses this name. "
     "Choose another name, or rename the other printer. If it was an earlier installation of "
@@ -195,16 +198,17 @@ def newer(one, other):
     return key(one) > key(other)
 
 
-def marker_text(protocol, build, version):
-    """The PINOZCAM_GATEWAY plain_text value: compact, sorted keys."""
-    return json.dumps(
-        {"app": MARKER_APP, "build": build, "protocol": protocol, "version": version},
-        separators=(",", ":"),
-        sort_keys=True,
-    )
+def marker_text(protocol, build, version, root=False):
+    """The PINOZCAM_GATEWAY plain_text value: compact, sorted keys. `root`: the
+    gateway is of one printer only (records.py). Its record says that, too, but
+    a secret cannot be read back, and older versions look here."""
+    marker = {"app": MARKER_APP, "build": build, "protocol": protocol, "version": version}
+    if root:
+        marker["root"] = True
+    return json.dumps(marker, separators=(",", ":"), sort_keys=True)
 
 
-def first_deploy_metadata(protocol, build, version, own_binding, own_record_text):
+def first_deploy_metadata(protocol, build, version, own_binding, own_record_text, root=False):
     """The metadata of a first deployment: the class, the marker, this
     installation's record only, and the first migration."""
     return {
@@ -220,7 +224,7 @@ def first_deploy_metadata(protocol, build, version, own_binding, own_record_text
             {
                 "type": "plain_text",
                 "name": MARKER_BINDING,
-                "text": marker_text(protocol, build, version),
+                "text": marker_text(protocol, build, version, root),
             },
             {"type": "secret_text", "name": own_binding, "text": own_record_text},
         ],
@@ -228,7 +232,7 @@ def first_deploy_metadata(protocol, build, version, own_binding, own_record_text
     }
 
 
-def upgrade_metadata(protocol, build, version):
+def upgrade_metadata(protocol, build, version, root=False):
     """The metadata of an upgrade of our own Worker: no secrets listed, so
     every installation's record is kept, and no migration replayed."""
     return {
@@ -244,7 +248,7 @@ def upgrade_metadata(protocol, build, version):
             {
                 "type": "plain_text",
                 "name": MARKER_BINDING,
-                "text": marker_text(protocol, build, version),
+                "text": marker_text(protocol, build, version, root),
             },
         ],
         "keep_bindings": ["secret_text"],
@@ -289,8 +293,8 @@ class WorkerInfo(object):
     kind: "absent", "ours", "legacy", "foreign" or "newer"; protocol,
     build and version from our marker (None otherwise; "" for an older
     gateway, whose marker has no version); installs: install IDs among
-    its secret bindings, when listed; root: the gateway of one Mainsail
-    printer, which is at the root of its address."""
+    its secret bindings, when listed; root: it is the gateway of one printer
+    only (marker_text)."""
 
     def __init__(self, kind, protocol=None, build=None, installs=(), version=None, root=False):
         self.kind = kind
@@ -424,6 +428,8 @@ class Cloudflare(object):
         if not isinstance(envelope, dict):
             envelope = {}
         codes = _codes(envelope)
+        if ACCOUNT_FULL_CODES & set(codes):
+            raise GatewayError("account_full", codes=codes)
         if status == 429 or RATE_LIMIT_CODE in codes:
             raise GatewayError("rate_limited", codes=codes, retry_after=_retry_after(rheaders))
         # On call 8 a 400 without such a code can be about the record, not the token.
@@ -558,19 +564,6 @@ class Cloudflare(object):
     def migration_tag(self, account, name):
         """The migration of the script `name`, or None."""
         return self.scripts(account).get(name)
-
-    def gateways(self, account, scripts):
-        """The names of the PiNozCam gateways among `scripts` (call 12) that
-        this printer can join: not that of a Mainsail printer. A gateway has a
-        migration, but so have other programs: call 4 says which it is."""
-        found = []
-        for name in sorted(name for name, tag in scripts.items() if tag):
-            info = self.worker(account, name)
-            if info.kind == "absent":
-                raise GatewayError("cloudflare_error", WORKERS_INCOMPLETE)
-            if info.kind in ("ours", "newer") and not info.root:
-                found.append(name)
-        return found
 
     def upload(self, account, name, metadata, script):
         """Call 6: upload the script (first deploy or upgrade)."""

@@ -3,6 +3,7 @@
 // own from "ip" and "host"), and only this printer's OctoPrint session
 // cookies.
 import { DROP, DROP_PREFIXES } from "./constants.ts";
+import type { At } from "./platform.ts";
 import type { HeaderPairs } from "./protocol.ts";
 
 const SESSION = /^(session|remember_token|csrf_token)_P\d+(_R.*)?$/;
@@ -12,12 +13,14 @@ function cookieName(part: string): string {
   return (eq < 0 ? part : part.slice(0, eq)).trim();
 }
 
-// The Cookie header for `printer`'s OctoPrint: every gate cookie dropped (an
+// The Cookie header for this printer's OctoPrint: every gate cookie dropped (an
 // older gateway's __Host-pzgate and every printer's __Secure-pzgate-*),
 // OctoPrint session cookies kept only when their path suffix is this printer's
-// (_R|<printer>), everything else kept in order. "" when nothing is left.
-export function filterCookie(header: string, printer: string): string {
-  const own = new RegExp("^(session|remember_token|csrf_token)_P\\d+_R\\|" + printer + "$");
+// (_R|<printer>), everything else kept in order. "" when nothing is left. A
+// printer at the root is alone on this address, so all of them are its own;
+// they have no path suffix there.
+export function filterCookie(header: string, at: At): string {
+  const own = at.root ? SESSION : new RegExp("^(session|remember_token|csrf_token)_P\\d+_R\\|" + at.printer + "$");
   const keep: string[] = [];
   for (const raw of header.split(";")) {
     const part = raw.trim();
@@ -43,12 +46,12 @@ export function answers(name: string, value: string): boolean {
   return !DROP_PREFIXES.some((p) => k.startsWith(p)) && !(k === "set-cookie" && /^\s*__Secure-pzgate-/i.test(value));
 }
 
-export function boardHeaders(headers: Headers, printer: string): HeaderPairs {
+export function boardHeaders(headers: Headers, at: At): HeaderPairs {
   const out: HeaderPairs = [];
   for (const [k, v] of headers) {
     if (dropped(k)) continue;
     if (k.toLowerCase() === "cookie") {
-      const rest = filterCookie(v, printer);
+      const rest = filterCookie(v, at);
       if (rest) out.push([k, rest]);
     } else {
       out.push([k, v]);

@@ -7,7 +7,7 @@ setting, press the small **i** beside it.
 
 | Tab | What is there | Guide |
 | --- | --- | --- |
-| **AI Detection** | Detection on or off, **Sensitivity** and its three thresholds, **Black Box Length (s)**, **Action on Failure**, **Detection Start Delay (s)**, three advanced settings | [Detection and tuning](../detection-and-tuning.md) |
+| **AI Detection** | Detection on or off, **Sensitivity** and its three thresholds, **Black Box Duration (s)**, **Action on Failure**, **Detection Start Delay (s)**, three advanced settings | [Detection and tuning](../detection-and-tuning.md) |
 | **AI Detection → Performance** | **Compute Backend** (leave it on **Auto**), **CPU Cores Used**, **Min. Check Interval (s)**, **Speed Test** | [Performance](../performance.md) |
 | **AI Detection → Camera** | **Custom camera URL** with a **Test**, for a camera that OctoPrint does not use | [Camera setup](../camera.md) |
 | **Monitoring & Alerts** | The number of alerts and the time between them, **Telegram**, **Discord**, **Browser Notifications**, **Custom Webhook**, a test for each | [Telegram, Discord, browser and webhook](../notifications.md) |

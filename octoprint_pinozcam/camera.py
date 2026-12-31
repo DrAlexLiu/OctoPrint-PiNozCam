@@ -8,13 +8,11 @@ import threading
 import time
 from email.message import Message
 from functools import partial
-from io import BytesIO
 from urllib.parse import urlparse
 
 import octoprint.access
 import octoprint.plugin
 import requests
-from PIL import Image
 
 from pinozcam.host import Picture, PictureInfo
 from pinozcam.image import ImageMixin
@@ -499,13 +497,11 @@ class CameraMixin(ImageMixin):
             self._logger.debug("Using custom URL")
             try:
                 if url.startswith("file://"):
-                    # Handle local file paths
-                    file_path = url.partition('file://')[2]
-                    with open(file_path, "rb") as file:
-                        img = Image.open(file)
-                        img.load()
-                        return Picture(img.copy(), PictureInfo(
-                            "custom", self._url_fingerprint(url)), captured_at)
+                    return Picture(
+                        framesource._decode_source_image(
+                            framesource._read_picture_file(url)),
+                        PictureInfo("custom", self._url_fingerprint(url)),
+                        captured_at)
 
                 else:
                     # Classify HTTP URLs before reading; they may be MJPEG.
@@ -563,8 +559,7 @@ class CameraMixin(ImageMixin):
                     must_flip_v = config.flipV
                     must_rotate = config.rotate90
 
-                    # Create an Image object from the snapshot bytes
-                    img = Image.open(BytesIO(snapshot))
+                    img = framesource._decode_source_image(snapshot)
                     # The geometry of this camera, not a predicted one. The
                     # prediction names the designated webcam. When that one is
                     # down and another one answers, the picture would be
@@ -578,8 +573,7 @@ class CameraMixin(ImageMixin):
                             getattr(config, "name", "") or "?"),
                         bool(must_flip_h), bool(must_flip_v),
                         bool(must_rotate))
-                    img.load()
-                    raw_picture = Picture(img.convert("RGB"), PictureInfo(*geometry), captured_at)
+                    raw_picture = Picture(img, PictureInfo(*geometry), captured_at)
                     # Which camera answered. Normally this is the designated
                     # snapshot webcam, which is tried first. When another one
                     # answered, the Live Camera toggle sees the difference and
@@ -607,14 +601,8 @@ class CameraMixin(ImageMixin):
 
         try:
             if snapshot_url.startswith("file://"):
-                # Handling local file paths
-                file_path = snapshot_url.partition('file://')[2]
-                with open(file_path, "rb") as file:
-                    # copy() inside the with block. Pillow is lazy: an image
-                    # left open past its file has a working .size and then
-                    # raises ValueError at the first real access, which no
-                    # except clause below catches.
-                    img = Image.open(file).copy()
+                img = framesource._decode_source_image(
+                    framesource._read_picture_file(snapshot_url))
             else:
                 # Handling URLs
                 img = self._fetch_snapshot_image(snapshot_url, quiet=quiet)

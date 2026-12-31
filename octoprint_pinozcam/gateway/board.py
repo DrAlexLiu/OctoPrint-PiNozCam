@@ -14,13 +14,15 @@ MJPEG alias stands in where one can be derived, else they are blanked
 (camera_entry). The messages and frames are described in
 remote_gateway/README.md, "Wire protocol".
 
-One Worker serves many printers, each under its own path (protocol 2). The
-plugin writes this board's identity to --gateway-config (origin, printer,
+The plugin writes this board's identity to --gateway-config (origin, printer,
 install ID, board key, credential version); the board dials
 wss://<host>/__board/<printer>/ with it and serves nothing until the
-Worker's "hello" names exactly that identity. Every request carries the
-trusted prefix "/<printer>" the Worker routed on: OctoPrint gets it as
-X-Script-Name and builds its own links and cookie paths, and a request for
+Worker's "hello" names exactly that identity. A printer with a gateway of its
+own ("root" in that file) is at the root of the address, as OctoPrint is at
+home. A gateway from before 1.1.2rc7 can have many printers, each under its own
+path: every request then carries the trusted prefix "/<printer>" the Worker
+routed on, and OctoPrint gets it as X-Script-Name and builds its own links and
+cookie paths. At the root that header is there, too, and empty. A request for
 another prefix is refused (421) without reaching OctoPrint.
 
 Usage: board.py --gateway-config <run dir>/gateway.json [--run-dir <run dir>]
@@ -226,9 +228,8 @@ DROP_REQUEST = {
     "x-forwarded-server",
 }
 # OctoPrint also takes the prefix from X-Forwarded-Prefix when X-Script-Name is
-# absent. The board always sets X-Script-Name, so a client's X-Forwarded-Prefix
-# is shadowed anyway; it is dropped as well, so no client value can ever name
-# the prefix.
+# absent. So this one of a client is dropped, too: no client can ever name the
+# prefix.
 DROP_REQUEST_PROTOCOL_2 = {"x-forwarded-prefix"}
 # OctoPrint logs a visitor in by these when it trusts a login proxy on its own
 # machine (accessControl "trustedAuthProxies", in older ones "trustRemoteUser"):
@@ -522,14 +523,17 @@ pictures = load_beside("pictures")  # the links to pictures of alerts
 push = load_beside("push")  # notifications for browsers
 datalink = load_beside("datalink")  # None: large transfers stay on the board link
 
-# The board's identity on the shared gateway, from gateway.json:
+# The board's identity on the gateway, from gateway.json:
 #   origin: https://<worker>.<subdomain>.workers.dev (http://127.0.0.1:N or
 #           http://localhost:N for local tests only), no trailing slash;
-#   printer: the registered printer name, so the prefix is "/" + printer;
+#   printer: the registered printer name;
 #   install: the installation ID (32 lowercase hex);
 #   key: the board key (43 base64url characters);
-#   cred_version: the credential version the plugin last wrote.
-Identity = collections.namedtuple("Identity", "origin printer install key cred_version")
+#   cred_version: the credential version the plugin last wrote;
+#   root: the printer is alone there, at the root (prefix ""), not below "/" + printer.
+Identity = collections.namedtuple(
+    "Identity", "origin printer install key cred_version root", defaults=(False,)
+)
 _HTTPS_ORIGIN = re.compile(
     r"https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z"
 )
@@ -572,7 +576,10 @@ def parse_gateway_config(data, names=None):
         raise GatewayConfigError(
             "gateway.json: credVersion is not an integer from 0 to %d" % CRED_VERSION_MAX
         )
-    return Identity(origin, printer, install, key, cred)
+    root = data.get("root", False)
+    if not isinstance(root, bool):
+        raise GatewayConfigError("gateway.json: root is not true or false")
+    return Identity(origin, printer, install, key, cred, root)
 
 
 def read_gateway_config(path, names=None):
@@ -596,7 +603,7 @@ def board_url(identity):
 
 
 def prefix_of(identity):
-    return None if identity is None else "/" + identity.printer
+    return None if identity is None else "" if identity.root else "/" + identity.printer
 
 
 def hello_problems(hello, identity):
@@ -670,12 +677,14 @@ def octoprint_headers(pairs, host, ip, prefix=None, login=LOGIN_HEADERS):
     any forwarding headers it tried to supply, plus ours. OctoPrint trusts
     X-Forwarded-* from localhost and builds https://<host> URLs and cookie
     names from them; with `prefix` (protocol 2: "/<printer>", the board's
-    own, never a client's) also X-Script-Name, so OctoPrint serves itself
-    under that path -- its links, redirects, static files, SockJS base and
-    cookie paths and names (session_P443_R|<printer>) -- by its native
-    reverse-proxy support, with no rewriting here."""
+    own, never a client's; "" for a printer at the root) also X-Script-Name, so
+    OctoPrint serves itself under that path -- its links, redirects, static
+    files, SockJS base and cookie paths and names (session_P443_R|<printer>) --
+    by its native reverse-proxy support, with no rewriting here. The empty one
+    is sent, too: without the header OctoPrint takes the prefix of the user's
+    own proxy at home (server.reverseProxy.prefixFallback)."""
     drop = DROP_REQUEST | login
-    if prefix:
+    if prefix is not None:
         drop = drop | DROP_REQUEST_PROTOCOL_2
     out = {}
     for pair in pairs or ():
@@ -686,7 +695,7 @@ def octoprint_headers(pairs, host, ip, prefix=None, login=LOGIN_HEADERS):
     out["X-Forwarded-Proto"] = "https"
     out["X-Scheme"] = "https"
     out["X-Forwarded-For"] = forwarded_for(ip)
-    if prefix:
+    if prefix is not None:
         out["X-Script-Name"] = prefix
     return out
 
@@ -797,6 +806,8 @@ FRONT_PROBE_PORT = 80
 FRONT_PROBE_SECONDS = 0.5
 FRONT_CACHE_SECONDS = 60
 FRONT_WARN_SECONDS = 3600
+# The thread that watches the switch looks each second, and logs its errors this often.
+WATCH_WARN_SECONDS = 600
 # A relative stream URL no front serves, made from the configured snapshot URL
 # (Board.relay_snapshots): this rate while the stream cap is off (nothing else
 # would bound the polling), this boundary, this timeout for one snapshot.
@@ -1000,7 +1011,7 @@ class Cameras:
     def __init__(self, urls, key=b"", pairs=(), origin=None, prefix=None):
         self.key = key.encode() if isinstance(key, str) else bytes(key)
         self.raw_urls, self.raw_pairs = list(urls), list(pairs)
-        self.base = origin + prefix if origin and prefix else ""
+        self.base = origin + prefix if origin and prefix is not None else ""
         self.entries = {}
         for raw in urls:
             entry = camera_entry(raw)
@@ -2573,10 +2584,10 @@ class Board:
         gateway_config_path=None,
     ):
         self.url, self.key, self.port, self.cameras = url, key, port, cameras
-        # Who this board is on the shared gateway (Identity, from
-        # gateway.json). url and key follow it; the prefix every request must
-        # carry is "/" + its printer. Without one nothing is ever dialled
-        # (serve refuses) and the prefix is None.
+        # Who this board is on the gateway (Identity, from gateway.json). url
+        # and key follow it, and so does the prefix every request must carry
+        # (prefix_of). Without one nothing is ever dialled (serve refuses) and
+        # the prefix is None.
         self.identity = None
         self.prefix = self.origin = None
         if identity is not None:
@@ -3189,9 +3200,12 @@ class Board:
                 finally:
                     self.send_lock.release()
 
-        closer = threading.Thread(target=polite, daemon=True)
-        closer.start()
-        closer.join(CLOSE_GRACE)
+        try:
+            closer = threading.Thread(target=polite, daemon=True)
+            closer.start()
+            closer.join(CLOSE_GRACE)
+        except RuntimeError:  # no memory for one more thread: without the polite part
+            pass
         try:
             ws.abort()
         except Exception:  # noqa: BLE001
@@ -3225,11 +3239,18 @@ class Board:
         return None if self.takes_push else "old"
 
     def watch_control(self):
+        """Nobody starts this thread again: an error ends one look, not the thread."""
+        told = -INF
         while True:
             (time.sleep if self.door is None else self.door.wait)(1)
-            self.check_parent()
-            self.check_gateway_config()
-            self.apply_control()
+            try:
+                self.check_parent()
+                self.check_gateway_config()
+                self.apply_control()
+            except Exception:  # noqa: BLE001 -- an open link is closed by the next look
+                if time.monotonic() - told >= WATCH_WARN_SECONDS:
+                    told = time.monotonic()
+                    log.exception("a look at the switch ended with an error")
 
     def housekeeping(self):
         """All of this sends on the link, and a send can wait for more than a minute. What must
@@ -3699,7 +3720,7 @@ class Board:
                 "a %s for prefix %r reached printer %s; refused",
                 op,
                 str(m.get("prefix"))[:70],
-                getattr(self, "prefix", None),
+                getattr(self, "prefix", None) or "/",
             )
             if op == "req":
                 return self.send_json(
@@ -4154,7 +4175,7 @@ class Board:
                 out += CAMERA_GUARD
             else:
                 out = [[k, v] for k, v in res.getheaders() if k.lower() not in DROP_RESPONSE]
-                if prefix:
+                if prefix is not None:
                     out = scope_response_headers(out, prefix, m.get("host", ""))
             delimiter = (
                 multipart_boundary(res.getheader("Content-Type")) if camera is not None else None
@@ -5331,10 +5352,10 @@ def main():
         return 2
     host = urllib.parse.urlsplit(identity.origin).netloc
     log.info(
-        "printer %s at %s/%s/ (install %s..., protocol %d)",
+        "printer %s at %s%s/ (install %s..., protocol %d)",
         identity.printer,
         identity.origin,
-        identity.printer,
+        prefix_of(identity),
         identity.install[:8],
         GATEWAY_PROTOCOL,
     )

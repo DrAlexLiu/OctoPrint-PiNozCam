@@ -5,6 +5,8 @@
 import { printerNameProblem } from "../../shared/names.ts";
 
 export const RECORD_VERSION = 1;
+// The program at the root of a printer's own gateway.
+const PLATFORM = "octoprint";
 export const BINDING_PREFIX = "PZI_";
 export const MAX_CRED_VERSION = 2 ** 31 - 1;
 export const LOGIN_MAX = 32;
@@ -17,6 +19,9 @@ interface Common {
   v: 1;
   install: string;
   boardKey: string;
+  // The printer is alone on this gateway, at the root of its address
+  // (platform.ts). Such a record also has the program there, as `platform`.
+  root: boolean;
 }
 export interface LockedRecord extends Common {
   state: "locked";
@@ -42,7 +47,7 @@ export interface ActiveRecord extends Common {
 export type InstallRecord = LockedRecord | ActiveRecord;
 
 export type RecordProblem =
-  | "json" | "binding_name" | "not_object" | "version" | "install_mismatch" | "board_key" | "cred_version"
+  | "json" | "binding_name" | "not_object" | "version" | "install_mismatch" | "board_key" | "root" | "cred_version"
   | "field_type" | "locked_not_empty" | "state" | "printer" | "login" | "credential_format" | "key_version";
 
 // 1 to 32 ASCII letters and digits, because apps mangle punctuation in the
@@ -66,6 +71,8 @@ export function parseRecord(name: string, text: string): { record: InstallRecord
   if (r["v"] !== RECORD_VERSION) return { problem: "version" };
   if (r["install"] !== m[1]) return { problem: "install_mismatch" };
   if (typeof r["boardKey"] !== "string" || !B64URL_32.test(r["boardKey"])) return { problem: "board_key" };
+  if (r["root"] !== undefined && (r["root"] !== true || r["platform"] !== PLATFORM)) return { problem: "root" };
+  const common = { v: RECORD_VERSION, install: m[1] as string, boardKey: r["boardKey"], root: r["root"] === true } as const;
   const cred = r["credVersion"];
   if (typeof cred !== "number" || !Number.isInteger(cred)) return { problem: "cred_version" };
   const fields = ["printer", "login", "passSalt", "passHash", "cookieKey"] as const;
@@ -73,8 +80,8 @@ export function parseRecord(name: string, text: string): { record: InstallRecord
   const s = (f: (typeof fields)[number]): string => r[f] as string;
   if (r["state"] === "locked") {
     if (cred !== 0 || fields.some((f) => s(f) !== "")) return { problem: "locked_not_empty" };
-    return { record: { v: 1, install: m[1] as string, boardKey: r["boardKey"], state: "locked", printer: "", login: "",
-      passSalt: "", passHash: "", credVersion: 0, cookieKey: "" } };
+    return { record: { ...common, state: "locked", printer: "", login: "", passSalt: "", passHash: "", credVersion: 0,
+      cookieKey: "" } };
   }
   if (r["state"] !== "active") return { problem: "state" };
   if (printerNameProblem(s("printer")) !== null) return { problem: "printer" };
@@ -85,9 +92,8 @@ export function parseRecord(name: string, text: string): { record: InstallRecord
   if (cred < 1 || cred > MAX_CRED_VERSION) return { problem: "cred_version" };
   const key = r["keyVersion"] === undefined ? 0 : r["keyVersion"];
   if (typeof key !== "number" || !Number.isInteger(key) || key < 0 || key > cred) return { problem: "key_version" };
-  return { record: { v: 1, install: m[1] as string, boardKey: r["boardKey"], state: "active", printer: s("printer"),
-    login: s("login"), passSalt: s("passSalt"), passHash: s("passHash"), credVersion: cred, keyVersion: key,
-    cookieKey: s("cookieKey") } };
+  return { record: { ...common, state: "active", printer: s("printer"), login: s("login"), passSalt: s("passSalt"),
+    passHash: s("passHash"), credVersion: cred, keyVersion: key, cookieKey: s("cookieKey") } };
 }
 
 export function b64url(bytes: Uint8Array): string {

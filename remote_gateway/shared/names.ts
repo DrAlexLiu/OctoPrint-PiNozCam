@@ -1,5 +1,7 @@
-// Printer names: the first path segment of a printer's gateway address
-// (https://<worker>.<subdomain>.workers.dev/<printer>/). The same rules are in
+// Printer names: the first part of the printer's address, which is the name of
+// its gateway (https://<printer>.<subdomain>.workers.dev/). On a shared gateway,
+// the first path segment (https://<worker>.<subdomain>.workers.dev/<printer>/).
+// The same rules count for both, and are in
 // octoprint_pinozcam/gateway/names.py: change both together.
 
 export const PRINTER_NAME_MAX = 63;

@@ -56,13 +56,15 @@ _CPU_PLAN_LOCK = threading.Lock()
 CPU_CHECK_EVERY = 10.0
 # How many alarming frames are retained as recent evidence.
 EVIDENCE_KEEP = 3
-# Require minimum samples and time before any decision is trusted.
-INIT_MIN_FRAMES = 20
-INIT_MIN_SECONDS = 30.0
-# The checks of a new warm-up after a pause may take this long, whatever the
-# Min. Check Interval is: else a print with a filament change every few
-# minutes would be judged for a small part of the time only.
-WARM_UP_AGAIN_SECONDS = 300.0
+# The warm-up fills the Black Box, but a long one does not leave the print
+# alone for longer than this.
+WARM_UP_AT_MOST = 300.0
+# So long without a judged picture is a gap that starts the warm-up again.
+GAP_SECONDS = 30.0
+# Two alarms or more are compared with this many pictures at least, or with
+# those of so many seconds (DetectMixin._least_pictures).
+ENOUGH_PICTURES = 20
+ENOUGH_SECONDS = 30.0
 # Pictures without the failure that end an open episode during the warm-up.
 EPISODE_END_FRAMES = 5
 # Rate-limit repeated sampler warnings.
@@ -71,6 +73,11 @@ SAMPLER_WARN_EVERY = 30.0
 CAMERA_OFFLINE_AFTER = 30.0
 # Wait time for a candidate before treating a cycle as frameless.
 CONSUMER_WAIT = 1.0
+# A picture that was judged, with the measurement it belongs to, what the
+# backend found on it, and where it may be sent (_process_one_frame).
+JudgedPicture = namedtuple("JudgedPicture", [
+    "epoch", "frame", "scores", "boxes", "labels", "severity",
+    "percentage_area", "shown", "picture_to", "linked"])
 # Failed sends in a row before a message is given up; one more follows after
 # each pause while it is still true (DetectMixin._alert_again). The printer
 # action is decided separately.
@@ -217,6 +224,8 @@ class DetectMixin(ImageMixin):
     # The pictures the camera watch misses do arrive, but are too large for
     # the daemon (camera_state()).
     _camera_too_large = False
+    # The last one that was too large to decode in Python: its size, and when.
+    _too_large = None, -math.inf
     # The camera-lost notice reached no chat and goes again while the outage
     # lasts (_camera_again).
     _camera_untold = False
@@ -279,9 +288,6 @@ class DetectMixin(ImageMixin):
     # The buffer that picture came from. A pause and Enable AI off close the
     # camera input, so the next picture comes out of another one.
     detect_last_buffer = None
-    # Pictures the warm-up that runs, or the last one, needs. Set when it
-    # begins.
-    warm_up_frames = INIT_MIN_FRAMES
     # What a full window holds now, and the most since the last alarm came: that
     # alarm does not become enough because the board is slower after it.
     pace = Pace()
@@ -292,6 +298,10 @@ class DetectMixin(ImageMixin):
     alarm_run = 0
     # Whether all pictures since the last warm-up began were alarming.
     alarms_only = False
+    # The newest alarming picture of this measurement, with what the backend
+    # found on it, for an alert that is sent again on a normal one
+    # (JudgedPicture).
+    last_alarm = None
     # When the first picture after the last pause, outage or start of a warm-up
     # was counted.
     interrupted_at = None
@@ -453,6 +463,8 @@ class DetectMixin(ImageMixin):
         cutoff = time.monotonic() - self.count_time
         self.ai_results.expire(cutoff)
         self.count = self.ai_results.alarms()
+        if not self.count:
+            self.last_alarm = None
         # Evidence is a tiny bounded heap; rebuild it after filtering.
         self.evidence = [
             item for item in self.evidence if item[2]['time'] >= cutoff
@@ -461,16 +473,21 @@ class DetectMixin(ImageMixin):
         return self.count
 
     def _warmed_up(self, now):
-        """True once the warm-up is over.
+        """True once the warm-up is over: its first picture is as old as
+        the Black Box is long."""
+        return (self.detect_started_at is not None
+                and now - self.detect_started_at >= self._warm_up_seconds())
 
-        Both bounds must hold. Frames make the ratio statistically
-        meaningful; seconds stop a fast board acting on twenty frames
-        gathered inside nine seconds, which could all be one transient.
-        """
-        if self.detect_started_at is None:
-            return False
-        return (self.detect_frames >= self.warm_up_frames
-                and now - self.detect_started_at >= INIT_MIN_SECONDS)
+    def _warm_up_seconds(self):
+        return min(self.count_time, WARM_UP_AT_MOST)
+
+    def warm_up_left(self, now):
+        """[seconds left, seconds in all] of the warm-up that runs, or
+        None. The status page asks without the lock."""
+        started, needed = self.detect_started_at, self._warm_up_seconds()
+        if started is None or now - started >= needed:
+            return None
+        return [math.ceil(started + needed - now), int(needed)]
 
     def _armed(self, now):
         """True once there is enough evidence to judge anything: the warm-up
@@ -505,9 +522,9 @@ class DetectMixin(ImageMixin):
         (Pace), so it is enough only on a board that is so slow that it always
         is.
 
-        More alarms are compared with what a warm-up collects, or a full
-        window if that is less: so a failure at the start of a print, or in a
-        print that pauses at each layer, needs no full window.
+        More alarms are compared with 20 pictures or those of 30 s, or with a
+        full window if that is less: so a failure in a print that pauses at
+        each layer needs no full window.
         """
         if alarms == 1:
             return self.alarm_full
@@ -516,7 +533,7 @@ class DetectMixin(ImageMixin):
         if step:
             # A longer interval counts at once when it is saved.
             step = max(step, getattr(self, "detection_interval", 0))
-            enough = min(max(INIT_MIN_FRAMES, 1 + int(INIT_MIN_SECONDS / step)),
+            enough = min(max(ENOUGH_PICTURES, 1 + int(ENOUGH_SECONDS / step)),
                          int(self.count_time / step))
         return max(1, self.ai_results.seen, enough)
 
@@ -533,18 +550,15 @@ class DetectMixin(ImageMixin):
         shorter gap needs no warm-up, even if it empties the window: a few
         pictures alone decide nothing (_least_pictures).
 
-        A gap in a warm-up does not start it again: the pictures and the time
-        so far count. With a new start each time, a camera that fails every
-        40 s would keep the detection off. Nor does a gap after a warm-up that
-        had only alarms and has not acted yet: they are evidence enough.
-        So if each picture shows the failure, gaps delay the action by one
-        warm-up at most: 20 pictures or those of 30 s.
+        A gap in a warm-up does not start it again: the time so far counts,
+        and that of the gap. With a new start each time, a camera that fails
+        every 40 s would keep the detection off. Nor does a gap after a
+        warm-up that had only alarms and has not acted yet: they are evidence
+        enough. So if each picture shows the failure, gaps delay the action by
+        one warm-up at most.
 
-        The new warm-up needs no more pictures than a full window holds: at
-        an interval of 30 s that is 4, and 20 would take 10 minutes without
-        any action. A window longer than WARM_UP_AGAIN_SECONDS counts as that
-        long. A window that never holds more than one picture is as full as
-        ever after a gap.
+        A window that never holds more than one picture is as full as ever
+        after a gap.
 
         Returns the gap in seconds when the warm-up starts again, else None.
         """
@@ -568,17 +582,12 @@ class DetectMixin(ImageMixin):
         step = max(mean, interval)
         if interrupted or mean and gap > 3 * step:
             self.interrupted_at = now
-        if (gap <= max(INIT_MIN_SECONDS, 3 * step)
+        if (gap <= max(GAP_SECONDS, 3 * step)
                 or not self._warmed_up(last)
                 or self.alarms_only and not self.criterion_met):
             return None
-        full = INIT_MIN_FRAMES
-        if interval:
-            full = min(full, int(min(self.count_time, WARM_UP_AGAIN_SECONDS)
-                                 / interval))
         self.interrupted_at = self.detect_started_at = now
         self.detect_frames, self.alarms_only = 0, True
-        self.warm_up_frames = full
         return gap
 
     def _failure_still_in_view(self, ratio, failure_ratio):
@@ -687,7 +696,7 @@ class DetectMixin(ImageMixin):
         """A detection cycle without a usable frame: the camera watch, and
         its one camera-lost notice per outage, which goes again only if no
         chat got it. ``too_large``: the size of a picture that arrived and
-        was over the daemon's memory budget."""
+        was over the memory budget for a picture."""
         self._camera_too_large = too_large is not None
         if (self._camera_watch(False, now) != "offline"
                 and not (self.camera_alerted and self._camera_untold)):
@@ -704,6 +713,12 @@ class DetectMixin(ImageMixin):
             f"⚠️ Camera lost: no frame for {int(CAMERA_OFFLINE_AFTER)} "
             "s. Print failure detection is BLIND until the camera "
             "returns.", self._camera_again, event="camera_lost")
+
+    def _too_large_picture(self, now):
+        """The size of the pictures that arrive but are too large to decode in
+        Python, or None."""
+        size, at = self._too_large
+        return size if now - at <= CAMERA_OFFLINE_AFTER else None
 
     def _camera_again(self):
         """No chat got the camera-lost notice (NotifyMixin._tell_later): the
@@ -1118,14 +1133,16 @@ class DetectMixin(ImageMixin):
             from io import BytesIO
 
             from PIL import Image
-            data = frame.data
+            data, info = frame.data, frame.info
+            # All turns together make one new picture, while the first is kept.
+            turned = bool(info.flip_h or info.flip_v or info.rotate90)
             if isinstance(data, bytes):
                 raw = Image.open(BytesIO(data))
                 image = None
                 try:
                     if raw.format != "JPEG":
                         raise ValueError("the encoded picture is not JPEG")
-                    raw.load()
+                    lowmem.load(raw, max(turned, raw.mode != "RGB"))
                     # A colour JPEG already decodes to RGB, and nothing else
                     # holds this freshly decoded image, so keep it instead of
                     # converting it into a second full-frame copy.
@@ -1136,12 +1153,15 @@ class DetectMixin(ImageMixin):
                     if image is not raw:
                         raw.close()
             else:
-                data.load()
-                image = data.convert("RGB")
-            info = frame.info
+                # Only a copy is handed out; a turn makes one.
+                lowmem.load(data, 1 + (turned and data.mode != "RGB"))
+                image = (data if turned and data.mode == "RGB"
+                         else data.convert("RGB"))
             return self.transform_image(
                 image, info.flip_h, info.flip_v, info.rotate90)
         except Exception as exc:                        # noqa: BLE001
+            if isinstance(exc, lowmem.PictureTooLarge):
+                self._too_large = exc.size, time.monotonic()
             self._note_sampler_failure(warn_state, exc)
             return None
 
@@ -1529,6 +1549,7 @@ class DetectMixin(ImageMixin):
         self.detect_started_at = None
         self.detect_frames = 0
         self.ai_results.clear()
+        self.last_alarm = None
         self.count = 0
         self.last_ratio = None
         self.criterion_met = self.notify_met = False
@@ -1608,7 +1629,8 @@ class DetectMixin(ImageMixin):
         if candidate is None:
             # Frameless cycle: report it, never fetch. The camera watch
             # turns 30 s of these into ONE chat notice.
-            self._watch_frameless_cycle(now_grab)
+            self._watch_frameless_cycle(now_grab,
+                                        self._too_large_picture(now_grab))
             # A CLOSED buffer returns None without waiting -- the
             # sampler closes it as it dies -- so make the empty cycle
             # cost the full tick either way: a dead sampler must poll
@@ -1654,7 +1676,8 @@ class DetectMixin(ImageMixin):
                                            exc)
             self._watch_judged_picture(
                 run, False, now_grab,
-                frame.size if exc.reason == "limit" else None)
+                frame.size if exc.reason == "limit"
+                else self._too_large_picture(time.monotonic()))
             return False
         except StaleContext:
             # Such a change, or a save, and the daemon knew first: it was
@@ -1718,7 +1741,6 @@ class DetectMixin(ImageMixin):
                 gap = self._restart_warm_up_after_gap(now, elapsed_time, buf)
                 if self.detect_started_at is None:
                     self.detect_started_at = now
-                    self.warm_up_frames = INIT_MIN_FRAMES
                 self.detect_frames += 1
                 previous_ratio = self.last_ratio
                 # Published in the section that checked the verdict: a
@@ -1737,6 +1759,9 @@ class DetectMixin(ImageMixin):
                     'elapsed_time': elapsed_time,
                 })
                 if alarming:
+                    self.last_alarm = JudgedPicture(
+                        epoch, frame, scores, boxes, labels, severity,
+                        percentage_area, shown, picture_to, linked)
                     self.alarm_run = max(self.alarm_run, 0) + 1
                     self.alarm_full = self.pace.full
                 else:
@@ -1765,6 +1790,8 @@ class DetectMixin(ImageMixin):
                 #    action (re-checked under action_gate).
                 new_episode = not self.criterion_met
                 new_notify = not self.notify_met
+                in_episode = (self.criterion_met or self.notify_met
+                              or self.episode_action_level > 0)
                 new_act = self._action_escalates(threshold_met,
                                                  decided_action)
         if stale is not None:
@@ -1814,6 +1841,13 @@ class DetectMixin(ImageMixin):
                 # over: their receipts must not re-arm the next one.
                 self.episode_seq += 1
             self._warn_episode_over()
+            return
+
+        if not alarming and not in_episode:
+            # Over the threshold on a normal picture: the last one of the
+            # warm-up, or the one at which old normal pictures left the
+            # window. The next picture that shows the failure decides, so it
+            # is also the one that the user gets.
             return
 
         if not new_episode and not new_notify and not new_act:
@@ -2007,6 +2041,16 @@ class DetectMixin(ImageMixin):
             if tell:
                 self._send_action_text(action_text_id, action_text, 1)
 
+        # The alert shows a failure. This picture can be a normal one when an
+        # alert that did not go out, or a picture that could not be drawn, is
+        # tried again. Then it is the newest picture with the failure, and the
+        # figures and the permission to send it are that picture's, too.
+        with self.lock:
+            last = self.last_alarm
+        if not alarming and last is not None and last.epoch == epoch:
+            (_, frame, scores, boxes, labels, severity, percentage_area,
+             shown, picture_to, linked) = last
+
         # Drawn and encoded HERE, on the notification edge, not per frame,
         # and with no lock held. No error in it may end this frame: our own
         # Pause or Stop may have been the last thing it saw, and then no
@@ -2048,10 +2092,8 @@ class DetectMixin(ImageMixin):
             # here, so its next frame tries again; notify_met below keeps
             # that frame from a second alert.
             if new_episode and not outlived and encoded_result is not None:
-                # The trigger is the sustained ratio, not this frame's own
-                # severity -- record the window state too, or a clean
-                # frame that merely happened to be current when an old
-                # frame aged out of the window reads as unexplained.
+                # The trigger is the sustained ratio, not this picture's own
+                # severity -- record the window state too.
                 self._push_evidence({
                     'time': now,
                     'image': encoded_result,
@@ -2071,8 +2113,8 @@ class DetectMixin(ImageMixin):
             send_outlived()
             return
 
-        # Notify image is always the frame that triggered this alert (None:
-        # it could not be drawn).
+        # The picture of this verdict, or the last one with the failure
+        # (None: it could not be drawn).
         notify_image = annotated
 
         # Stale already? Then skip reading the printer status. As with the

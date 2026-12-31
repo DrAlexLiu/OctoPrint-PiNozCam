@@ -10,6 +10,8 @@ export interface Registry {
   byPrinter: ReadonlyMap<string, readonly ActiveRecord[]>;
   // Every valid record (locked or active) by install id.
   byInstall: ReadonlyMap<string, InstallRecord>;
+  // Active records of a printer at the root; more than one is a conflict.
+  roots: readonly ActiveRecord[];
   invalidRecords: number;
 }
 
@@ -18,6 +20,7 @@ const cache = new WeakMap<object, Registry>();
 function build(env: object): Registry {
   const byPrinter = new Map<string, ActiveRecord[]>();
   const byInstall = new Map<string, InstallRecord>();
+  const roots: ActiveRecord[] = [];
   let invalidRecords = 0;
   for (const [name, value] of Object.entries(env)) {
     if (!name.startsWith(BINDING_PREFIX)) continue;
@@ -33,9 +36,10 @@ function build(env: object): Registry {
       const list = byPrinter.get(rec.printer) ?? [];
       list.push(rec);
       byPrinter.set(rec.printer, list);
+      if (rec.root) roots.push(rec);
     }
   }
-  return { byPrinter, byInstall, invalidRecords };
+  return { byPrinter, byInstall, roots, invalidRecords };
 }
 
 export function registry(env: object): Registry {

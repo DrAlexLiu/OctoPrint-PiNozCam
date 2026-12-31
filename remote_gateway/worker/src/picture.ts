@@ -1,6 +1,7 @@
 // The link to the picture of one alert, for a phone notification: nobody can
 // log in there, so the address carries the right itself.
 //   /__pinozcam_picture/<id>.<end>.<signature>.jpg
+// below the printer's name, or at the root (platform.ts).
 // The board signs it with its key (gateway/pictures.py), so a wrong one ends
 // here and wakes nothing. It opens this one picture until its end: a login or
 // a cookie beside it changes nothing, and the board gets no header of the

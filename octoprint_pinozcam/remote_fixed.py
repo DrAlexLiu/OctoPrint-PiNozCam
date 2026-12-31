@@ -1,15 +1,15 @@
-"""Fixed-URL remote access through the shared gateway: the backend of the
-Remote Control settings and the status chip.
+"""Fixed-URL remote access through the gateway: the backend of the Remote
+Control settings and the status chip.
 
-One Worker in the user's Cloudflare account serves every printer, each on
-its own path (/<printer>/) with its own login, password and board key
-(remote_gateway/README.md). The flows (Lock, Subdomain, Save
+Each printer has a Worker in the user's Cloudflare account, with its login,
+password and board key (remote_gateway/README.md). Printers that were set up
+before 1.1.2rc7 can share one, each on its own path (/<printer>/). The flows (Lock, Subdomain, Save
 credentials, Test, Unlock) are in gateway/control.py, the Cloudflare calls in
 gateway/cloudflare.py, and the board relay process in
 gateway/board_process.py; this mixin wires them to OctoPrint and serves the
 admin endpoints:
   GET  /remote/gateway/state        the state object the page derives everything from
-  POST /remote/gateway/lock         Lock: deploy or join the gateway (async op)
+  POST /remote/gateway/lock         Lock: deploy the gateway (async op)
   POST /remote/gateway/upgrade      this plugin's newer gateway over the deployed one (async op)
   POST /remote/gateway/subdomain    look the workers.dev subdomain up again
   POST /remote/gateway/credentials  register this printer / new login or password (async op)
@@ -18,7 +18,7 @@ admin endpoints:
   POST /remote/fixed/test           the address refuses a visitor without the
                                     password, lets the saved one through, and
                                     reaches this board's OctoPrint
-  POST /remote/fixed/usage          today's Cloudflare usage (the account's, all printers)
+  POST /remote/fixed/usage          today's Cloudflare usage of the whole account
 While this printer is registered the plugin runs the board relay from its
 run directory, <plugin data folder>/gateway/: it writes gateway.json (who
 the board is) and control.json (the switch), and the board writes
@@ -50,7 +50,7 @@ import flask
 import octoprint.plugin
 from flask import Response
 
-from .gateway import board_process
+from .gateway import board_process, machine
 from .gateway import control as gateway_control
 from .gateway.cloudflare import GatewayError, urllib_transport
 from .remote_pictures import RemotePicturesMixin
@@ -176,6 +176,10 @@ class FixedRemoteMixin(RemotePicturesMixin):
             and not self._remote_gateway().copied()
         )
 
+    def board_mark(self, mark, salt):
+        """Host.board_mark, by the rules for the gateway's identity."""
+        return machine.mark(mark, salt, machine.facts())
+
     def _remote_gateway_dir(self):
         return os.path.join(self.get_plugin_data_folder(), RUN_DIR_NAME)
 
@@ -233,7 +237,7 @@ class FixedRemoteMixin(RemotePicturesMixin):
         if (
             (message.get("op") or {}).get("kind") == "register"
             and self._settings.get_boolean(["enableRemote"])
-            and not self._settings.get(["remoteSession"])
+            and not (self._remote_published or self._remote_stopped)
             and self._remote_registered()
         ):
             self.set_remote_enabled(True, "this printer was saved on the gateway")
@@ -542,6 +546,7 @@ class FixedRemoteMixin(RemotePicturesMixin):
                 # so no caller's earlier check can be stale.
                 self._remote_stopped = True
             if not path:
+                self._remote_published = False  # no printer: nothing is on
                 self._remote_settle_halt()
                 return None
             # After a stop (disabled plugin, OctoPrint going away) no later
@@ -875,7 +880,8 @@ class FixedRemoteMixin(RemotePicturesMixin):
             # A shutdown stop from here on sets _remote_stopped again, and
             # every write below (the session, the auto-off, the switch)
             # then publishes "off".
-            if self._settings.get_boolean(["enableRemote"]):
+            # A switch that still waits for its printer waits on, without a session.
+            if self._settings.get_boolean(["enableRemote"]) and self._remote_registered():
                 with self.settings_write_lock, self.settings_exclusive():
                     with self._remote_control_lock:
                         # On from config.yaml or an earlier version: no
@@ -1080,17 +1086,9 @@ class FixedRemoteMixin(RemotePicturesMixin):
         if denied:
             return denied
         body = self._remote_body()
-        # The answer to the question about another gateway, with its ID.
-        answers = [key for key in ("separate", "join") if key in body]
-        question = body[answers[0]] if answers else None
-        if answers and (len(answers) > 1 or not isinstance(question, str)):
-            question = ""  # none that counts
         try:
             op = self._remote_gateway().start_lock(
-                str(body.get("token") or ""),
-                str(body.get("name") or ""),
-                question,
-                "join" in answers,
+                str(body.get("token") or ""), str(body.get("name") or "")
             )
         except GatewayError as exc:
             return self._remote_refused(exc)
@@ -1180,9 +1178,12 @@ class FixedRemoteMixin(RemotePicturesMixin):
         if denied:
             return denied
         try:
-            state = self._remote_gateway().resolve_copied(self._remote_body().get("choice"))
+            choice = self._remote_body().get("choice")
+            state = self._remote_gateway().resolve_copied(choice)
         except GatewayError as exc:
             return self._remote_refused(exc)
+        if choice == "new":
+            self.new_printer_id()  # for the buttons in the chats
         # The board starts (or is gone): give it the switch as it is now.
         self._remote_write_control()
         self._remote_ensure_loops()
@@ -1268,13 +1269,7 @@ class FixedRemoteMixin(RemotePicturesMixin):
         if (self._settings.get(["remoteGatewayState"]) or "unlocked") == "unlocked":
             return flask.jsonify(ok=False, message="No gateway yet: Lock it first.")
         try:
-            # One Worker serves every printer. The limits are the account's:
-            # a second gateway in it uses them, too, and is not in here.
-            return flask.jsonify(
-                ok=True,
-                scope="account",
-                **_cloudflare_usage(token, self._remote_gateway().gateway_name()),
-            )
+            return flask.jsonify(ok=True, scope="account", **_cloudflare_usage(token))
         except _CloudflareError as exc:
             return flask.jsonify(ok=False, message=str(exc))
         except Exception as exc:  # noqa: BLE001
@@ -1333,8 +1328,9 @@ def _cloudflare(token, method, path, body=None):
         raise _CloudflareError("Cloudflare answered HTTP %s" % status) from None
 
 
-def _cloudflare_usage(token, script):
-    """Today's (UTC) usage of the gateway Worker and its Durable Object."""
+def _cloudflare_usage(token):
+    """Today's (UTC) usage of the account. The free limits are the account's:
+    the gateways of all printers count, and the user's other programs."""
     accounts = _cloudflare(token, "GET", "/accounts")
     if not accounts.get("success"):
         raise _CloudflareError("The token was refused: %s" % _errors(accounts))
@@ -1346,29 +1342,25 @@ def _cloudflare_usage(token, script):
     namespaces = _cloudflare(
         token, "GET", "/accounts/%s/workers/durable_objects/namespaces" % acct
     )
-    ns = next((n["id"] for n in namespaces.get("result") or [] if n.get("script") == script), None)
-    if ns is None:
-        raise _CloudflareError("No Worker named %s in this account." % script)
+    with_objects = {n.get("script") for n in namespaces.get("result") or []}
     now = datetime.datetime.now(datetime.timezone.utc)
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     variables = {
         "acct": acct,
-        "script": script,
-        "ns": ns,
         "date": start.strftime("%Y-%m-%d"),
         "start": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "end": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     query = """
-    query($acct: String!, $script: String!, $ns: String!, $start: Time!, $end: Time!, $date: Date!) {
+    query($acct: String!, $start: Time!, $end: Time!, $date: Date!) {
       viewer { accounts(filter: {accountTag: $acct}) {
-        worker: workersInvocationsAdaptive(limit: 10, filter: {scriptName: $script, datetime_geq: $start, datetime_leq: $end}) {
-          sum { requests errors }
+        worker: workersInvocationsAdaptive(limit: 1000, filter: {datetime_geq: $start, datetime_leq: $end}) {
+          sum { requests } dimensions { scriptName }
         }
-        doInvocations: durableObjectsInvocationsAdaptiveGroups(limit: 10, filter: {namespaceId: $ns, datetime_geq: $start, datetime_leq: $end}) {
+        doInvocations: durableObjectsInvocationsAdaptiveGroups(limit: 1000, filter: {datetime_geq: $start, datetime_leq: $end}) {
           sum { requests }
         }
-        doPeriodic: durableObjectsPeriodicGroups(limit: 10, filter: {namespaceId: $ns, date: $date}) {
+        doPeriodic: durableObjectsPeriodicGroups(limit: 1000, filter: {date: $date}) {
           sum { activeTime }
         }
       } }
@@ -1378,11 +1370,16 @@ def _cloudflare_usage(token, script):
         raise _CloudflareError("Usage query refused: %s" % _errors(data))
     view = data["data"]["viewer"]["accounts"][0]
     requests = sum(g["sum"]["requests"] for g in view["worker"] or [])
+    to_objects = sum(
+        g["sum"]["requests"]
+        for g in view["worker"] or []
+        if (g.get("dimensions") or {}).get("scriptName") in with_objects
+    )
     invocations = sum(g["sum"]["requests"] for g in view["doInvocations"] or [])
     active_s = sum((g["sum"]["activeTime"] or 0) for g in view["doPeriodic"] or []) / 1e6
-    # Every inbound WebSocket message is one invocation but bills 20:1;
-    # the Worker's requests approximate the HTTP part.
-    do_requests = requests + max(invocations - requests, 0) / 20.0
+    # Every inbound WebSocket message is one invocation but bills 20:1; the
+    # requests of the Workers with objects approximate the HTTP part.
+    do_requests = to_objects + max(invocations - to_objects, 0) / 20.0
     gb_s = active_s * GB_PER_OBJECT
     return {
         "since": variables["start"],

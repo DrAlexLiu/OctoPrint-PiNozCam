@@ -14,9 +14,8 @@ import {
 } from "./api.ts";
 import type { GatewayError, GatewayState, Op, OpKind, OpStep, TestCheck, UnlockPlan } from "./api.ts";
 import {
-  GATEWAY_NAME_PROBLEMS, CHECK_LABELS, CONNECTION_LABELS, OP_TITLES, PRINTER_NAME_PROBLEMS, STEP_LABELS, TEST_LABELS, errorText,
+  CHECK_LABELS, CONNECTION_LABELS, OP_TITLES, PRINTER_NAME_PROBLEMS, STEP_LABELS, TEST_LABELS, errorText,
 } from "./texts.ts";
-import { gatewayNameProblem } from "./gatewayname.ts";
 import { normalizePrinterName, printerNameProblem } from "../../shared/names.ts";
 import { gatewayOrigin, printerAddress } from "../../shared/address.ts";
 import type { Computed, Deferred, Host, Ko, Observable, XhrLike } from "./host.ts";
@@ -34,7 +33,7 @@ const MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
 // happens. Steps the page did not see between two reads but that must have
 // passed (they come earlier in a fixed order) are shown as done.
 const STEP_ORDER: Readonly<Record<OpKind, readonly (OpStep | readonly OpStep[])[]>> = {
-  lock: ["checking_account", "checking_subdomain", ["deploying", "connecting_existing"], "verifying"],
+  lock: ["checking_account", "checking_subdomain", ["clearing"], ["deploying", "connecting_existing"], "verifying"],
   register: [["upgrading"], ["verifying"], "claiming", "writing_credentials", "waiting_for_version", "starting_board", "settling"],
   rename: [["upgrading"], ["verifying"], "claiming", "writing_credentials", "waiting_for_version", "starting_board", "settling"],
   unlock: [["freezing", "removing_printer"], "removing_worker"],
@@ -114,15 +113,7 @@ export interface RemoteMembers {
   remoteOpRunning: Computed<boolean>;
 
   // Gateway section.
-  newRemoteGatewayName: Validated<string>;
-  remoteGatewayNameFocused: Observable<boolean>;
-  remoteGatewayNameReadonly: Computed<boolean>;
-  remoteGatewayNamePreview: Computed<string>;
-  remoteOtherGateways: Computed<string[]>;
-  remoteOtherGatewayText: Computed<string>;
-  remoteOtherGatewayName: Computed<string>;
-  remoteOtherGatewayUse: (name: string) => void;
-  remoteOtherGatewayAdd: () => void;
+  remoteSharedText: Computed<string>;
   remoteShowToken: Observable<boolean>;
   remoteTokenReadonly: Computed<boolean>;
   remoteTokenPlaceholder: Computed<string>;
@@ -147,8 +138,10 @@ export interface RemoteMembers {
   remoteUpgradeClick: () => void;
   remoteUnlockPlan: Observable<UnlockPlan | null>;
   remoteUnlockPlanText: Computed<string>;
+  remoteUnlockAwayText: Computed<string>;
   remoteUnlockNeedsToken: Observable<boolean>;
   remoteUnlockBusy: Observable<boolean>;
+  remoteUnlockPrinterOffered: Computed<boolean>;
   remoteUnlockPrinter: () => void;
   remoteUnlockWorker: () => void;
   remoteUnlockAllOffered: Computed<boolean>;
@@ -402,8 +395,8 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
   self.remoteCredentialsEnabled = ko.pureComputed(() => self.remoteLocked() && (!self.remoteCopied() || gw()?.own === true));
 
   // The login's validation applies only while locked: until then its group
-  // is disabled and its drafts are not used. The printer name belongs to
-  // the gateway and may be typed before Lock (`early`).
+  // is disabled and its drafts are not used. The printer name is that of the
+  // gateway and is typed before Lock (`early`).
   function validated(read: (value: string) => string, early = false): Validated<string> {
     const obs = ko.observable("") as Validated<string>;
     obs.error = ko.pureComputed(() => (self.remoteLocked() || (early && trimmed(obs())) ? read(obs()) : ""));
@@ -429,26 +422,6 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
     if (!v) return "Password is required.";
     return PASSWORD_RE.test(v) ? "" : "Password: 6 to 64 letters and digits.";
   });
-
-  // The gateway's name is sent with Lock, never with Save: the box shows the
-  // name in use, or the last one, until the user types another before Lock.
-  self.remoteGatewayNameFocused = ko.observable(false);
-  self.newRemoteGatewayName = ko.observable("") as Validated<string>;
-  self.newRemoteGatewayName.error = ko.pureComputed(() => {
-    const name = normalizePrinterName(self.newRemoteGatewayName());
-    if (!self.remoteStateLoaded() || self.remoteGatewayNameReadonly()) return "";
-    const problem = gatewayNameProblem(name);
-    if (problem === "edge_hyphen" && self.remoteGatewayNameFocused()) return "";
-    return problem ? GATEWAY_NAME_PROBLEMS[problem] : "";
-  });
-  let shownGatewayName = "";
-  function showGatewayName(s: GatewayState, again = false): void {
-    const name = s.gateway.workerName;
-    if (again || s.gateway.state !== "unlocked" || self.newRemoteGatewayName.peek() === shownGatewayName) {
-      self.newRemoteGatewayName(name);
-    }
-    shownGatewayName = name;
-  }
 
   // The steps seen for the operation on screen, by op id.
   let seenOp = "";
@@ -491,7 +464,6 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
   function applyState(next: GatewayState, merged = false): void {
     noteOp(next.op);
     self.remoteGatewayState(next);
-    showGatewayName(next);
     // Another page unlocked this board or locked it to another gateway: the
     // question about the one before is void.
     const asked = self.remoteUnlockPlan.peek();
@@ -548,14 +520,17 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
     if (op.kind === "register" || op.kind === "rename" || op.kind === "upgrade") self.remoteUnlockNeedsToken(false);
   }
 
-  // Locked with no printer saved yet: offer a name, a login and a password,
-  // as drafts the user can change before Save.
+  // Before Lock: offer a name. Locked with no printer saved yet: offer a login
+  // and a password. The user can change these drafts.
   function prefill(s: GatewayState): void {
-    if (s.gateway.state !== "locked") return;
-    const p = s.printer;
-    if (p.state === "registered") {
-      // Read-only once registered: the box shows the name in use.
-      if (p.name && self.newRemotePrinterName.peek() !== p.name) self.newRemotePrinterName(p.name);
+    const { gateway: g, printer: p } = s, registered = p.state === "registered";
+    // Read-only then: the box shows the name in use.
+    if (g.state !== "unlocked" && (g.alone || registered) && p.name && self.newRemotePrinterName.peek() !== p.name) {
+      self.newRemotePrinterName(p.name);
+    }
+    if (g.state === "unlocked") suggest(fields.printer, p.suggested);
+    if (g.state !== "locked") return;
+    if (registered) {
       // Not while this page's own save runs: it registers what the form shows.
       if (!waiting) withdrawSuggestions();
       return;
@@ -636,6 +611,8 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
   self.remoteUnlockAllAsked = ko.observable(false);
   self.remoteUnlockPlan.subscribe(() => self.remoteUnlockAllAsked(false));
   self.remoteUnlockBusy = ko.observable(false);
+  // The last Test said that the gateway does not know this printer.
+  const testNotFound = ko.observable(false);
   self.remoteGatewayError = ko.observable("");
   const lockBusy = ko.observable(false);
 
@@ -651,14 +628,13 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
     if (g && g.state !== "unlocked") return g.tokenSaved ? "Saved" : "None saved on this board";
     return "Paste the token here";
   });
-  // Lock takes the name: from then on it is part of every address.
-  self.remoteGatewayNameReadonly = ko.pureComputed(
-    () => gw()?.state !== "unlocked" || self.remoteOpRunning() || lockBusy());
-  self.remoteGatewayNamePreview = ko.pureComputed(() => {
+  // Locked by an older PiNozCam, on a gateway that other printers can share.
+  self.remoteSharedText = ko.pureComputed(() => {
     const g = gw();
-    const name = normalizePrinterName(self.newRemoteGatewayName());
-    if (!g || g.state !== "unlocked" || g.subdomainState !== "present" || !g.subdomain || gatewayNameProblem(name)) return "";
-    return `The address of every printer will start with ${gatewayOrigin(name, g.subdomain)}`;
+    if (!g || g.state !== "locked" || g.alone) return "";
+    return `This printer is on the shared gateway "${g.workerName}", so its address ends with its name. Everything works as before. `
+      + `To give this printer an address of its own, press Unlock and then Lock. Do this at home: Unlock ends this address at once. `
+      + `The apps then need the new address.`;
   });
   self.remoteLockLabel = ko.pureComputed(() => {
     const g = gw();
@@ -746,45 +722,7 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
       });
   }
 
-  // Lock found no gateway with this name, but another one of PiNozCam: the
-  // user says which one it is. Nothing was added.
-  // It is about the account of the token that was sent, so only the page that
-  // sent it asks, and only as long as the token stays. In another page Lock
-  // asks again.
-  const sent = ko.observable<{ op: string; token: string } | null>(null);
-  const otherGateway = (): GatewayError | null => {
-    const mine = sent();
-    if (!mine || mine.op !== self.remoteGatewayState()?.op?.id || mine.token !== trimmed(self.newCloudflareApiToken())) return null;
-    const op = self.remoteGatewayState()?.op;
-    return gw()?.state === "unlocked" && op?.kind === "lock" && op.status === "failed" && op.id !== oldOp()
-      && op.error?.cls === "other_gateway" ? op.error : null;
-  };
-  self.remoteOtherGateways = ko.pureComputed(() => otherGateway()?.gateways ?? []);
-  self.remoteOtherGatewayName = ko.pureComputed(() => otherGateway()?.name ?? "");
-  self.remoteOtherGatewayText = ko.pureComputed(() => {
-    const found = self.remoteOtherGateways();
-    if (!found.length) return "";
-    return `Your account has the PiNozCam gateway${found.length > 1 ? "s" : ""} ${found.map((name) => `"${name}"`).join(", ")}, `
-      + `but none with the name "${self.remoteOtherGatewayName()}". Printers that share one gateway need the same gateway name. `
-      + `A second gateway has its own logins and updates.`;
-  });
-  self.remoteOtherGatewayUse = (name) => {
-    if (self.remoteLockDisabled.peek() || !self.remoteOtherGateways.peek().includes(name)) return;
-    const join = otherGateway()?.question ?? "";
-    self.newRemoteGatewayName(name);
-    lock({ join });
-  };
-  self.remoteOtherGatewayAdd = () => {
-    const name = self.remoteOtherGatewayName.peek();
-    if (self.remoteLockDisabled.peek() || !name) return;
-    const separate = otherGateway()?.question ?? "";
-    self.newRemoteGatewayName(name);
-    lock({ separate });
-  };
-
-  // `answer` to that question, by its ID: use a gateway that is there, or add
-  // a second one.
-  function lock(answer: { join: string } | { separate: string } | Record<string, never> = {}): void {
+  function lock(): void {
     const token = trimmed(self.newCloudflareApiToken.peek());
     if (!token && !gw()?.tokenSaved) {
       self.remoteGatewayError("Paste the Cloudflare API Token first.");
@@ -793,20 +731,13 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
     self.remoteGatewayError("");
     self.remoteSubdomainNote("");
     self.remoteSubdomainChanged(false);
-    // Typed before Lock: said now, not when the printer is saved.
-    const nameError = self.newRemoteGatewayName.error.peek() || self.newRemotePrinterName.error.peek();
-    if (nameError) {
-      self.remoteGatewayError(nameError);
+    const name = normalizePrinterName(self.newRemotePrinterName.peek()), problem = printerNameProblem(name);
+    if (problem) {
+      self.remoteGatewayError(PRINTER_NAME_PROBLEMS[problem]);
       return;
     }
     const on = switchDraft();
-    const name = normalizePrinterName(self.newRemoteGatewayName.peek());
-    const asked = self.remoteGatewayState.peek()?.op;
-    startOp(URLS.lock, { token, name, ...answer, ...on }, lockBusy, (text, e) => {
-      // Refused: the question was too old.
-      if (e?.cls === "other_gateway" && asked) oldOp(asked.id);
-      self.remoteGatewayError(text);
-    }, (op) => { sent({ op: op.id, token }); switchSaved(on); });
+    startOp(URLS.lock, { token, name, ...on }, lockBusy, (text) => self.remoteGatewayError(text), () => switchSaved(on));
   }
 
   // "Enable Remote Access" ticked but not saved yet goes with Lock, with the
@@ -892,6 +823,13 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
       return `The gateway ${worker}${where} was already removed from your Cloudflare account. `
         + `"Remove this printer only" clears the old address and login on this board. Then you can press Lock again.`;
     }
+    if (plan.canRemoveWorker && g?.alone) {
+      return `"Remove the gateway" stops the remote access of this printer and deletes its gateway ${worker}${where} from your Cloudflare account. `
+        + `The address, the login and the passkeys end with it. Lock adds a gateway again, also with another printer name. `
+        + `Then set up the apps, the passkeys and the notification devices again.`
+        + (self.remoteUnlockPrinterOffered() ? ` If PiNozCam cannot remove the gateway, press "Remove this printer only". `
+          + `An empty gateway then stays in your Cloudflare account. The next Lock with the name ${worker} uses it again.` : "");
+    }
     if (plan.canRemoveWorker) {
       return `No other printer is registered on the gateway ${worker}${where}. `
         + `"Remove the gateway" stops this printer's remote access and deletes the Worker ${worker} from your Cloudflare account. `
@@ -913,6 +851,14 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
       + `"Remove the gateway for all printers" ends remote access for every one of them.`;
   });
 
+  // The visitor came through the gateway: this page ends with Unlock.
+  self.remoteUnlockAwayText = ko.pureComputed(() => {
+    const origin = self.remoteUnlockPlan() ? gw()?.origin : "";
+    return origin && host.window?.location?.origin === origin
+      ? "You opened this page through the gateway. Unlock ends this address at once, so you cannot press Lock from here. Do this at home."
+      : "";
+  });
+
   // `plan`: the question the user answered. The plugin removes the gateway
   // only while exactly the printers of that question are on it, and this
   // printer only from the gateway of that question.
@@ -924,6 +870,16 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
       else self.remoteGatewayError(text);
     }, (op) => { removal = op.id; });
   }
+  // A printer with a gateway of its own removes the gateway, so that none stays
+  // there empty. That needs an answer of the gateway to this board. The other
+  // button does not: it is there when the gateway is gone, does not know this
+  // printer, or could not be removed.
+  self.remoteUnlockPrinterOffered = ko.pureComputed(() => {
+    const s = self.remoteGatewayState();
+    if (!s?.gateway.alone || !self.remoteUnlockPlan()?.canRemoveWorker) return true;
+    return s.gateway.state === "remove_unconfirmed" || s.connection.state === "not_found" || testNotFound()
+      || (s.op?.kind === "unlock" && s.op.status === "failed");
+  });
   self.remoteUnlockPrinter = () => {
     const plan = self.remoteUnlockPlan.peek();
     if (plan) unlock("printer", plan.planId);
@@ -1085,7 +1041,11 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
 
   // ---- HTTPS Authentication, and the printer name -----------------------
   const renameBusy = ko.observable(false);
-  self.remotePrinterNameReadonly = ko.pureComputed(() => self.remotePrinterRegistered());
+  // Lock takes the name: from then on it is part of the address.
+  self.remotePrinterNameReadonly = ko.pureComputed(() => {
+    const g = gw();
+    return self.remotePrinterRegistered() || self.remoteOpRunning() || lockBusy() || (!!g && g.alone && g.state !== "unlocked");
+  });
   // Rename has its own box: OctoPrint's Save never sends what is typed there.
   self.remoteRenaming = ko.observable(false);
   self.newRemoteRename = ko.observable("") as Validated<string>;
@@ -1095,7 +1055,7 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
     return problem ? PRINTER_NAME_PROBLEMS[problem] : "";
   });
   self.remoteRenameOffered = ko.pureComputed(
-    () => gw()?.state === "locked" && self.remotePrinterRegistered() && !self.remoteCopied() && !self.remoteRenaming());
+    () => gw()?.state === "locked" && !gw()?.alone && self.remotePrinterRegistered() && !self.remoteCopied() && !self.remoteRenaming());
   self.remoteRenamePreview = ko.pureComputed(() => {
     const name = normalizePrinterName(self.newRemoteRename());
     const origin = gw()?.origin;
@@ -1130,7 +1090,9 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
     const name = normalizePrinterName(raw);
     if (self.remotePrinterRegistered() || printerNameProblem(name)) return "";
     const exact = name !== trimmed(raw) ? `Saved as "${name}". ` : "";
-    return exact + (g && g.origin ? `The address will be ${printerAddress(g.origin, name)}` : "");
+    const known = g && g.state === "unlocked" && g.subdomainState === "present" && g.subdomain;
+    const origin = known ? gatewayOrigin(name, g.subdomain) : g?.origin;
+    return exact + (g && origin ? `The address will be ${printerAddress(origin, name, g.alone)}` : "");
   });
 
   self.remoteShowPassword = ko.observable(false);
@@ -1198,12 +1160,14 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
           return;
         }
         const checks = r.checks.map((c: TestCheck) => ({ label: CHECK_LABELS[c.id] ?? c.id, ok: c.ok, detail: c.detail }));
+        testNotFound(r.state === "not_found");
         testOutcome(r.ok, TEST_LABELS[r.state], checks);
       })
       .fail((xhr) => testOutcome(false, failText(xhr)));
   }
 
   function resetTest(): void {
+    testNotFound(false);
     self.remoteTestOk(false);
     self.remoteTestBad(false);
     self.remoteTestResult("");
@@ -1530,6 +1494,8 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
         // null: OctoPrint hides the value from this user, and an empty field
         // posted back would delete it.
         if (storedObservable(f.key)?.peek() === null && !edited(f)) continue;
+        // Before Lock the user has not said yet that this is the name.
+        if (f.key === fields.printer.key && g?.state === "unlocked" && isSuggestion(f)) continue;
         out[f.key] = f.send(f.draft());
       }
       return out;
@@ -1538,10 +1504,7 @@ export function attachRemoteSettings(vm: object, host: Host): RemoteHooks {
       for (const f of Object.values(fields) as Field<unknown>[]) f.draft(f.current.peek());
       // An empty name, login and password are offered again.
       const s = self.remoteGatewayState.peek();
-      if (s) {
-        prefill(s);
-        showGatewayName(s, true);
-      }
+      if (s) prefill(s);
     },
     onMessage(data) {
       const d = data !== null && typeof data === "object" ? (data as Record<string, unknown>) : null;

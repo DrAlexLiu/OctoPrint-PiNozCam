@@ -2,6 +2,8 @@
 
     https://<gateway>/<printer>/__pinozcam_picture/<id>.<end>.<signature>.jpg
 
+A printer with a gateway of its own has it without /<printer>.
+
 A phone notification needs an address for its picture, and nobody can log in
 there, so the address carries the right itself: it opens this one picture until
 <end> and nothing else. The plugin keeps the picture and makes the link
@@ -59,7 +61,8 @@ def link(config, ident, end):
     """The address of a kept picture. `config`: the object of gateway.json."""
     printer = config["printer"]
     signature = sign(config["boardKey"], printer, config["credVersion"], ident, end)
-    return "%s/%s%s%s.%s.%s.jpg" % (config["origin"], printer, PATH, ident, end, signature)
+    place = config["origin"] + ("" if config.get("root") else "/" + printer)
+    return "%s%s%s.%s.%s.jpg" % (place, PATH, ident, end, signature)
 
 
 class Store(object):

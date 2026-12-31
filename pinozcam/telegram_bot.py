@@ -214,7 +214,8 @@ def confirm_buttons(action, token):
 def send_draft(token, chat_id, image=None, caption=""):
     """Test unsaved credentials with an isolated non-polling client."""
     telebot = _telebot()
-    bot = telebot.TeleBot(token)
+    # It only sends: the threads for received messages would stay for ever.
+    bot = telebot.TeleBot(token, threaded=False)
     if image is not None:
         bot.send_photo(chat_id, image, caption=caption,
                        disable_notification=True)

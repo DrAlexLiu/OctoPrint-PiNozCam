@@ -1,15 +1,17 @@
-# Changes to the shared gateway
+# Changes to the gateway
 
-One Cloudflare Worker serves all printers of a user. It is in the user's own
-Cloudflare account. Every board with a token for that account can change it. The
-code is in `octoprint_pinozcam/gateway/control.py` (the steps) and
-`cloudflare.py` (the API calls).
+Each printer has a gateway of its own: one Cloudflare Worker in the user's own
+Cloudflare account. Before 1.1.2rc7 one Worker served all printers of a user, and
+such a shared gateway continues to work. Every board with a token for the account
+can change each Worker in it. The code is in
+`octoprint_pinozcam/gateway/control.py` (the steps) and `cloudflare.py` (the API
+calls).
 
 ## What PiNozCam checks before a change
 
 | Change | PiNozCam does it only if |
 | --- | --- |
-| Add the Worker | Cloudflare finds no Worker with this name, and no other PiNozCam gateway. The user can ask for a second gateway |
+| Add the Worker | Cloudflare finds no Worker with this name |
 | Update the Worker | The Worker has the marker of PiNozCam and is older than the plugin |
 | Write or delete a printer's record | It is the record of this board |
 | Delete the Worker | The list of printers is complete, this printer is in it, and it has exactly the printers that the user agreed to |
@@ -60,9 +62,20 @@ For this reason:
 
 ## The name of the gateway
 
-The gateway's name is the name of the Worker. The user enters it before **Lock**.
-The default is `pz` (`GATEWAY_NAME` in `names.py`).
+**Printer name** on the page is the name of the printer and of its Worker. The user
+enters it before **Lock**. The page suggests the name of the board.
 
+- A printer that an older version locked can have another name than its gateway.
+  The setting `remoteOwnGateway` says which way it is. **Lock** of 1.1.2rc7 or later
+  writes the install ID to it. It counts only while it is equal to `remoteInstallId`:
+  an older PiNozCam does not know the setting, and its **Lock** makes a new ID.
+- An older PiNozCam also writes the record again without `"root"`, for example with a
+  new password. The gateway then has the printer below `/<printer>`. The board follows
+  the gateway (`_follow`): when the settings are opened, when the link says
+  `identity_mismatch`, and before it writes a record.
+- A record at the root takes every path of the gateway. The board does not write one
+  while another installation is listed, unless this printer is at the root already
+  (`_keep_apart`).
 - A board finds the gateway only by its name. **Lock** writes the name to the
   setting `remoteWorkerName`.
 - The default of this setting is empty. OctoPrint does not store a value that is
@@ -75,28 +88,35 @@ The default is `pz` (`GATEWAY_NAME` in `names.py`).
 - The Worker does not know its name. Its cookies and passkeys belong to the host
   name of the address. Thus a new name needs new logins and new passkeys.
 
-If no Worker has the name, **Lock** looks at the other Workers of the account. It
-stops with `other_gateway` if one of them is a PiNozCam gateway. The page then
-asks the user. Without this question, a wrong letter in the name adds a second
-gateway.
+**Lock** stops and changes nothing if the name is in use:
 
-- The answer "add a second gateway" sends the ID of the question back. It counts
-  one time, for 10 minutes, and only for the account, the name and the gateways
-  that the question was about. If one of them changed, **Lock** asks again.
-- The answer "use this gateway" sends the ID, too. It never adds a gateway.
+- `name_used`: a PiNozCam gateway with another printer on it has the name. A
+  gateway without any printer is used again.
+- `foreign_worker`: another program has the name.
 - A first upload replaces the Worker that has the name. Thus the name is only free
   if two answers of Cloudflare say so: the settings of the Worker and the list of
   all Workers. If the list is not complete, **Lock** stops.
-- Only the page that sent **Lock** asks. In another page, or after a reload, press
-  **Lock** again.
+- `account_full`: the account has no room for one more Worker (the free plan allows
+  100). Cloudflare's codes are 10037 for Workers and 10067 for classes of Durable
+  Objects. We did not see them on a real account.
 - **Lock** stores the name and the token before it writes to Cloudflare. After a
   break, the page continues with this name in the same account.
-- Cloudflare has no lock for an account. Two boards that lock an empty account in
-  the same second with two names add two gateways. The guide says to set up one
-  printer after the other.
+- If the user enters another name after a break, **Lock** first removes what the
+  earlier one left (`_drop_left`). It uses the name, the installation ID and the key
+  that are stored. If this board is the only one on that gateway, it deletes the
+  gateway with the checks of **Unlock**. If not, or if the gateway does not answer,
+  it deletes only the record of this board. It does not touch a Worker that is not
+  ours, that is newer, or that does not list this board.
+- Cloudflare has no lock for an account. If two boards lock with the same new name in
+  the same second, the second upload replaces the first one. The first board then
+  does not find its record, and its **Lock** fails. The guide says to give each
+  printer another name.
 
-**Unlock** works in the same way. Each answer belongs to one question about one
-gateway and one registration. An old page thus cannot remove a newer registration.
+A new name is a new Worker: **Unlock**, the new name, **Lock**. **Rename** is only
+for a printer on a shared gateway.
+
+**Unlock** asks first. Each answer belongs to one question about one gateway and
+one registration. An old page thus cannot remove a newer registration.
 
 ## The version of a printer's login
 

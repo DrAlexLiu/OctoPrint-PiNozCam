@@ -66,13 +66,15 @@
       over it.
     {% endcall %}
 
-    {% call f.number(_('Black Box Length (s)'), 'newCountTime', 'help-black-box-length', min=10, max=3600) %}
+    {% call f.number(_('Black Box Duration (s)'), 'newCountTime', 'help-black-box-length', min=10, max=3600) %}
       The <strong>Black Box</strong> holds the results of the last checks. This
       setting says how many seconds it looks back. It does not record video.
       Default: 120. <strong>Sensitivity</strong> does not change it.
       <br><br>
-      ⚠️ If you change it during a print, PiNozCam starts again with an empty
-      Black Box.
+      At the start of a print PiNozCam fills it first, for 5 minutes at most.
+      Until then it does not act.
+      <br><br>
+      ⚠️ A change during a print empties the Black Box.
     {% endcall %}
 
     <div class="pinozcam-action-gap">
@@ -430,19 +432,39 @@
     {{ f.section(_('Gateway')) }}
 
     {% set control %}
-    <input type="text" id="settings-pinozcam-newRemoteGatewayName" class="input-block-level" autocomplete="off"
+    <div class="input-append pinozcam-append pinozcam-append-box">
+    <input type="text" id="settings-pinozcam-newRemotePrinterName" class="input-block-level" autocomplete="off"
            spellcheck="false" autocapitalize="none" maxlength="63"
-           data-bind="value: newRemoteGatewayName, valueUpdate: 'input', hasFocus: remoteGatewayNameFocused,
-                      attr: {readonly: remoteGatewayNameReadonly() ? 'readonly' : null,
-                             'aria-readonly': remoteGatewayNameReadonly() ? 'true' : 'false'},
-                      css: {'pinozcam-readonly': remoteGatewayNameReadonly}"/>
+           data-bind="value: newRemotePrinterName, valueUpdate: 'input', hasFocus: remotePrinterNameFocused,
+                      attr: {readonly: remotePrinterNameReadonly() ? 'readonly' : null,
+                             placeholder: remotePrinterNameHint,
+                             'aria-readonly': remotePrinterNameReadonly() ? 'true' : 'false'},
+                      css: {'pinozcam-readonly': remotePrinterNameReadonly}"/>
+    <button type="button" class="btn add-on" style="display:none;"
+            data-bind="visible: remoteRenameOffered, click: remoteRenameClick, disable: remoteOpRunning">{{ _('Rename') }}</button>
+    <div class="well well-small pinozcam-remote-confirm" data-bind="visible: remoteRenaming" style="display:none;"
+         role="group" aria-labelledby="pinozcam-rename-text">
+      <label for="settings-pinozcam-newRemoteRename">{{ _('New printer name') }}</label>
+      <input type="text" id="settings-pinozcam-newRemoteRename" class="input-block-level" autocomplete="off"
+             spellcheck="false" autocapitalize="none" maxlength="63"
+             data-bind="value: newRemoteRename, valueUpdate: 'input'"/>
+      <div class="text-error" data-bind="visible: newRemoteRename.error, text: newRemoteRename.error"></div>
+      <p id="pinozcam-rename-text">{{ _('This printer gets a new address, and the old one stops working. Enter the new address in every app, or scan the new QR code. The login name and password stay. If you opened this page through the old address, open the new one after the change.') }}</p>
+      <p data-bind="visible: remoteRenamePreview" style="display:none;">{{ _('New address:') }} <strong data-bind="text: remoteRenamePreview"></strong></p>
+      <button type="button" class="btn btn-primary" data-bind="click: remoteRenameSave, disable: remoteRenameDisabled">{{ _('Rename this printer') }}</button>
+      <button type="button" class="btn" data-bind="click: remoteRenameCancel">{{ _('Cancel') }}</button>
+    </div>
+    </div>
     {% endset %}
-    {% call f.shell(_('Gateway name'), 'help-remote-gateway-name', control, error_for='newRemoteGatewayName', field_id='settings-pinozcam-newRemoteGatewayName') %}
-      The first part of the address of every printer: <code>https://&lt;gateway name&gt;.&lt;subdomain&gt;.workers.dev/&lt;printer name&gt;</code>. Default: <code>pz</code>. Use at most 63 lowercase letters, digits and dashes. Printers that share one gateway need the same name here.
+    {% call f.shell(_('Printer name'), 'help-remote-printer', control, error_for='newRemotePrinterName', field_id='settings-pinozcam-newRemotePrinterName') %}
+      The name of this printer and of its gateway. It is the first part of the address, for example <code>https://my-printer.your-name.workers.dev</code>. The default is the name of your board. Use at most 63 lowercase letters, digits and dashes, without a dash at the start or end. Give each printer another name.
       <br><br>
-      To change it later, press <strong>Unlock</strong> on each printer, enter the new name and press <strong>Lock</strong>. Then set up the apps, the passkeys and the notification devices again.
+      To change it later, press <strong>Unlock</strong>, enter the new name and press <strong>Lock</strong>. The printer then has a new address: set up the apps, the passkeys and the notification devices again.
+      <br><br>
+      On a shared gateway of an older PiNozCam, press <strong>Rename</strong> to change the name.
     {% endcall %}
-    <p class="muted pinozcam-remote-note" data-bind="visible: remoteGatewayNamePreview, text: remoteGatewayNamePreview" style="display:none;"></p>
+    <p class="muted pinozcam-remote-note" data-bind="visible: remotePrinterNamePreview, text: remotePrinterNamePreview" style="display:none;"></p>
+    <p class="muted pinozcam-remote-note" data-bind="visible: remoteSharedText, text: remoteSharedText" style="display:none;"></p>
 
     {% set control %}
     <span class="input-append pinozcam-append">
@@ -464,9 +486,9 @@
     {% call f.shell(_('Cloudflare API Token'), 'help-remote-token', control, link='https://dash.cloudflare.com/?to=/:account/api-tokens', field_id='settings-pinozcam-newCloudflareApiToken') %}
       PiNozCam uses this token for the gateway in your Cloudflare account. Give it one permission: <strong>Developer &rarr; Workers &rarr; Admin</strong> (Editor is not enough). Only this board and Cloudflare get the token. <a href="https://pinozcam.readthedocs.io/en/latest/remote-access/#setup" target="_blank" rel="noopener noreferrer">Setup guide</a>
       <br><br>
-      <strong>Lock</strong> adds the gateway with the name above, or joins it if it is in your account already, and saves the token. It does not put this printer online. Share one gateway only between printers that you trust equally, because a browser treats them as one website.
+      <strong>Lock</strong> adds a gateway with the printer name above to your account and saves the token. It does not put this printer online.
       <br><br>
-      <strong>Unlock</strong> first asks what to remove: only this printer, or the gateway for all printers. After Unlock, the token stays in the box until you empty the box and press <strong>Save</strong>.
+      <strong>Unlock</strong> first asks, and then removes the gateway from your account. After Unlock, the token stays in the box until you empty the box and press <strong>Save</strong>.
       <br><br>
       Lock and Unlock change Cloudflare at once. <strong>Cancel</strong> in this window does not undo them.
     {% endcall %}
@@ -493,20 +515,14 @@
       {{ _('Removal not confirmed: Cloudflare did not confirm the last step. This page shows nothing as removed, and this board keeps its gateway data. Press Unlock again, or look at Workers & Pages at Cloudflare.') }}
     </div>
 
-    <div class="well well-small pinozcam-remote-note pinozcam-unlock-plan" data-bind="visible: remoteOtherGatewayName" style="display:none;"
-         role="group" aria-labelledby="pinozcam-other-gateway-text">
-      <p id="pinozcam-other-gateway-text" data-bind="text: remoteOtherGatewayText"></p>
-      <!-- ko foreach: remoteOtherGateways -->
-      <button type="button" class="btn btn-primary" data-bind="click: $parent.remoteOtherGatewayUse, disable: $parent.remoteLockDisabled">{{ _('Use') }} <span data-bind="text: $data"></span></button>
-      <!-- /ko -->
-      <button type="button" class="btn" data-bind="click: remoteOtherGatewayAdd, disable: remoteLockDisabled">{{ _('Add a second gateway:') }} <span data-bind="text: remoteOtherGatewayName"></span></button>
-    </div>
-
     <div class="well well-small pinozcam-remote-note pinozcam-unlock-plan" data-bind="visible: remoteUnlockPlan" style="display:none;"
-         role="group" aria-labelledby="pinozcam-unlock-plan-text">
+         role="group" aria-labelledby="pinozcam-unlock-away pinozcam-unlock-plan-text">
+      <p id="pinozcam-unlock-away" class="text-error" data-bind="visible: remoteUnlockAwayText, text: remoteUnlockAwayText" style="display:none;"></p>
       <p id="pinozcam-unlock-plan-text" data-bind="text: remoteUnlockPlanText"></p>
       <!-- ko ifnot: remoteUnlockAllAsked -->
+      <!-- ko if: remoteUnlockPrinterOffered -->
       <button type="button" class="btn btn-danger" data-bind="click: remoteUnlockPrinter, disable: remoteUnlockBusy">{{ _('Remove this printer only') }}</button>
+      <!-- /ko -->
       <!-- ko if: remoteUnlockPlan() && remoteUnlockPlan().canRemoveWorker -->
       <button type="button" class="btn btn-danger" data-bind="click: remoteUnlockWorker, disable: remoteUnlockBusy">{{ _('Remove the gateway') }}</button>
       <!-- /ko -->
@@ -537,42 +553,12 @@
     </span>
     {% endset %}
     {% call f.shell(_('Subdomain'), 'help-remote-subdomain', control) %}
-      The workers.dev name of your Cloudflare account is a part of the address of every printer. To set or change it, press <strong>Update &#8599;</strong> and choose a name at Cloudflare. If this page does not show the new name, press <strong>Refresh</strong>. A new name changes the address of every printer, so every app and QR code needs the new address.
+      The workers.dev name of your Cloudflare account is the second part of the address of every printer. To set or change it, press <strong>Update &#8599;</strong> and choose a name at Cloudflare. If this page does not show the new name, press <strong>Refresh</strong>. A new name changes the address of every printer, so every app and QR code needs the new address.
     {% endcall %}
     <p class="text-info pinozcam-remote-note" data-bind="visible: remoteSubdomainNote, text: remoteSubdomainNote" style="display:none;"></p>
     <p class="text-warning pinozcam-remote-note" data-bind="visible: remoteSubdomainChanged" style="display:none;">
       {{ _('The subdomain changed, so this printer has a new address. Enter the new address below in every app, or scan the new QR code.') }}
     </p>
-
-    {% set control %}
-    <div class="input-append pinozcam-append pinozcam-append-box">
-    <input type="text" id="settings-pinozcam-newRemotePrinterName" class="input-block-level" autocomplete="off"
-           spellcheck="false" autocapitalize="none" maxlength="63"
-           data-bind="value: newRemotePrinterName, valueUpdate: 'input', hasFocus: remotePrinterNameFocused,
-                      attr: {readonly: remotePrinterNameReadonly() ? 'readonly' : null,
-                             placeholder: remotePrinterNameHint,
-                             'aria-readonly': remotePrinterNameReadonly() ? 'true' : 'false'},
-                      css: {'pinozcam-readonly': remotePrinterNameReadonly}"/>
-    <button type="button" class="btn add-on" style="display:none;"
-            data-bind="visible: remoteRenameOffered, click: remoteRenameClick, disable: remoteOpRunning">{{ _('Rename') }}</button>
-    <div class="well well-small pinozcam-remote-confirm" data-bind="visible: remoteRenaming" style="display:none;"
-         role="group" aria-labelledby="pinozcam-rename-text">
-      <label for="settings-pinozcam-newRemoteRename">{{ _('New printer name') }}</label>
-      <input type="text" id="settings-pinozcam-newRemoteRename" class="input-block-level" autocomplete="off"
-             spellcheck="false" autocapitalize="none" maxlength="63"
-             data-bind="value: newRemoteRename, valueUpdate: 'input'"/>
-      <div class="text-error" data-bind="visible: newRemoteRename.error, text: newRemoteRename.error"></div>
-      <p id="pinozcam-rename-text">{{ _('This printer gets a new address, and the old one stops working. Enter the new address in every app, or scan the new QR code. The login name and password stay. If you opened this page through the old address, open the new one after the change.') }}</p>
-      <p data-bind="visible: remoteRenamePreview" style="display:none;">{{ _('New address:') }} <strong data-bind="text: remoteRenamePreview"></strong></p>
-      <button type="button" class="btn btn-primary" data-bind="click: remoteRenameSave, disable: remoteRenameDisabled">{{ _('Rename this printer') }}</button>
-      <button type="button" class="btn" data-bind="click: remoteRenameCancel">{{ _('Cancel') }}</button>
-    </div>
-    </div>
-    {% endset %}
-    {% call f.shell(_('Printer name'), 'help-remote-printer', control, error_for='newRemotePrinterName', field_id='settings-pinozcam-newRemotePrinterName') %}
-      This printer's part of the address: <code>https://&lt;gateway name&gt;.&lt;subdomain&gt;.workers.dev/&lt;printer name&gt;</code>. Use lowercase letters, digits and dashes, at most 63 characters, without a dash at the start or end. The default is the name of your board. After the first save, press <strong>Rename</strong> to change it. Every app and QR code then needs the new address.
-    {% endcall %}
-    <p class="muted pinozcam-remote-note" data-bind="visible: remotePrinterNamePreview, text: remotePrinterNamePreview" style="display:none;"></p>
 
     <div data-bind="visible: remoteVersionText" style="display:none;">
     {% set control %}
@@ -583,7 +569,7 @@
     </span>
     {% endset %}
     {% call f.shell(_('Gateway version'), 'help-remote-version', control) %}
-      The PiNozCam version of the gateway in your Cloudflare account. If it is older than this PiNozCam, <strong>Update gateway</strong> replaces it for every printer that uses it. Names, logins, passwords and addresses stay, but open pages can lose the connection for a short time. A save of a new login or password, or a rename, also updates it.
+      The PiNozCam version of the gateway in your Cloudflare account. If it is older than this PiNozCam, <strong>Update gateway</strong> replaces it. Do this on each printer. A gateway that several printers share needs it only once. Names, logins, passwords and addresses stay, but open pages can lose the connection for a short time. A save of a new login or password also updates it.
     {% endcall %}
     </div>
 
@@ -712,7 +698,7 @@
           <tr><td><strong>OctoApp</strong></td><td>Not this address. Enter the <strong>Address for browsers</strong>. OctoApp reads the login name and password from it.</td></tr>
         </tbody>
       </table>
-      In a browser, this address opens the login page of the gateway. Use it for bookmarks and passkeys. It stays the same until you rename the printer, change the subdomain or remove the printer with <strong>Unlock</strong>. <a href="https://pinozcam.readthedocs.io/en/latest/remote-access/#phone-apps" target="_blank" rel="noopener noreferrer">More about phone apps</a>
+      In a browser, this address opens the login page of the gateway. Use it for bookmarks and passkeys. It stays the same until you change the subdomain or press <strong>Unlock</strong>. <a href="https://pinozcam.readthedocs.io/en/latest/remote-access/#phone-apps" target="_blank" rel="noopener noreferrer">More about phone apps</a>
     {% endcall %}
     </fieldset>
 
@@ -759,7 +745,7 @@
     </div>
     {% endset %}
     {% call f.shell(_('Cloudflare free plan'), 'help-remote-usage', control) %}
-      This shows how much of today's free plan your gateway uses, for all its printers together. The limit is for your whole Cloudflare account. A second gateway or another program there uses the same limit and is not in these numbers. If the gateway reaches a limit, remote access can stop until the day ends at midnight UTC. The refresh button reads the values again.
+      This shows how much of today's free plan your Cloudflare account uses: the gateways of all your printers, and every other program there. If the account reaches a limit, remote access can stop until the day ends at midnight UTC. The refresh button reads the values again.
     {% endcall %}
 
     </div>

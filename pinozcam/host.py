@@ -574,6 +574,14 @@ class Host:
         """Send a live update to open pages. No page, nothing to do."""
         return None
 
+    def board_mark(self, mark: str, salt: str) -> Optional[str]:
+        """A text that tells this board from another one, to keep in the
+        settings: hashed with `salt`, without a serial number to read. `mark`
+        is the one kept so far. None when that is another board's: the
+        settings came with a copied SD card or a backup. A platform that
+        cannot tell gives `mark` back."""
+        return mark
+
     def picture_link(self, jpeg_bytes: bytes) -> Optional[str]:
         """An address that opens this one picture from anywhere, without a
         login and for a limited time, for a message that can only carry an
@@ -623,9 +631,9 @@ REQUIRED_HOOKS = (
     "data_folder",
 )
 OPTIONAL_HOOKS = (
-    "download_runtime", "instance_name", "plugin_version", "push_to_page",
-    "picture_link", "push_ready", "push_send", "runtime_roots",
-    "settings_exclusive",
+    "board_mark", "download_runtime", "instance_name", "plugin_version",
+    "push_to_page", "picture_link", "push_ready", "push_send",
+    "runtime_roots", "settings_exclusive",
 )
 
 

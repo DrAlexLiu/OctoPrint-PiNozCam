@@ -413,12 +413,26 @@
 .gauge-fill {
     height: 100%;
     width: 0;
-    background: #0088cc;
+    background: #d9534f;
     /* Slower than the 1 s poll so the bar glides rather than stepping. */
     transition: width 0.9s linear, background-color 0.3s;
 }
 
-.gauge-act  { background: #d9534f; }
+/* The countdown of the warm-up, and its time in the middle of the bar. */
+.gauge-wait { background: #5cb85c; }
+
+.gauge-clock {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 13px;
+    font-weight: bold;
+    line-height: 20px;
+    color: #222;
+    font-variant-numeric: tabular-nums;
+}
 
 .gauge-mark {
     position: absolute;

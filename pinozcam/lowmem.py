@@ -15,6 +15,20 @@ from .nozcam_backend import LOWMEM_THRESHOLD_MIB, _is_low_memory
 
 LOWMEM_FRAME_CAPACITY = 2
 LOWMEM_FRAME_HISTORY = 0
+# What the decode of one picture may take, in MiB: a quarter of the RAM
+# between these two, as in the daemon (OptionsForMemory in
+# src/common/nozcam_vision_protocol.cpp).
+MIN_DECODE_MIB = 96
+MAX_DECODE_MIB = 544
+
+
+class PictureTooLarge(OSError):
+    """This board has no memory for the pixels of this picture."""
+
+    def __init__(self, size):
+        super().__init__("the picture has %d x %d pixels, too large for the "
+                         "memory of this board" % size)
+        self.size = size
 
 
 def read_mem_total_mib():
@@ -46,3 +60,42 @@ def frame_capacity(setting, low_memory):
 def frame_history(low_memory):
     """How many superseded analysis frames FrameStore keeps."""
     return LOWMEM_FRAME_HISTORY if low_memory else HISTORY
+
+
+def decode_budget(mem_total_mib):
+    """Bytes that the decode of one picture may take."""
+    share = 0 if mem_total_mib is None else mem_total_mib / 4
+    return int(min(MAX_DECODE_MIB, max(MIN_DECODE_MIB, share)) * (1 << 20))
+
+
+def _keeps_coefficients(image):
+    """True when libjpeg needs all coefficients of this JPEG at a time: for
+    a progressive one, and when the first scan does not have all colours."""
+    if image.format not in ("JPEG", "MPO") or not image.tile:
+        return False                    # not a JPEG, or decoded already
+    if image.info.get("progressive"):
+        return True
+    # Pillow has read the file up to the end of the first scan's header.
+    colours = len(image.getbands())
+    length = 8 + 2 * colours
+    if image.fp.tell() < length:
+        return True
+    image.fp.seek(-length, 1)
+    return not image.fp.read(length).startswith(
+        bytes((0xFF, 0xDA, 0, length - 2, colours)))
+
+
+def load(image, copies=0):
+    """image.load(), or PictureTooLarge before it takes any memory.
+
+    copies: how many more pictures of this size there are at a time, when it
+    is turned or made RGB after this.
+    """
+    width, height = image.size
+    per_pixel = 4 * (1 + copies)
+    if _keeps_coefficients(image):
+        # Beside the picture: 2 bytes for each colour of a pixel at most.
+        per_pixel = max(per_pixel, 4 + 2 * len(image.getbands()))
+    if width * height * per_pixel > decode_budget(read_mem_total_mib()):
+        raise PictureTooLarge((width, height))
+    image.load()

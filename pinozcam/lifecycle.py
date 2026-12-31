@@ -201,6 +201,7 @@ class LifecycleMixin:
                         self, "measurement_epoch", 0) + 1
                     self.count = 0
                     self.ai_results.clear()
+                    self.last_alarm = None
                     self.evidence = []
                     # bump_epoch rather than clear, so a camera read that
                     # started before this print cannot land afterwards.

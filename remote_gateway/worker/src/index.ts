@@ -10,6 +10,8 @@
 //                        a browser without them gets a page (login.ts);
 //                        the link to one picture of an alert (picture.ts);
 //                        relayed by Gateway(<printer>) to its board
+// /...                   the same three without /<printer>, on the gateway of
+//                        a printer that is at the root (platform.ts)
 // /__board/<printer>/    that printer's board, WebSocket, its own key
 // /__board/<printer>/data/  the board's second WebSocket, for large bodies
 // /__pz/v2/<endpoint>    the plugin's management calls (manage.ts)
@@ -25,6 +27,7 @@ import { loginPage, loginStep, opensPage } from "./login.ts";
 import { manage, printerStub } from "./manage.ts";
 import { boardPath, parsePath, rawTarget } from "./path.ts";
 import { isPicture, pictureAnswer, pictureRefusal } from "./picture.ts";
+import { homeOf } from "./platform.ts";
 import type { ActiveRecord } from "./records.ts";
 import { registry } from "./registry.ts";
 import { CONFLICT_MSG, authRequired, badPath, noObject, notFound, redirect, text, tooManyWrong, unavailable,
@@ -49,8 +52,9 @@ function forward(request: Request, env: Env, meta: RouteMeta): Promise<Response>
 }
 
 // What a printer's object is told about the record a request was let in by.
-const versions = (rec: ActiveRecord): { credVersion: number; keyVersion?: number } =>
-  ({ credVersion: rec.credVersion, ...(rec.keyVersion ? { keyVersion: rec.keyVersion } : {}) });
+const who = (rec: ActiveRecord): { printer: string; install: string; credVersion: number; keyVersion?: number; root?: true } =>
+  ({ printer: rec.printer, install: rec.install, credVersion: rec.credVersion,
+    ...(rec.keyVersion ? { keyVersion: rec.keyVersion } : {}), ...(rec.root ? { root: true } : {}) });
 
 // Neither the login nor a cookie nor a signed camera address: 401, or 429
 // once too many wrong ones came. A request without a login counts nothing; a
@@ -64,14 +68,15 @@ async function refuse(request: Request, env: Env, rec: ActiveRecord, rest: strin
   return until > now ? tooManyWrong(until - now) : authRequired(rec.printer);
 }
 
-async function client(request: Request, env: Env, printer: string, rest: string | null,
+// A path of the printer with this name, or of the one at the root. `records`:
+// the active ones that say so.
+async function client(request: Request, env: Env, records: readonly ActiveRecord[], rest: string | null,
   query: string | null): Promise<Response> {
-  const records = registry(env).byPrinter.get(printer) ?? [];
-  if (records.length === 0) return notFound();
-  // Two installations claim this name in their records: route to neither.
+  const rec = records[0];
+  if (!rec) return notFound();
+  // Two installations claim this name, or the root, in their records: route to neither.
   if (records.length > 1) return unavailable("conflict", CONFLICT_MSG);
-  if (rest === null) return redirect(boardPath(`/${printer}/`, query));
-  const rec = records[0]!;
+  if (rest === null) return redirect(boardPath(homeOf(rec), query));
   // Another printer's credentials, even with the same login, never pass.
   const now = Math.floor(Date.now() / 1000);
   if (isPicture(rest)) return picture(request, env, rec, rest, query, now);
@@ -83,18 +88,18 @@ async function client(request: Request, env: Env, printer: string, rest: string 
   const from = gateExp ? null : addressKey(request.headers.get("CF-Connecting-IP"));
   const until = from === null ? 0 : waitsUntil(rec, from);
   if (until > now) return tooManyWrong(until - now);
-  const note = takeCounts(printer);
+  const note = takeCounts(rec.printer);
   let res: Response;
   try {
     res = await forward(request, env, {
-      kind: "client", printer, install: rec.install, ...versions(rec), path: boardPath(rest, query),
+      kind: "client", ...who(rec), path: boardPath(rest, query),
       ...(note === null ? {} : { note }), ...(from === null ? {} : { from }),
     });
   } catch {
     return noObject();
   }
   if (res.status === 101) return res;
-  if (res.headers.has(OUTDATED_HEADER)) return authRequired(printer);
+  if (res.headers.has(OUTDATED_HEADER)) return authRequired(rec.printer);
   if (from !== null && res.headers.has(WAIT_HEADER)) {
     const wait = Number(res.headers.get(WAIT_HEADER));
     remember(rec, from, wait);
@@ -123,7 +128,7 @@ async function view(request: Request, env: Env, rec: ActiveRecord, rest: string,
   let res: Response;
   try {
     res = await forward(request, env, {
-      kind: "client", printer: rec.printer, install: rec.install, ...versions(rec), path: rest, view: true,
+      kind: "client", ...who(rec), path: rest, view: true,
       ...(note === null ? {} : { note }),
     });
   } catch {
@@ -144,7 +149,7 @@ async function picture(request: Request, env: Env, rec: ActiveRecord, rest: stri
   try {
     // A new request: nothing of the client's goes along.
     return pictureAnswer(await forward(new Request(request.url, { signal: request.signal }), env, {
-      kind: "client", printer: rec.printer, install: rec.install, ...versions(rec), path: rest, picture: true,
+      kind: "client", ...who(rec), path: rest, picture: true,
     }));
   } catch {
     return noObject();
@@ -160,10 +165,9 @@ async function boardLink(request: Request, env: Env, printer: string, kind: "boa
   if (!rec || rec.state !== "active" || rec.printer !== printer || !boardKeyOk(request, rec)) {
     return text(403, "forbidden\n");
   }
-  const who = { printer, install: rec.install, ...versions(rec) };
-  if (kind === "data") return forward(request, env, { kind, ...who, ticket: request.headers.get("X-PiNozCam-Ticket") ?? "" });
+  if (kind === "data") return forward(request, env, { kind, ...who(rec), ticket: request.headers.get("X-PiNozCam-Ticket") ?? "" });
   const can = (request.headers.get(CAN_HEADER) ?? "").split(" ");
-  return forward(request, env, { kind, ...who, ...(can.includes("pictures") ? { pictures: true } : {}) });
+  return forward(request, env, { kind, ...who(rec), ...(can.includes("pictures") ? { pictures: true } : {}) });
 }
 
 export default {
@@ -175,13 +179,14 @@ export default {
     // on this computer for a test has no https, so its own address is served.
     const http = /^http:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])([^/?#]+)/i.exec(request.url);
     if (http) return redirect(`https://${http[1]}${boardPath(target.path, target.query)}`);
-    const route = parsePath(target.path);
+    const { byPrinter, roots } = registry(env), route = parsePath(target.path, roots.length > 0);
     switch (route.kind) {
       case "bad": return badPath();
       case "not_found": return notFound();
       case "board": case "data": return boardLink(request, env, route.printer, route.kind);
       case "manage": return manage(request, env, ctx, route.endpoint);
-      case "printer": return client(request, env, route.printer, route.rest, target.query);
+      case "printer": return client(request, env, byPrinter.get(route.printer) ?? [], route.rest, target.query);
+      case "root": return client(request, env, roots, route.rest, target.query);
     }
   },
 } satisfies ExportedHandler<Env>;

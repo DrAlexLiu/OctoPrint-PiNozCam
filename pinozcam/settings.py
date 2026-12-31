@@ -152,7 +152,7 @@ class SettingsMixin(SettingsStoreMixin):
                 old_custom_snapshot_url = self.custom_snapshot_url
 
                 data = self._sanitise_settings(data)
-                for key in schema.SERVER_OWNED + ("maskSignature",):
+                for key in schema.SERVER_OWNED + ("maskSignature", "printerId"):
                     data.pop(key, None)
 
                 previous_mask = self.mask_image_data
@@ -588,11 +588,36 @@ class SettingsMixin(SettingsStoreMixin):
                 _LEVELS_SET[name] = level
 
     def _ensure_printer_id(self):
-        """Mint this printer's identity once, on the first load ever.
+        """This printer's identity: made on the first load ever, and again
+        when the settings came from another board (a copied SD card, a
+        restored backup). Else both printers would answer one press of a
+        button in a Discord channel that they share."""
+        if not self.printer_id:
+            self._make_printer_id()
+            return
+        stored = self.setting_get("printerMachine") or ""
+        mark = self.board_mark(stored, self.printer_id)
+        if mark is None:
+            self._logger.warning(
+                "These settings were made on another board: this printer gets "
+                "a new identity.")
+            self._make_printer_id()
+        elif mark != stored:
+            try:
+                self._store_settings({"printerMachine": mark})
+            except HostError as exc:
+                self._logger.error("%s", exc)
 
-        Generated here and not declared as a default: a default would be the
-        same on every installation, and the id is there to tell them apart.
-        The instance creates it once, and then it stays.
+    def new_printer_id(self):
+        """The user says that this board is another printer than the one in
+        its settings, which were copied."""
+        self._make_printer_id()
+        # Its client answers for the id that it was started with.
+        self.start_channel_setup(discord=True)
+
+    def _make_printer_id(self):
+        """Generated here and not declared as a default: a default would be
+        the same on every installation, and the id is there to tell them apart.
 
         Saved immediately: if the process dies before the first settings
         save, the next start would mint a different id and every button in
@@ -601,12 +626,13 @@ class SettingsMixin(SettingsStoreMixin):
         (pinozcam/settings_store.py), so the next save of any setting
         stores it first, and a reload before then keeps it.
         """
-        if self.printer_id:
-            return
         with self.settings_write_lock, self.settings_exclusive():
             self.printer_id = (self._settings_owed.get("printerId")
                                or uuid.uuid4().hex)
             self._settings_owed["printerId"] = self.printer_id
+            mark = self.board_mark("", self.printer_id)
+            if mark != (self.setting_get("printerMachine") or ""):
+                self._settings_owed["printerMachine"] = mark
             try:
                 self._settle_owed()
                 self.settings_save()

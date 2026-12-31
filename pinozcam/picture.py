@@ -215,7 +215,8 @@ class FramePictureSink(PictureSink):
         except native_sampler.ContextRetired:
             return False
         if scored is not None:
-            # Every frame, scored; the JPEG itself is the candidate.
+            # Every frame, scored; the JPEG itself is the candidate. The daemon
+            # scores none that the camera cut off, and Pillow refuses it below.
             score, size = scored
             image = picture
         else:

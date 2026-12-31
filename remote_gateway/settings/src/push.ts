@@ -101,12 +101,12 @@ function fromApp(w: Window): boolean {
   return (w.navigator as Navigator & { standalone?: boolean }).standalone === true || w.matchMedia("(display-mode: standalone)").matches;
 }
 
-// "Add to Home Screen" on an iPhone reads the page's manifest. OctoPrint's
-// opens "/", where the gateway has nothing, and is asked for without the
-// login. Safari reads the link only then, so this costs no request. At home,
-// and on every other device, OctoPrint's stays.
+// "Add to Home Screen" on an iPhone reads the page's manifest. OctoPrint's is
+// asked for without the login, and on a shared gateway it opens "/", where
+// nothing is. Safari reads the link only then, so this costs no request. At
+// home, and on every other device, OctoPrint's stays.
 export function homeScreen(w: Window): void {
-  const at = /^https:\/\/[^/]+\.workers\.dev(\/[a-z0-9-]+\/)/.exec(w.location.href);
+  const at = /^https:\/\/[^/]+\.workers\.dev(\/(?:[a-z0-9-]+\/)?)(?:[?#]|$)/.exec(w.location.href);
   if (!at || !isApplePhone(w.navigator)) return;
   let link = w.document.querySelector('link[rel="manifest"]');
   if (!link) {
@@ -144,7 +144,7 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
   // The path of the printer, if this page is behind the gateway.
   function home(): string {
     const address = state()?.address ?? "";
-    return address && w.location.href.startsWith(address + "/") && w.isSecureContext ? new URL(address).pathname + "/" : "";
+    return address && w.location.href.startsWith(address + "/") && w.isSecureContext ? new URL(address + "/").pathname : "";
   }
   const folder = (): string => home() + "__pinozcam_push/";
   const memory = (): string => "pinozcam.push" + home();

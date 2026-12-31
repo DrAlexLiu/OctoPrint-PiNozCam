@@ -224,6 +224,8 @@ SETTINGS = (
 
     # Stable opaque instance identifier used to route shared-channel buttons.
     Setting("printerId", "printer_id", str, default="", detection=False),
+    # Salted hashes of the board that printerId was made on (Host.board_mark).
+    Setting("printerMachine", None, str, default="", strip="ends", secret=True),
 
     Setting("enableAI", "enable_AI", bool, default=True),
     # Off: the plugin's loggers and the board program of Remote Control keep
@@ -311,11 +313,8 @@ SETTINGS = (
             note="Account -> Workers Scripts -> Edit, for the one-click setup"),
     # Found by Lock from the token (server-owned, see SERVER_OWNED).
     Setting("cloudflareAccountId", None, str, default="", strip="all", secret=True),
-    # The shared gateway Worker's name: the first label of every printer's
-    # address. Stored by Lock, never posted by the page. "" until then, not
-    # the name that a new gateway gets (gateway/names.py): OctoPrint stores no
-    # value that equals its default, and the name of a gateway in use must not
-    # change with a default.
+    # The gateway Worker's name: the first label of the printer's address.
+    # Stored by Lock, never posted by the page. "" while there is none.
     Setting("remoteWorkerName", None, str, default="", strip="all", secret=True),
     # The gateway origin, https://<worker>.<subdomain>.workers.dev; set by Lock.
     Setting("remoteWorkerUrl", None, str, default="", strip="all", secret=True),
@@ -336,11 +335,14 @@ SETTINGS = (
     # where that does not work (gateway/board.py, app_settings). Only the paid
     # OctoApp opens it; the free one gets MJPEG again by itself.
     Setting("remoteOctoAppDirect", None, bool, default=False),
-    # The shared gateway. The draft printer name is the form's; everything
-    # after it is written by Lock, Save credentials and Unlock only
-    # (SERVER_OWNED).
+    # The gateway. The draft printer name is the form's; everything after it
+    # is written by Lock, Save credentials and Unlock only (SERVER_OWNED).
     Setting("remotePrinterName", None, str, default="", strip="all", secret=True,
-            note="this printer's path on the gateway, e.g. cm4 for /cm4/"),
+            note="also that of its gateway; on a shared one its path, e.g. cm4 for /cm4/"),
+    # The install ID of the Lock that gave this printer a gateway of its own.
+    # It counts while it is that of now (gateway/control.py, _alone). Empty: the
+    # printer was locked before 1.1.2rc7, on a gateway that others can share.
+    Setting("remoteOwnGateway", None, str, default="", strip="all", secret=True),
     Setting("remoteInstallId", None, str, default="", strip="all", secret=True),
     # Salted hashes of the board the identity was made on (gateway/machine.py):
     # tells a cloned SD card or a restored backup from the original.
@@ -365,14 +367,15 @@ SETTINGS = (
 
 BY_KEY = {s.key: s for s in SETTINGS}
 
-# Set by the server (remote access setup), never by the settings form: a page
-# loaded before setup would otherwise post its stale empty values back.
+# Set by the server (remote access setup, the printer's identity), never by the
+# settings form: a page loaded before would otherwise post its stale values back.
 SERVER_OWNED = (
+    "printerMachine",
     "remoteWorkerUrl", "remoteBoardKey", "remoteOnSince", "remoteSession",
     "cloudflareAccountId", "remoteWorkerName", "remoteInstallId",
     "remoteMachine", "remoteSubdomain", "remoteRegisteredPrinter",
     "remoteCredVersion", "remoteGatewayBuild", "remoteGatewayVersion",
-    "remoteGatewayState",
+    "remoteGatewayState", "remoteOwnGateway",
 )
 
 # Obsolete keys of older versions, removed from config.yaml on the next

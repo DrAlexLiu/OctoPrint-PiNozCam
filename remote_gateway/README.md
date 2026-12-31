@@ -3,12 +3,15 @@
 Source of the two generated files of PiNozCam's Remote Control. The user's
 guide is [docs/remote-access.md](../docs/remote-access.md).
 
-One Worker (default name `pz`, the user can choose another) and one `Gateway` Durable Object class in
-the user's own Cloudflare account serve every printer of that account, each
-under its own path (`https://<gateway name>.<subdomain>.workers.dev/<printer>/`) with
-its own login, password, board key and board link. The root is a generic 404.
-The link is encrypted on both legs, but not end to end: the traffic is plain
-text inside the Durable Object.
+Each printer has one Worker with one `Gateway` Durable Object class in the user's
+own Cloudflare account. The Worker has the name of the printer, and the printer is
+at the root of the address (`https://<printer name>.<subdomain>.workers.dev`), with
+its login, password, board key and board link. The link is encrypted on both legs,
+but not end to end: the traffic is plain text inside the Durable Object.
+
+Before 1.1.2rc7 one Worker served every printer of an account, each under its own
+path (`https://<gateway name>.<subdomain>.workers.dev/<printer>/`). The same Worker
+code still does this, for the printers that are there.
 
 | Files | Run on | What they do |
 |---|---|---|
@@ -20,7 +23,7 @@ The other side is Python, in `octoprint_pinozcam/gateway/`:
 
 | File | What it does |
 |---|---|
-| `board.py` | Runs on the printer's board while Remote Control is on. Keeps one WebSocket to `/__board/<printer>/` and answers it from OctoPrint and the configured cameras. A camera in the local network gets an address below the printer's path; WebRTC and HLS addresses become an MJPEG stream where there is one |
+| `board.py` | Runs on the printer's board while Remote Control is on. Keeps one WebSocket to `/__board/<printer>/` and answers it from OctoPrint and the configured cameras. A camera in the local network gets an address below that of the printer; WebRTC and HLS addresses become an MJPEG stream where there is one |
 | `board_process.py` | Starts and stops `board.py` |
 | `control.py`, `cloudflare.py` | Lock, Save, Test and Unlock: the calls to Cloudflare |
 | `records.py`, `names.py`, `machine.py` | The printers of an account, their names, and how a copied SD card is told from the original |

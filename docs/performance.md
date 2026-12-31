@@ -128,7 +128,7 @@ The small label on the tab shows the state:
 |---|---|
 | **AI not started** | No print runs. |
 | **AI starting** | The program and the model load, or **Detection Start Delay (s)** is not over. |
-| **AI warming up** | The first 20 pictures and 30 seconds, at the start of a print and after a long pause. |
+| **AI warming up** | PiNozCam fills the Black Box: at the start of a print, after a long pause and after a change of the detection settings. The bar counts the seconds down. |
 | **AI watching** | The AI works. |
 | **AI cannot start** | Read the reason below the label. |
 | **AI disabled** | **Enable AI Failure Analysis** is off. |
@@ -333,4 +333,4 @@ steps.
 | 2.4 s | 50 | 2.0% | 1 | 3 | 4 |
 
 PiNozCam never acts at a ratio of zero. To prevent an action on one picture, use a
-higher **Failure Ratio Threshold** or a longer **Black Box Length (s)**.
+higher **Failure Ratio Threshold** or a longer **Black Box Duration (s)**.

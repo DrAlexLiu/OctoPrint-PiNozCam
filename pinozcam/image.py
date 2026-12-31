@@ -32,6 +32,19 @@ def masked_image(image, mask):
 EXIF_ORIENTATION = 0x0112
 
 
+# Flip left-right, then top-bottom, then 90 degrees to the left: all in one
+# step, so that there is one more picture in the memory and not two.
+TURNS = {
+    (True, False, False): Image.FLIP_LEFT_RIGHT,
+    (False, True, False): Image.FLIP_TOP_BOTTOM,
+    (True, True, False): Image.ROTATE_180,
+    (False, False, True): Image.ROTATE_90,
+    (True, False, True): Image.TRANSPOSE,
+    (False, True, True): Image.TRANSVERSE,
+    (True, True, True): Image.ROTATE_270,
+}
+
+
 def _shown_as_decoded(picture):
     """True when a browser shows this camera JPEG as detection sees it.
 
@@ -173,12 +186,7 @@ class ImageMixin:
                     "Transformations : FlipH=%s, FlipV=%s Rotate=%s",
                     must_flip_h, must_flip_v, must_rotate)
 
-            if must_flip_h:
-                img = img.transpose(Image.FLIP_LEFT_RIGHT)
-            if must_flip_v:
-                img = img.transpose(Image.FLIP_TOP_BOTTOM)
-            if must_rotate:
-                img = img.rotate(90, expand=True)
+            img = img.transpose(TURNS[flags])
         return img
 
 

@@ -8,8 +8,6 @@ import re
 import string
 import urllib.parse
 
-# The name of a new gateway, until the user chooses another one.
-GATEWAY_NAME = "pz"
 PRINTER_NAME_MAX = 63
 RESERVED_PRINTER_NAMES = frozenset(
     (
@@ -93,13 +91,6 @@ def printer_name_problem(name):
     return None
 
 
-def gateway_name_problem(name):
-    """The same for the name of a gateway, the first part of the host name:
-    nothing of the gateway's or OctoPrint's own is beside it."""
-    problem = printer_name_problem(name)
-    return None if problem in ("reserved", "route_prefix") else problem
-
-
 def is_printer_name(name):
     return printer_name_problem(name) is None
 
@@ -118,26 +109,31 @@ def gateway_origin(worker, subdomain):
 
 
 def gateway_name(stored, origin):
-    """The name of the gateway in use, or of the last one, or of a new one.
-    1.1.2rc1 to rc3 did not store the name "pinozcam", which was the default:
-    there, only the address of the gateway in use says it."""
-    return stored or (origin or "").partition("://")[2].partition(".")[0] or GATEWAY_NAME
+    """The name of the gateway in use, or "". 1.1.2rc1 to rc3 did not store the
+    name "pinozcam", which was the default: there, only the address says it."""
+    return stored or (origin or "").partition("://")[2].partition(".")[0]
 
 
-def printer_address(origin, printer):
+def prefix(printer, root=False):
+    """In front of the printer's own paths. `root`: it is alone on its gateway,
+    at the root of the address (worker/src/platform.ts)."""
+    return "" if root else "/" + printer
+
+
+def printer_address(origin, printer, root=False):
     """The address people see and enter, without a slash at the end: phone
-    apps add their own paths ("/api/..."). A browser is sent on to
-    /<printer>/ by the Worker, with a relative redirect. Chrome and Firefox
+    apps add their own paths ("/api/..."). On a shared gateway the Worker sends
+    a browser on to /<printer>/, with a relative redirect. Chrome and Firefox
     keep a login in the address over it; WebKit drops it. The page calls
     this one "Address for apps"."""
-    return "%s/%s" % (origin, printer)
+    return origin + prefix(printer, root)
 
 
 def _uri_component(text):
     return urllib.parse.quote(text, safe=_URI_COMPONENT_SAFE)
 
 
-def app_address(origin, printer, login, password):
+def app_address(origin, printer, login, password, root=False):
     """The address with user and password percent-encoded separately, as
     encodeURIComponent does. The page calls it "Address for browsers"; only
     OctoApp takes it among the apps."""
@@ -145,8 +141,8 @@ def app_address(origin, printer, login, password):
     if scheme < 0:
         raise ValueError("origin without a scheme")
     userinfo = "%s:%s@" % (_uri_component(login), _uri_component(password))
-    return origin[: scheme + 3] + userinfo + origin[scheme + 3 :] + "/%s" % printer
+    return origin[: scheme + 3] + userinfo + origin[scheme + 3 :] + prefix(printer, root)
 
 
-def camera_alias(origin, printer, token):
-    return "%s/%s/%s/%s" % (origin, printer, WEBCAM_ALIAS_SEGMENT, token)
+def camera_alias(origin, printer, token, root=False):
+    return "%s%s/%s/%s" % (origin, prefix(printer, root), WEBCAM_ALIAS_SEGMENT, token)

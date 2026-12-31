@@ -63,6 +63,7 @@ export interface ClipboardWindow {
   isSecureContext?: boolean;
   navigator?: { clipboard?: { writeText(text: string): Promise<void> } };
   crypto?: { getRandomValues(array: Uint8Array): Uint8Array };
+  location?: { origin: string };
   addEventListener?(type: "focus", listener: () => void): void;
 }
 

@@ -117,7 +117,7 @@ devices.
 
 1. On an iPhone or iPad, first do the steps [below](#iphone-and-ipad).
 2. Open OctoPrint through its remote address, for example
-   `https://pz.your-name.workers.dev/my-printer`. Log in as an administrator of
+   `https://my-printer.your-name.workers.dev`. Log in as an administrator of
    OctoPrint.
 3. Open **Settings → PiNozCam → Monitoring & Alerts** and go to **Browser
    Notifications**.
@@ -158,8 +158,8 @@ Home Screen:
   list, and the page tells you. This happens when you block the notifications or
   delete the data of the website. Then add the device again.
 - **Mute** in Telegram or Discord also stops these notifications for this print.
-- **Unlock** ends the notifications of all devices. After **Rename** they
-  continue. On an iPhone, then delete the old icon and add the new address.
+- **Unlock** ends the notifications of all devices. Add them again after the next
+  **Lock**. On an iPhone, then also delete the old icon and add the new address.
 - With several printers, add the device on each printer.
 - A backup of OctoPrint has the list of devices in it. After you restore a backup,
   look at the list: devices that you removed later are there again.
@@ -506,6 +506,9 @@ alert before.
 - **Telegram:** use one bot for each printer. All can write into one group.
 - **Discord:** the printers can share one bot and one channel. A button only
   reaches the printer that sent the message.
+- **Discord after you copy an SD card or restore a backup on another board:** the
+  other board becomes a new printer at its first start. The buttons in older
+  messages belong to the first board.
 - **Webhook:** the printers can use the same address. The key `printer` has the
   name of the printer.
 - A typed command reaches **every** printer in the channel, also `!stop`. Use

@@ -63,7 +63,8 @@ async function probe(env: Env, rec: InstallRecord, holder: string | null): Promi
   const { loginId, newest } = await loginsOf(env, rec, claim?.owner);
   return json(200, {
     app: "pinozcam-gateway", protocol: GATEWAY_PROTOCOL, build: GATEWAY_BUILD, version: GATEWAY_VERSION,
-    install: { id: rec.install, state: rec.state, printer: rec.printer, credVersion: rec.credVersion, loginId },
+    install: { id: rec.install, state: rec.state, printer: rec.printer, credVersion: rec.credVersion, loginId,
+      ...(rec.root ? { root: true } : {}) },
     newest, claim, frozen: holder === rec.install, invalidRecords: registry(env).invalidRecords,
   });
 }
@@ -90,6 +91,15 @@ async function keyReplaced(env: Env, rec: ActiveRecord): Promise<boolean | null>
     // The runtime's own words, and only for this method: an error inside of it counts as no answer.
     return String(e).includes('does not implement the method "keyReplaced"') ? false : null;
   }
+}
+
+// Whether a printer that comes new has no place here: one at the root is alone
+// on its gateway (platform.ts). A record that came later cannot stop a new
+// password, so who has a name goes on, and a locked record gets the one it has
+// (after a restored backup: control.py, _new_key).
+function crowded(env: Env, rec: InstallRecord): boolean {
+  const others = [...registry(env).byInstall.values()].filter((r) => r !== rec);
+  return rec.state === "locked" && others.some((r) => r.root || rec.root);
 }
 
 // Compared with when the installation is not there: as much work as for one that is.
@@ -119,7 +129,9 @@ export async function manage(request: Request, env: Env, ctx: ExecutionContext, 
     if ("problem" in p) return json(400, { error: "name_invalid", problem: p.problem });
     const holder = await control(env).freezeHolder();
     if (holder !== null && holder !== rec.install) return FROZEN();
-    if (!await printerStub(env, p.printer).claim(p.printer, rec.install)) return json(409, { error: "name_taken" });
+    const printer = printerStub(env, p.printer);
+    if (crowded(env, rec) && await printer.claimOwner() !== rec.install) return json(409, { error: "name_taken", problem: "root" });
+    if (!await printer.claim(p.printer, rec.install)) return json(409, { error: "name_taken" });
     return json(200, { printer: p.printer, owner: true, newest: (await loginsOf(env, rec, false)).newest });
   }
   if (call === "POST release") {

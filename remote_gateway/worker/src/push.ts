@@ -5,12 +5,16 @@
 //   .../sw.js                                the service worker (pushpage.ts)
 //   .../manifest.webmanifest                 the web app on an iPhone's Home Screen
 //
+// A printer at the root (platform.ts) has them without /<printer>.
+//
 // The board has the list of browsers, because only an administrator of
 // OctoPrint may change it. It sends a text and the browsers it is for ({op:
 // "push"}); this object encrypts the text for each one (webpush.ts), sends it
 // to that browser's push service, and says what came of it. It keeps the key
 // pair only, and no text and no browser.
 import { PUSH_PER_MINUTE, PUSH_TIMEOUT_MS, PUSH_TO_MAX, PUSH_TTL_S } from "./constants.ts";
+import { homeOf } from "./platform.ts";
+import type { At } from "./platform.ts";
 import { manifest, serviceWorker } from "./pushpage.ts";
 import { json, notFound } from "./responses.ts";
 import type { Bytes } from "./signature.ts";
@@ -105,6 +109,9 @@ export async function pushKey(kv: Store, make: boolean): Promise<PushKey | null>
   return kv.get<PushKey>(PUSH_KEY) ?? null;
 }
 
+// Whose browsers.
+type Whose = At & { install: string };
+
 export class Push {
   // When the last messages were sent (ms). In memory only.
   private sent: number[] = [];
@@ -112,23 +119,23 @@ export class Push {
   constructor(private readonly key: (install: string, make: boolean) => Promise<PushKey | null>) {}
 
   // A request below PUSH_PATH from somebody the gateway let in.
-  async page(method: string, path: string, printer: string, install: string): Promise<Response> {
+  async page(method: string, path: string, who: Whose): Promise<Response> {
     const name = method === "GET" ? path.slice(PUSH_PATH.length).split("?", 1)[0] : "";
     if (name === "sw.js") return serviceWorker();
-    if (name === "manifest.webmanifest") return manifest(printer);
+    if (name === "manifest.webmanifest") return manifest(who);
     if (name !== "key") return notFound();
-    return json(200, { key: (await this.key(install, true))?.public });
+    return json(200, { key: (await this.key(who.install, true))?.public });
   }
 
-  async send(raw: Record<string, unknown>, printer: string, install: string): Promise<{ results: Record<string, Outcome> } | { error: string }> {
+  async send(raw: Record<string, unknown>, who: Whose): Promise<{ results: Record<string, Outcome> } | { error: string }> {
     const order = readOrder(raw), now = Date.now();
     if (!order) return { error: "malformed" };
     this.sent = this.sent.filter((t) => t > now - 60000);
     if (this.sent.length >= PUSH_PER_MINUTE) return { error: "often" };
     this.sent.push(now);
-    const words = new TextEncoder().encode(JSON.stringify({ ...order.message, url: `/${printer}/` }));
+    const words = new TextEncoder().encode(JSON.stringify({ ...order.message, url: homeOf(who) }));
     if (words.length > TEXT_MAX) return { error: "malformed" };
-    const key = await this.key(install, false);
+    const key = await this.key(who.install, false);
     const results = await Promise.all(order.to.map(async (b): Promise<[string, Outcome]> =>
       [b.id, key ? await send(b, words, key, Math.floor(now / 1000)) : "gone"]));
     return { results: Object.fromEntries(results) };

@@ -5,10 +5,13 @@
 // WWW-Authenticate. Whoever forges them gets a page, not a way in.
 //
 //   any address of the printer, no login    the page; after the login that
-//                                           address opens
+//                                           address opens, or the home page
+//                                           when it could do something
 //   /<printer>/__pinozcam_login             the page, also with a login: to
 //                                           add a passkey
 //   /<printer>/__pinozcam_login/<action>    what the page asks (POST, JSON)
+//
+// A printer at the root (platform.ts) has the same without /<printer>.
 //
 // A right answer brings the gate cookie (auth.ts), as the password does in
 // the browser's own dialog. OctoPrint's login comes after it, as always.
@@ -20,6 +23,7 @@ import { page } from "./loginpage.ts";
 import { newChallenge, readLogin, readNewPasskey, userHandle } from "./passkey.ts";
 import { ownerOf } from "./passkeystore.ts";
 import type { Owner, Problem } from "./passkeystore.ts";
+import { homeOf } from "./platform.ts";
 import type { ActiveRecord } from "./records.ts";
 import { json, waitText } from "./responses.ts";
 import { remember, waitsUntil, wrongLogin } from "./waits.ts";
@@ -38,7 +42,7 @@ export async function loginPage(request: Request, rec: ActiveRecord, now: number
   // Opened from a link on another site a browser leaves the cookie at home
   // (SameSite=Strict); the page then asks once more, from here.
   const again = request.headers.get("Sec-Fetch-Site") === "cross-site";
-  return page({ printer: rec.printer, challenge: await newChallenge(rec, "get", now), again });
+  return page({ printer: rec.printer, base: homeOf(rec), challenge: await newChallenge(rec, "get", now), again });
 }
 
 const refused = (status: number, error: string, more: Record<string, unknown> = {}): Response => json(status, { error, ...more });

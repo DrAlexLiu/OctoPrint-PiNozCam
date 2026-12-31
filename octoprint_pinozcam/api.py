@@ -406,6 +406,9 @@ class ApiMixin:
             # The warm-up is complete. A resumed print keeps its warm-up,
             # but while its run has no working backend nothing is armed.
             "armed": bool(self._armed(now) and (ai_on or not worker_on)),
+            # [seconds left, seconds in all] while the warm-up fills the
+            # Black Box; null otherwise.
+            "warmUp": self.warm_up_left(now) if ai_on else None,
             "cores": affinity["selected"],
             "totalCores": affinity["total"],
             "affinityPoolCores": affinity["pool"],

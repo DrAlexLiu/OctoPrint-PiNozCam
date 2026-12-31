@@ -36,7 +36,7 @@ export type TestState =
   | "not_registered" | "not_found" | "network" | "unknown";
 
 export const OP_STEPS = [
-  "checking_account", "checking_subdomain", "deploying", "connecting_existing", "upgrading", "verifying",
+  "checking_account", "checking_subdomain", "clearing", "deploying", "connecting_existing", "upgrading", "verifying",
   "claiming", "writing_credentials", "waiting_for_version", "starting_board", "settling", "freezing",
   "removing_printer", "removing_worker", "done",
 ] as const;
@@ -50,11 +50,6 @@ export interface GatewayError {
   retryAfter: number | null;
   field: string | null;
   problem: string | null;
-  // "other_gateway": the name that is not there yet, and the gateways that are.
-  name?: string;
-  gateways?: string[];
-  // Goes back with the answer "add a second gateway".
-  question?: string;
 }
 
 export interface Op {
@@ -72,6 +67,10 @@ export interface GatewayInfo {
   subdomain: string;
   subdomainState: SubdomainState;
   origin: string;
+  // The printer has a gateway of its own, and the gateway its name; while
+  // unlocked, the next Lock gives it one. false: it was locked before
+  // 1.1.2rc7, on a gateway that others can share.
+  alone: boolean;
   tokenSaved: boolean;
   // PiNozCam's version on the gateway ("" when the gateway does not tell) and
   // in this plugin.
@@ -164,7 +163,6 @@ export function parseError(raw: unknown): GatewayError | null {
   const cls = str(o["class"]);
   if (!cls) return null;
   const codes = Array.isArray(o["codes"]) ? o["codes"].filter((c): c is number => typeof c === "number") : [];
-  const gateways = Array.isArray(o["gateways"]) ? o["gateways"].filter((g): g is string => typeof g === "string" && g !== "") : [];
   return {
     cls,
     message: str(o["message"]),
@@ -172,7 +170,6 @@ export function parseError(raw: unknown): GatewayError | null {
     retryAfter: num(o["retryAfter"]),
     field: str(o["field"]) || null,
     problem: str(o["problem"]) || null,
-    ...(gateways.length ? { name: str(o["name"]), gateways, question: str(o["question"]) } : {}),
   };
 }
 
@@ -216,6 +213,7 @@ export function parseState(raw: unknown): GatewayState | null {
     subdomain: str(g["subdomain"]),
     subdomainState: oneOf(g["subdomainState"], ["unknown", "present", "required"], "unknown"),
     origin: httpsUrl(g["origin"]),
+    alone: g["alone"] === true,
     tokenSaved: g["tokenSaved"] === true,
     deployedVersion: str(version["deployed"]),
     bundledVersion: str(version["bundled"]),

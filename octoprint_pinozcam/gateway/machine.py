@@ -146,6 +146,14 @@ def same(stored, now):
     return bool(set(stored["macs"]) & set(now["macs"]))
 
 
+def mark(stored, salt, found):
+    """The text to keep for this board (`found`: facts()) beside an identity,
+    which is the salt; `stored` is the one kept so far. None if that is of
+    another board: the identity was copied."""
+    kept, now = parse(stored), fingerprint(found, salt)
+    return None if differs(kept, now) else dump(merged(kept, now))
+
+
 def merged(stored, now):
     """What to keep for the same board: today's facts and the adapters seen
     before (one may be missing at boot)."""

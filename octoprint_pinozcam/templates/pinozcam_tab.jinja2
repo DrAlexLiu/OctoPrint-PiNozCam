@@ -92,7 +92,7 @@
 
 
             <div class="pinozcam-gauge"
-                 title="{{ _('How many of the last pictures were alarming. When the bar reaches the mark, PiNozCam does the Action on Failure.') }}">
+                 title="{{ _('How many of the last pictures were alarming. When the bar reaches the mark, PiNozCam does the Action on Failure. While the Black Box fills, the bar is green and counts down.') }}">
                 <div class="gauge-head">
                     <span class="gauge-name">{{ _('Failure ratio') }}</span>
                     <span class="gauge-value" data-bind="text: gaugeValue">{{ _('no data yet') }}</span>
@@ -100,6 +100,7 @@
                 <div class="gauge-track" data-bind="attr: {title: gaugeLabel}">
                     <div class="gauge-fill" data-bind="style: {width: gaugeWidth}, css: gaugeClass"></div>
                     <div class="gauge-mark gauge-mark-act" data-bind="style: actMarkStyle"></div>
+                    <span class="gauge-clock" data-bind="text: gaugeClock"></span>
                 </div>
                 <div class="gauge-detail" data-bind="text: gaugeDetail"></div>
             </div>
@@ -167,6 +168,7 @@
                     <div class="evidence-meta">
                         <span data-bind="text: age"></span>{{ _('s ago') }}
                         &middot; {{ _('severity') }} <span data-bind="text: severity"></span>
+                        &middot; {{ _('failure area') }} <span data-bind="text: area"></span>
                         &middot; {{ _('alarming') }} <span data-bind="text: failureCount"></span>
                         {{ _('of') }} <span data-bind="text: windowFrames"></span> {{ _('pictures') }}
                     </div>
