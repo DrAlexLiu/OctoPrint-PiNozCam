@@ -2,10 +2,9 @@
 Control settings and the status chip.
 
 Each printer has a Worker in the user's Cloudflare account, with its login,
-password and board key (remote_gateway/README.md). Printers that were set up
-before 1.1.2rc7 can share one, each on its own path (/<printer>/). The flows (Lock, Subdomain, Save
-credentials, Test, Unlock) are in gateway/control.py, the Cloudflare calls in
-gateway/cloudflare.py, and the board relay process in
+password and board key (remote_gateway/README.md). The flows (Lock, Subdomain,
+Save credentials, Test, Unlock) are in gateway/control.py, the Cloudflare calls
+in gateway/cloudflare.py, and the board relay process in
 gateway/board_process.py; this mixin wires them to OctoPrint and serves the
 admin endpoints:
   GET  /remote/gateway/state        the state object the page derives everything from
@@ -13,7 +12,8 @@ admin endpoints:
   POST /remote/gateway/upgrade      this plugin's newer gateway over the deployed one (async op)
   POST /remote/gateway/subdomain    look the workers.dev subdomain up again
   POST /remote/gateway/credentials  register this printer / new login or password (async op)
-  POST /remote/gateway/unlock       plan, or remove this printer / the whole gateway (async op)
+  POST /remote/gateway/unlock       plan, or remove the gateway / this printer only (async op)
+  POST /remote/gateway/address      the note about a new address was read
   GET  /remote/fixed/info           address, connected clients
   POST /remote/fixed/test           the address refuses a visitor without the
                                     password, lets the saved one through, and
@@ -220,8 +220,9 @@ class FixedRemoteMixin(RemotePicturesMixin):
         return gw
 
     def _remote_board_args(self):
-        """board.py's optional arguments: OctoPrint's port and config file."""
+        """board.py's optional arguments: OctoPrint's address, port and config file."""
         args = ["--port", str(int(getattr(self, "remote_port", 5000) or 5000))]
+        args += ["--host", getattr(self, "remote_host", "127.0.0.1")]
         config = getattr(getattr(self._settings, "settings", None), "_configfile", None)
         if isinstance(config, str) and os.path.isfile(config):
             args += ["--config", config]
@@ -763,9 +764,9 @@ class FixedRemoteMixin(RemotePicturesMixin):
         self._remote_register_saved(form is None or form != self.remote_form())
 
     def _remote_register_saved(self, typed):
-        """A Save that changed the printer name, login or password while
-        locked registers them; the addresses switch only once the gateway
-        confirmed them."""
+        """A Save that changed the login or the password while locked
+        registers them; the addresses switch only once the gateway confirmed
+        them."""
         if (self._settings.get(["remoteGatewayState"]) or "unlocked") != "locked":
             return  # nothing to register on; no controller needed
         gw = self._remote_gateway()
@@ -1137,20 +1138,6 @@ class FixedRemoteMixin(RemotePicturesMixin):
         self._remote_take_switch(body, "Save this printer")
         return flask.jsonify(ok=True, op=op), 202
 
-    @octoprint.plugin.BlueprintPlugin.route("/remote/gateway/rename", methods=["POST"])
-    def remote_gateway_rename(self):
-        denied = self._remote_admin_only()
-        if denied:
-            return denied
-        body = self._remote_body()
-        try:
-            op = self._remote_gateway().start_rename(
-                str(body.get("printerName") or ""), str(body.get("token") or "")
-            )
-        except GatewayError as exc:
-            return self._remote_refused(exc)
-        return flask.jsonify(ok=True, op=op), 202
-
     @octoprint.plugin.BlueprintPlugin.route("/remote/gateway/unlock", methods=["POST"])
     def remote_gateway_unlock(self):
         denied = self._remote_admin_only()
@@ -1171,6 +1158,12 @@ class FixedRemoteMixin(RemotePicturesMixin):
                 return flask.jsonify(ok=False, error=gateway_control.public_error(exc))
             return self._remote_refused(exc)
         return flask.jsonify(ok=True, op=op), 202
+
+    @octoprint.plugin.BlueprintPlugin.route("/remote/gateway/address", methods=["POST"])
+    def remote_gateway_address(self):
+        """The user has read the page's note about a new address."""
+        denied = self._remote_admin_only()
+        return denied or flask.jsonify(self._remote_gateway().address_seen())
 
     @octoprint.plugin.BlueprintPlugin.route("/remote/gateway/copied", methods=["POST"])
     def remote_gateway_copied(self):
@@ -1259,7 +1252,7 @@ class FixedRemoteMixin(RemotePicturesMixin):
         if denied:
             return denied
         # The page asks for this when the tab is opened: the moment to see
-        # whether another board has updated the gateway.
+        # which version and which login the gateway has.
         self._remote_gateway().look()
         token = (self._settings.get(["cloudflareApiToken"]) or "").strip()
         if not token:

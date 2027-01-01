@@ -825,25 +825,6 @@
     margin-top: 6px;
     margin-bottom: 0;
 }
-/* A field with a box that opens below it. The box is as wide as the field;
-   the buttons and the info icon stay beside the field. */
-.pinozcam-row > .pinozcam-append-box {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    margin-bottom: 0;
-}
-.pinozcam-append-box ~ .pinozcam-help-icon {
-    align-self: flex-start;
-    line-height: 30px;
-}
-.pinozcam-append-box > .pinozcam-remote-confirm {
-    grid-column: 1;
-    font-size: inherit;
-    white-space: normal;
-}
-.pinozcam-remote-confirm input[type="text"] {
-    margin-bottom: 6px;
-}
 .pinozcam-remote-status {
     margin-left: 8px;
 }

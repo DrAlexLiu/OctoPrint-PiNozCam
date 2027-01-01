@@ -15,8 +15,6 @@ from octoprint.access.permissions import Permissions
 
 from pinozcam import settings_schema as schema
 
-from .gateway import names
-
 # The default Sensitivity up to 1.1.1, on every board: Medium.
 _OLD_DEFAULT_LEVEL = {"scoresThreshold": 0.87, "imgSensitivity": 0.04,
                       "failureRatio": 0.05}
@@ -40,7 +38,7 @@ class ConfigMixin:
     def get_settings_version(self):
         """1: the default Sensitivity depends on the board.
         2: Telegram and Discord are off by default.
-        3: a new gateway has another name by default."""
+        3: nothing that an update must change."""
         return 3
 
     def on_settings_migrate(self, target, current):
@@ -58,9 +56,6 @@ class ConfigMixin:
             for switch, secrets in _CHANNELS.items():
                 if switch not in stored and any(map(stored.get, secrets)):
                     self._settings.set([switch], True)
-        if stored.get("remoteWorkerUrl") and not stored.get("remoteWorkerName"):
-            self._settings.set(
-                ["remoteWorkerName"], names.gateway_name("", stored["remoteWorkerUrl"]))
 
     def _keep_sensitivity(self, stored):
         """Three values make a Sensitivity. One or two stored values mean

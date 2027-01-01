@@ -1,5 +1,5 @@
 // The Worker's bindings: the Durable Object namespace, the marker the plugin
-// reads through the management API, and one secret per installation. There is no global password, board key or user name.
+// reads through the management API, and one secret per installation.
 import type { Gateway } from "./gateway.ts";
 
 export interface Env {

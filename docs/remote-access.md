@@ -86,9 +86,19 @@ back to OctoPrint and press **Lock** again.
 
 **Look at the name in the row Subdomain.** Everybody who gets your address can
 read it. Cloudflare sometimes makes it from your e-mail address. If you want
-another name, press **Update ↗** and change it before you set up your phone. A
-later change gives every printer a new address. If the page does not show the
-new name, press **Refresh**.
+another name, press **Update ↗** and change it before you set up your phone. If
+the page does not show the new name, press **Refresh**.
+
+**If you change this name later,** every printer of this Cloudflare account gets a
+new address. The old addresses stop at once. A new address opens after a few
+minutes.
+
+Your other printers find their new addresses after some minutes. They need the saved
+API token, and remote access must be on. If a printer does not show its new address,
+open **Remote Control** there and press **Refresh**. Then, for each printer:
+
+1. Put the new address into your apps and bookmarks.
+2. Add your passkeys and the devices with browser notifications again.
 
 ### Step 4: login and password
 
@@ -105,6 +115,10 @@ This login is only for the remote address. You also need your OctoPrint login.
 1. Press **Test**.
 2. If the page asks about changes, press **Save this printer and test**.
 3. Wait 10 to 60 seconds, until all computers of Cloudflare know the printer.
+   The first address of a Cloudflare account usually needs 1 to 2 minutes. The page
+   shows the time that has passed.
+4. If the page shows **This printer has a new address**, press **Got it** when the
+   address works.
 
 The page must say **Online: the address works.** and show four check marks. If
 it shows a cross, see [When it does not work](#when-it-does-not-work).
@@ -188,12 +202,15 @@ money. PiNozCam gets nothing from them.
 
 Apps show the camera as MJPEG pictures through the gateway.
 **Video speed (fps)** is the number of pictures each second. The default is 20,
-the maximum is 30, and `0` means no limit. The view at home does not change.
+the maximum is 120, and `0` means no limit. A camera that makes fewer pictures
+stays at its own speed. The view at home does not change.
 
 | Video speed | Free video of one camera each day, for one viewer |
 |---|---|
 | 20 fps (default) | about 28 hours: all day and all night |
 | 30 fps | about 18 hours |
+| 60 fps | about 9 hours |
+| 120 fps | about 4.5 hours |
 | Direct video (WebRTC) | the video uses nothing of the daily limit |
 
 One view has no time limit. A second viewer or a second printer uses the same
@@ -340,41 +357,6 @@ it from the board:
 
 **Cancel** in the settings window does not undo a **Lock** or an **Unlock**.
 
-## A shared gateway of an older version
-
-An older PiNozCam put several printers on one gateway. The address of such a
-printer ends with its name, for example
-`https://pz.your-name.workers.dev/my-printer`. After an update of PiNozCam it
-works as before: the address, the login, the passkeys and the notifications stay.
-The settings say that the printer is on a shared gateway.
-
-**Give the printer an address of its own.** Do this at home: **Unlock** ends the old
-address at once.
-
-1. Press **Unlock**, then **Remove this printer only**. On the last printer of the
-   gateway press **Remove the gateway**.
-2. Enter the **Printer name** and press **Lock**.
-3. Do [step 5](#step-5-save-and-test) again.
-4. Give the new address to every app, or scan the new QR code.
-5. Add the passkeys and the devices with browser notifications again.
-
-**While the printer is on the shared gateway:**
-
-- **Rename**, next to the printer name, changes the last part of the address. The
-  old address stops working. Login name, password, passkeys and the devices with
-  browser notifications stay. If the gateway has a newer PiNozCam than this board,
-  update PiNozCam before you rename the printer.
-- If you restore a backup from before a rename, the printer keeps the name that it
-  has on the gateway. Open **Remote Control** in the settings one time.
-- Press **Update gateway** on one printer. This updates the gateway for all of
-  them.
-- After **Unlock** you see **Remove the gateway** only when no other printer uses
-  the gateway. **Remove the gateway for all printers** stops the remote access of
-  all of them, for example when one is broken. On each other printer then press
-  **Unlock**, **Remove this printer only**, and **Lock**.
-- A browser treats the printers of one gateway as one website. A bad plugin on one
-  printer can then use another printer where you are logged in.
-
 ## Privacy
 
 | Way | Encrypted? | Who can read it |
@@ -480,16 +462,18 @@ The board answers too slowly. Apps wait only a few seconds.
 |---|---|
 | **Configured; remote access is off** | Select **Enable Remote Access**. Perhaps **Turn off after** switched it off. |
 | **The gateway reaches this board, but OctoPrint does not answer** | OctoPrint starts or is very busy. Wait and test again. |
+| **The new address is not ready yet at Cloudflare** | Cloudflare still prepares the address. PiNozCam tries it again by itself. Wait a few minutes, then press the button again. |
+| **This board cannot reach its gateway, but its internet connection works** | Wait a few minutes, then press the button again. If the message stays, make sure that your network does not block `workers.dev`. |
 | **The gateway refused the saved login** | Press **Test** again. If the message stays, save a new password. |
 | **The gateway refused this board's key** | You see this after you restored an old backup. Press **New password**, then **Save**. |
 | **Too many wrong passwords** | Wait, or save a new password. After five different wrong passwords the gateway [makes visitors wait](#privacy). |
 | **The gateway cannot work now** | Today's [free limit](#what-it-costs) is probably used up. Look at **Daily usage**. The limit is for your whole Cloudflare account: all printers and other programs there use it together. |
-| Your browser says **Not found** | The address is wrong, or the printer is not saved yet: do [step 5](#step-5-save-and-test). On a [shared gateway](#a-shared-gateway-of-an-older-version) the printer name at the end is missing or wrong. |
+| Your browser says **Not found** | The address is wrong, or the printer is not saved yet: do [step 5](#step-5-save-and-test). |
 | **The API token lacks a permission**, or **This API token reaches more than one account** | Make a new token as in [step 2](#step-2-make-a-token), for one account only. |
 | **A Worker with this name already exists** | Your account has another program with this name. PiNozCam does not change it. Enter another **Printer name** and press **Lock** again. |
 | **Another printer in this Cloudflare account has this name** | Enter another **Printer name** and press **Lock** again. If it was this printer, for example before a new SD card, you can also delete the Worker with this name at Cloudflare and press **Lock** again. |
 | **Your Cloudflare account has no room for one more gateway** | The free plan allows 100 Workers. Delete a Worker that you do not need at Cloudflare, or use another Cloudflare account. |
-| **Another printer on this gateway already uses this name** | On a [shared gateway](#a-shared-gateway-of-an-older-version), enter another name, or rename the other printer. On a gateway of its own you can see this after **Remove this printer only**: wait 10 minutes, then press **Test** again. |
+| **Another board has this printer name on the gateway** | You can see this after **Remove this printer only**: wait 10 minutes, then press **Test** again. If the message stays, press **Unlock** and enter another **Printer name**. |
 | **Another board connected with this printer's identity** | Somebody copied the SD card, or used a backup on a second board. On the original press **This is** with its name. On the copy press **This is another printer**. If you do not know the other board, press **New password** on the original after that, then **Save**. The other board can then not connect any more. |
 | **Removal not confirmed** | Press **Unlock** again. If PiNozCam cannot remove the gateway, press **Remove this printer only**. |
 | An app never asks for a login and never connects | The app has no login. Enter the login name and the password in the login fields of the app. In OctoApp, enter the **Address for browsers**. |

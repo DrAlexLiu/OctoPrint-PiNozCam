@@ -1,18 +1,13 @@
-// PiNozCam shared gateway Worker, protocol 2: one Worker and one Gateway
-// Durable Object class for every printer of an account. NOT end-to-end
-// encrypted: TLS on both legs, plaintext inside the Durable Object.
+// PiNozCam's gateway Worker, protocol 2: one Worker for each printer. NOT
+// end-to-end encrypted: TLS on both legs, plaintext inside the Durable Object.
 //
-// /                      the generic 404: no list, no default printer
-// /<printer>             308 to /<printer>/ (method and query kept)
-// /<printer>/...         that printer's OctoPrint: HTTP Basic with its own
-//                        login and password, or its signed gate cookie, or
-//                        for one camera's page a signed address (view.ts);
-//                        a browser without them gets a page (login.ts);
-//                        the link to one picture of an alert (picture.ts);
-//                        relayed by Gateway(<printer>) to its board
-// /...                   the same three without /<printer>, on the gateway of
-//                        a printer that is at the root (platform.ts)
-// /__board/<printer>/    that printer's board, WebSocket, its own key
+// /...                   the printer's OctoPrint: HTTP Basic with the login and
+//                        password, or the signed gate cookie, or for one
+//                        camera's page a signed address (view.ts); a browser
+//                        without them gets a page (login.ts); the link to one
+//                        picture of an alert (picture.ts); relayed by
+//                        Gateway(<printer>) to its board
+// /__board/<printer>/    the printer's board, WebSocket, its own key
 // /__board/<printer>/data/  the board's second WebSocket, for large bodies
 // /__pz/v2/<endpoint>    the plugin's management calls (manage.ts)
 //
@@ -27,7 +22,6 @@ import { loginPage, loginStep, opensPage } from "./login.ts";
 import { manage, printerStub } from "./manage.ts";
 import { boardPath, parsePath, rawTarget } from "./path.ts";
 import { isPicture, pictureAnswer, pictureRefusal } from "./picture.ts";
-import { homeOf } from "./platform.ts";
 import type { ActiveRecord } from "./records.ts";
 import { registry } from "./registry.ts";
 import { CONFLICT_MSG, authRequired, badPath, noObject, notFound, redirect, text, tooManyWrong, unavailable,
@@ -52,9 +46,10 @@ function forward(request: Request, env: Env, meta: RouteMeta): Promise<Response>
 }
 
 // What a printer's object is told about the record a request was let in by.
-const who = (rec: ActiveRecord): { printer: string; install: string; credVersion: number; keyVersion?: number; root?: true } =>
+// `root`: for an object that still runs the code of before an update.
+const who = (rec: ActiveRecord): { printer: string; install: string; credVersion: number; keyVersion?: number; root: true } =>
   ({ printer: rec.printer, install: rec.install, credVersion: rec.credVersion,
-    ...(rec.keyVersion ? { keyVersion: rec.keyVersion } : {}), ...(rec.root ? { root: true } : {}) });
+    ...(rec.keyVersion ? { keyVersion: rec.keyVersion } : {}), root: true });
 
 // Neither the login nor a cookie nor a signed camera address: 401, or 429
 // once too many wrong ones came. A request without a login counts nothing; a
@@ -68,16 +63,12 @@ async function refuse(request: Request, env: Env, rec: ActiveRecord, rest: strin
   return until > now ? tooManyWrong(until - now) : authRequired(rec.printer);
 }
 
-// A path of the printer with this name, or of the one at the root. `records`:
-// the active ones that say so.
-async function client(request: Request, env: Env, records: readonly ActiveRecord[], rest: string | null,
-  query: string | null): Promise<Response> {
-  const rec = records[0];
+// A path of the printer.
+async function client(request: Request, env: Env, rest: string, query: string | null): Promise<Response> {
+  const [rec, other] = registry(env).active;
   if (!rec) return notFound();
-  // Two installations claim this name, or the root, in their records: route to neither.
-  if (records.length > 1) return unavailable("conflict", CONFLICT_MSG);
-  if (rest === null) return redirect(boardPath(homeOf(rec), query));
-  // Another printer's credentials, even with the same login, never pass.
+  // Two installations say that this is their gateway: route to neither.
+  if (other) return unavailable("conflict", CONFLICT_MSG);
   const now = Math.floor(Date.now() / 1000);
   if (isPicture(rest)) return picture(request, env, rec, rest, query, now);
   const step = await loginStep(request, env, rec, rest, now);
@@ -158,7 +149,7 @@ async function picture(request: Request, env: Env, rec: ActiveRecord, rest: stri
 
 async function boardLink(request: Request, env: Env, printer: string, kind: "board" | "data"): Promise<Response> {
   const reg = registry(env);
-  if (!reg.byPrinter.get(printer)?.length) return notFound();
+  if (!reg.active.some((rec) => rec.printer === printer)) return notFound();
   if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") return text(426, "expected websocket\n");
   if (request.headers.get("X-PiNozCam-Protocol") !== "2") return text(400, "PiNozCam: board protocol 2 required\n");
   const rec = reg.byInstall.get(request.headers.get("X-PiNozCam-Install") ?? "");
@@ -179,14 +170,13 @@ export default {
     // on this computer for a test has no https, so its own address is served.
     const http = /^http:\/\/(?!127\.0\.0\.1[:/]|localhost[:/])([^/?#]+)/i.exec(request.url);
     if (http) return redirect(`https://${http[1]}${boardPath(target.path, target.query)}`);
-    const { byPrinter, roots } = registry(env), route = parsePath(target.path, roots.length > 0);
+    const route = parsePath(target.path);
     switch (route.kind) {
       case "bad": return badPath();
       case "not_found": return notFound();
       case "board": case "data": return boardLink(request, env, route.printer, route.kind);
       case "manage": return manage(request, env, ctx, route.endpoint);
-      case "printer": return client(request, env, byPrinter.get(route.printer) ?? [], route.rest, target.query);
-      case "root": return client(request, env, roots, route.rest, target.query);
+      case "client": return client(request, env, route.path, target.query);
     }
   },
 } satisfies ExportedHandler<Env>;

@@ -1,5 +1,4 @@
-"""Installation records: what one printer's installation stores in the shared
-Worker.
+"""Installation records: what a printer's installation stores in its Worker.
 
 One secret_text binding per installation, named PZI_<install id>, holding a
 compact JSON record. The plugin builds and writes records; the Worker
@@ -28,7 +27,7 @@ except ImportError:  # loaded by its path, without the package
     _spec.loader.exec_module(_names)
 
 RECORD_VERSION = 1
-PLATFORM = "octoprint"  # the program at the root of a printer's own gateway
+PLATFORM = "octoprint"  # the program that the gateway opens
 BINDING_PREFIX = "PZI_"
 MAX_CRED_VERSION = 2**31 - 1
 LOGIN_MAX = 32
@@ -99,16 +98,9 @@ def password_problem(password):
     return None
 
 
-def _at(record, root):
-    """The record of a printer that is alone on its gateway, at the root of the
-    address (worker/src/platform.ts), says so, and which program is there. Any
-    other one has no word about it."""
-    return dict(record, root=True, platform=PLATFORM) if root else record
-
-
-def locked_record(install_id, board_key, root=False):
+def locked_record(install_id, board_key):
     """The record Lock writes: counts as an installation, routes nothing."""
-    record = {
+    return {
         "v": RECORD_VERSION,
         "install": install_id,
         "state": "locked",
@@ -119,8 +111,8 @@ def locked_record(install_id, board_key, root=False):
         "passHash": "",
         "credVersion": 0,
         "cookieKey": "",
+        "platform": PLATFORM,
     }
-    return _at(record, root)
 
 
 def active_record(
@@ -133,7 +125,6 @@ def active_record(
     salt=None,
     cookie_key=None,
     key_version=0,
-    root=False,
 ):
     """The record a saved printer has. A new salt and cookie key each time
     unless given. `key_version`: the credVersion that brought this board key,
@@ -150,10 +141,11 @@ def active_record(
         "passHash": hash_password(salt, password),
         "credVersion": cred_version,
         "cookieKey": cookie_key or new_cookie_key(),
+        "platform": PLATFORM,
     }
     if key_version:
         record["keyVersion"] = key_version
-    return _at(record, root)
+    return record
 
 
 def serialize(record):
@@ -176,8 +168,8 @@ def record_problem(name, record):
     key = record.get("boardKey")
     if not isinstance(key, str) or not _B64URL[32].match(key):
         return "board_key"
-    if "root" in record and (record["root"] is not True or record.get("platform") != PLATFORM):
-        return "root"
+    if record.get("platform", PLATFORM) != PLATFORM:
+        return "platform"
     cred = record.get("credVersion")
     if type(cred) is not int:
         return "cred_version"

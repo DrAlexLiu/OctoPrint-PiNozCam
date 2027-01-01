@@ -4,18 +4,15 @@
 // keeps the 401 it always had, because the phone apps need its
 // WWW-Authenticate. Whoever forges them gets a page, not a way in.
 //
-//   any address of the printer, no login    the page; after the login that
-//                                           address opens, or the home page
-//                                           when it could do something
-//   /<printer>/__pinozcam_login             the page, also with a login: to
-//                                           add a passkey
-//   /<printer>/__pinozcam_login/<action>    what the page asks (POST, JSON)
-//
-// A printer at the root (platform.ts) has the same without /<printer>.
+//   any address, no login          the page; after the login that address
+//                                  opens, or the home page when it could do
+//                                  something
+//   /__pinozcam_login              the page, also with a login: to add a passkey
+//   /__pinozcam_login/<action>     what the page asks (POST, JSON)
 //
 // A right answer brings the gate cookie (auth.ts), as the password does in
 // the browser's own dialog. OctoPrint's login comes after it, as always.
-import { basicMatches, boardKeyOk, gateCookieHeader } from "./auth.ts";
+import { basicMatches, gateCookieHeader } from "./auth.ts";
 import type { Env } from "./env.ts";
 import { addressKey } from "./guard.ts";
 import { printerStub } from "./manage.ts";
@@ -23,7 +20,6 @@ import { page } from "./loginpage.ts";
 import { newChallenge, readLogin, readNewPasskey, userHandle } from "./passkey.ts";
 import { ownerOf } from "./passkeystore.ts";
 import type { Owner, Problem } from "./passkeystore.ts";
-import { homeOf } from "./platform.ts";
 import type { ActiveRecord } from "./records.ts";
 import { json, waitText } from "./responses.ts";
 import { remember, waitsUntil, wrongLogin } from "./waits.ts";
@@ -42,7 +38,7 @@ export async function loginPage(request: Request, rec: ActiveRecord, now: number
   // Opened from a link on another site a browser leaves the cookie at home
   // (SameSite=Strict); the page then asks once more, from here.
   const again = request.headers.get("Sec-Fetch-Site") === "cross-site";
-  return page({ printer: rec.printer, base: homeOf(rec), challenge: await newChallenge(rec, "get", now), again });
+  return page({ printer: rec.printer, challenge: await newChallenge(rec, "get", now), again });
 }
 
 const refused = (status: number, error: string, more: Record<string, unknown> = {}): Response => json(status, { error, ...more });
@@ -68,13 +64,11 @@ interface Asked {
   from: string;
   now: number;
   body: Record<string, unknown>;
-  // The printer's own board asks (its key is there).
-  board: boolean;
 }
 
 // The password goes the way of every other login: one count of wrong ones
 // (guard.ts), and while an address waits the right one gets the same answer.
-async function password({ env, rec, who, from, now, body, board }: Asked): Promise<Response> {
+async function password({ env, rec, who, from, now, body }: Asked): Promise<Response> {
   const { login, password: word } = body;
   if (typeof login !== "string" || typeof word !== "string" || login.length + word.length > 512) return refused(400, "malformed");
   const auth = "Basic " + btoa(String.fromCharCode(...new TextEncoder().encode(`${login}:${word}`)));
@@ -94,9 +88,6 @@ async function password({ env, rec, who, from, now, body, board }: Asked): Promi
   // Whoever typed the password may add a passkey, for as long as the challenge holds.
   return letIn(rec, now, {
     challenge: await newChallenge(rec, "create", now), user: await userHandle(rec), passkeys: answer.passkeys,
-    // The board of a PiNozCam that did not keep it gets the key of its login
-    // back: with it a new printer name keeps the passkeys (control.py).
-    ...(board ? { cookieKey: rec.cookieKey } : {}),
   });
 }
 
@@ -143,6 +134,6 @@ export async function loginStep(request: Request, env: Env, rec: ActiveRecord, r
   const now = Math.floor(Date.now() / 1000);
   return action({
     env, rec, url, now, body: body as Record<string, unknown>, from: addressKey(h.get("CF-Connecting-IP")),
-    who: await ownerOf(rec, url.hostname), board: boardKeyOk(request, rec),
+    who: await ownerOf(rec, url.hostname),
   });
 }

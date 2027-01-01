@@ -1,10 +1,8 @@
-// The Gateway Durable Object (protocol 2). One instance per printer,
-// env.GATEWAY.idFromName(<printer name>): that printer's board WebSocket,
-// the client HTTP requests and app WebSockets multiplexed onto it, and the
-// claim of the printer's name. Nothing in one instance reaches another, so a
-// printer going offline, reconnecting or changing its password leaves every
-// other printer alone. One more instance, idFromName("__control"), holds the
-// removal freeze, and one for each installation its newest login, its passkeys
+// The Gateway Durable Object (protocol 2). The instance of the printer,
+// env.GATEWAY.idFromName(<printer name>): its board WebSocket, the client HTTP
+// requests and app WebSockets multiplexed onto it, and the claim of the
+// printer's name. One more instance, idFromName("__control"), holds the removal
+// freeze, and one for the installation its newest login, its passkeys
 // (passkeystore.ts) and its push key (push.ts); those never see client traffic.
 //
 // The Worker authenticates before it wakes an instance; what it routed
@@ -23,7 +21,6 @@ import type { Guard } from "./guard.ts";
 import { KIND_BINARY, KIND_BODY, KIND_TEXT, frame, parseFrame } from "./frames.ts";
 import { Logins } from "./passkeystore.ts";
 import type { Login, LoginAnswer, NewPasskey, Owner, Passkey, Problem } from "./passkeystore.ts";
-import { prefixOf } from "./platform.ts";
 import { closeCode, encode, parseFromBoard } from "./protocol.ts";
 import type { FromBoard, RequestMeta, ToBoard } from "./protocol.ts";
 import { PUSH_KEY, PUSH_PATH, Push, pushKey } from "./push.ts";
@@ -45,9 +42,9 @@ type Attachment =
   // gives credit for uploads, and each may start with so many bytes.
   // credVersion: of the record that its key was compared with. pictures: it
   // serves the pictures of alerts. data: it can open a data link, and shows
-  // this ticket for it. root: its printer is at the root (platform.ts).
+  // this ticket for it.
   | { role: "board"; gen: number; printer: string; install: string; credVersion?: number; view?: boolean; credit?: number;
-      pictures?: true; data?: string; root?: true }
+      pictures?: true; data?: string }
   | DataAttachment
   // install and credVersion: the credentials the socket was opened under.
   | { role: "app"; id: number; install: string; credVersion: number; printer: string };
@@ -321,8 +318,8 @@ export class Gateway extends DurableObject<Env> {
   // Stale: the owner has no active record for the name in the env this
   // version sees, and the grace for its record to arrive has passed.
   claimStale(c: Claim, now: number): boolean {
-    const records = registry(this.env).byPrinter.get(c.printer) ?? [];
-    return !records.some((r) => r.install === c.owner) && now - c.claimedAt > CLAIM_GRACE_S;
+    const has = registry(this.env).active.some((r) => r.printer === c.printer && r.install === c.owner);
+    return !has && now - c.claimedAt > CLAIM_GRACE_S;
   }
 
   // Whether `install` owns `printer` now (idempotent for the owner, who also
@@ -334,7 +331,7 @@ export class Gateway extends DurableObject<Env> {
     const now = nowS();
     const c = this.claimRecord();
     if (c && c.owner !== install && !this.claimStale(c, now)) return false;
-    if (c?.owner !== install && (registry(this.env).byPrinter.get(printer) ?? []).some((r) => r.install !== install)) return false;
+    if (c?.owner !== install && registry(this.env).active.some((r) => r.printer === printer && r.install !== install)) return false;
     this.ctx.storage.kv.put(CLAIM_KEY, { owner: install, claimedAt: now, printer } satisfies Claim);
     return true;
   }
@@ -343,7 +340,6 @@ export class Gateway extends DurableObject<Env> {
   release(install: string): boolean {
     if (this.claimOwner() !== install) return false;
     this.ctx.storage.kv.delete(CLAIM_KEY);
-    this.ctx.storage.kv.delete("passkeys");  // build 10 kept them here
     this.pruneBoards();
     return true;
   }
@@ -352,8 +348,8 @@ export class Gateway extends DurableObject<Env> {
   // Only used on the instance of an installation.
   private readonly logins = new Logins(this.ctx.storage.kv);
 
-  newestLogin(seen: Login | null, own?: boolean): Login | null {
-    return this.logins.newest(seen, own);
+  newestLogin(seen: Login | null): Login | null {
+    return this.logins.newest(seen);
   }
 
   passkeysOf(who: Owner): { id: string; name: string }[] {
@@ -617,8 +613,8 @@ export class Gateway extends DurableObject<Env> {
     }
     const url = new URL(request.url);
     const rm: RequestMeta = {
-      id: this.newId(), path: meta.path, headers: boardHeaders(request.headers, meta),
-      ip: request.headers.get("CF-Connecting-IP") || "", host: url.host, prefix: prefixOf(meta),
+      id: this.newId(), path: meta.path, headers: boardHeaders(request.headers),
+      ip: request.headers.get("CF-Connecting-IP") || "", host: url.host, prefix: "",
     };
     if ((request.headers.get("Upgrade") || "").toLowerCase() === "websocket") {
       // Browsers attach the Basic Auth credentials they cached for this host
@@ -667,7 +663,6 @@ export class Gateway extends DurableObject<Env> {
     // board.py drops every upstream request and socket before it dials
     // again, so whatever is open here belongs to the old connection and has
     // no producer any more: end it now rather than leave clients hanging.
-    // Other printers live in other instances and are not touched.
     if (old.length) this.endAll(502, "the board reconnected", false, 1012, "board reconnected");
     let gen = Date.now();
     for (const b of old) {
@@ -678,13 +673,13 @@ export class Gateway extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, ["board"]);
     server.serializeAttachment({
       role: "board", gen, printer: meta.printer, install: meta.install, credVersion: meta.credVersion,
-      ...(meta.pictures ? { pictures: true } : {}), ...(meta.root ? { root: true } : {}),
+      ...(meta.pictures ? { pictures: true } : {}),
     } satisfies Attachment);
     this.ctx.storage.kv.delete(OFF_KEY);
     const url = new URL(request.url);
     // Before anything else: the board checks this against its own config.
     server.send(encode({
-      op: "hello", protocol: GATEWAY_PROTOCOL, printer: meta.printer, prefix: prefixOf(meta),
+      op: "hello", protocol: GATEWAY_PROTOCOL, printer: meta.printer, prefix: "",
       origin: url.protocol + "//" + url.host, install: meta.install, credVersion: meta.credVersion,
       build: GATEWAY_BUILD,
     }));

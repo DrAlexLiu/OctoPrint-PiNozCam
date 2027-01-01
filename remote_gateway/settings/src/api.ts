@@ -11,8 +11,8 @@ export const URLS = {
   subdomain: BASE + "remote/gateway/subdomain",
   credentials: BASE + "remote/gateway/credentials",
   unlock: BASE + "remote/gateway/unlock",
-  rename: BASE + "remote/gateway/rename",
   copied: BASE + "remote/gateway/copied",
+  address: BASE + "remote/gateway/address",
   test: BASE + "remote/fixed/test",
   info: BASE + "remote/fixed/info",
   usage: BASE + "remote/fixed/usage",
@@ -25,7 +25,7 @@ export const SUBDOMAIN_DASHBOARD = "https://dash.cloudflare.com/?to=/:account/wo
 // card, a restored backup); the user says whose it is first.
 export type GatewayStateName = "unlocked" | "locked" | "remove_unconfirmed" | "copied";
 export type SubdomainState = "unknown" | "present" | "required";
-export type OpKind = "lock" | "unlock" | "register" | "rename" | "subdomain" | "upgrade";
+export type OpKind = "lock" | "unlock" | "register" | "subdomain" | "upgrade";
 export type OpStatus = "running" | "done" | "failed";
 export type PrinterState = "none" | "registered";
 export type ConnectionState =
@@ -33,7 +33,7 @@ export type ConnectionState =
   | "conflict" | "auth_failed" | "not_found" | "duplicate" | "not_registered" | "unknown";
 export type TestState =
   | "online" | "off" | "offline" | "unreachable" | "conflict" | "auth_failed" | "waiting" | "unavailable"
-  | "not_registered" | "not_found" | "network" | "unknown";
+  | "not_registered" | "not_found" | "network" | "preparing" | "unreached" | "unknown";
 
 export const OP_STEPS = [
   "checking_account", "checking_subdomain", "clearing", "deploying", "connecting_existing", "upgrading", "verifying",
@@ -61,16 +61,20 @@ export interface Op {
   started: number;
 }
 
+// The address became new so many seconds ago. Until it `works`, Cloudflare may
+// still prepare it. `changed`: another address stopped then.
+export interface NewAddress {
+  seconds: number;
+  changed: boolean;
+  works: boolean;
+}
+
 export interface GatewayInfo {
   state: GatewayStateName;
   workerName: string;
   subdomain: string;
   subdomainState: SubdomainState;
   origin: string;
-  // The printer has a gateway of its own, and the gateway its name; while
-  // unlocked, the next Lock gives it one. false: it was locked before
-  // 1.1.2rc7, on a gateway that others can share.
-  alone: boolean;
   tokenSaved: boolean;
   // PiNozCam's version on the gateway ("" when the gateway does not tell) and
   // in this plugin.
@@ -80,6 +84,8 @@ export interface GatewayInfo {
   // This board can show that the identity is its own, or the user said so: a
   // new login may then be saved also while another board has the link.
   own: boolean;
+  // Until the user has read the note about it.
+  newAddress: NewAddress | null;
 }
 
 export interface PrinterInfo {
@@ -107,17 +113,14 @@ export interface GatewayState {
 }
 
 export interface UnlockPlan {
-  // Sent back with the answer: it is about the printers of this plan only.
+  // Sent back with the answer: it is about this plan only.
   planId: string;
   // Whether this printer is on the gateway. Only then it can remove the gateway.
   listed: boolean;
   workerName: string;
-  // false: the Worker is not in the account any more (deleted at Cloudflare,
-  // or by another printer).
+  // false: the Worker is not in the account any more (deleted at Cloudflare).
   workerPresent: boolean;
-  otherInstalls: number;
   canRemoveWorker: boolean;
-  registeredPrinter: string;
 }
 
 export interface TestCheck {
@@ -177,7 +180,7 @@ export function parseOp(raw: unknown): Op | null {
   const o = obj(raw);
   if (!o) return null;
   const id = typeof o["id"] === "number" ? String(o["id"]) : str(o["id"]);
-  const kind = oneOf<OpKind | "">(o["kind"], ["lock", "unlock", "register", "rename", "subdomain", "upgrade"], "");
+  const kind = oneOf<OpKind | "">(o["kind"], ["lock", "unlock", "register", "subdomain", "upgrade"], "");
   const status = oneOf<OpStatus | "">(o["status"], ["running", "done", "failed"], "");
   if (!id || !kind || !status) return null;
   const step = oneOf<OpStep | "">(o["step"], OP_STEPS, "");
@@ -206,19 +209,19 @@ export function parseState(raw: unknown): GatewayState | null {
   const g = obj(o["gateway"]);
   const p = obj(o["printer"]) ?? {};
   if (!g) return null;
-  const version = obj(g["version"]) ?? {};
+  const version = obj(g["version"]) ?? {}, fresh = obj(g["newAddress"]);
   const gateway: GatewayInfo = {
     state: oneOf(g["state"], ["unlocked", "locked", "remove_unconfirmed", "copied"], "unlocked"),
     workerName: str(g["workerName"]),
     subdomain: str(g["subdomain"]),
     subdomainState: oneOf(g["subdomainState"], ["unknown", "present", "required"], "unknown"),
     origin: httpsUrl(g["origin"]),
-    alone: g["alone"] === true,
     tokenSaved: g["tokenSaved"] === true,
     deployedVersion: str(version["deployed"]),
     bundledVersion: str(version["bundled"]),
     outdated: g["outdated"] === true,
     own: g["own"] === true,
+    newAddress: fresh && { seconds: num(fresh["seconds"]) ?? 0, changed: fresh["changed"] === true, works: fresh["works"] === true },
   };
   const registered = p["state"] === "registered";
   const printer: PrinterInfo = {
@@ -240,23 +243,18 @@ export function parsePlan(raw: unknown): UnlockPlan | null {
   const o = obj(raw);
   const p = o && o["ok"] === true ? obj(o["plan"]) : null;
   if (!p) return null;
-  const others = num(p["otherInstalls"]);
-  if (others === null || others < 0) return null;
   return {
     planId: str(p["planId"]),
     listed: p["listed"] !== false,
     workerName: str(p["workerName"]),
     workerPresent: p["workerPresent"] !== false,
-    otherInstalls: others,
-    // Both must agree before the page offers deleting the whole Worker.
-    canRemoveWorker: p["canRemoveWorker"] === true && others === 0,
-    registeredPrinter: str(p["registeredPrinter"]),
+    canRemoveWorker: p["canRemoveWorker"] === true,
   };
 }
 
 const TEST_STATES: readonly TestState[] = [
   "online", "off", "offline", "unreachable", "conflict", "auth_failed", "waiting", "unavailable",
-  "not_registered", "not_found", "network", "unknown",
+  "not_registered", "not_found", "network", "preparing", "unreached", "unknown",
 ];
 
 export function parseTest(raw: unknown): TestResult | null {

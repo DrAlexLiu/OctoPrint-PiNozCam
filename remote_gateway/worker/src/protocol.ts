@@ -12,23 +12,23 @@
 export type HeaderPairs = [string, string][];
 
 // What the Worker tells the board about a client request or WebSocket.
-// `prefix` is "/" + the printer the Worker routed on, or "" for one at the
-// root (platform.ts), never client input; `path` is the rest of the raw path
-// plus the query.
+// `path` is the raw path plus the query. `prefix`, also in Hello: what the
+// address has before OctoPrint's own paths, and that is nothing. The board
+// compares it.
 export interface RequestMeta {
   id: number;
   path: string;
   headers: HeaderPairs;
   ip: string;
   host: string;
-  prefix: string;
+  prefix: "";
 }
 
 export interface Hello {
   op: "hello";
   protocol: number;
   printer: string;
-  prefix: string;
+  prefix: "";
   origin: string;
   install: string;
   credVersion: number;

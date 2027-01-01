@@ -17,13 +17,8 @@ remote_gateway/README.md, "Wire protocol".
 The plugin writes this board's identity to --gateway-config (origin, printer,
 install ID, board key, credential version); the board dials
 wss://<host>/__board/<printer>/ with it and serves nothing until the
-Worker's "hello" names exactly that identity. A printer with a gateway of its
-own ("root" in that file) is at the root of the address, as OctoPrint is at
-home. A gateway from before 1.1.2rc7 can have many printers, each under its own
-path: every request then carries the trusted prefix "/<printer>" the Worker
-routed on, and OctoPrint gets it as X-Script-Name and builds its own links and
-cookie paths. At the root that header is there, too, and empty. A request for
-another prefix is refused (421) without reaching OctoPrint.
+Worker's "hello" names exactly that identity. OctoPrint is at the root of the
+address, as at home.
 
 Usage: board.py --gateway-config <run dir>/gateway.json [--run-dir <run dir>]
                 [--port 5000] [--config ~/.octoprint/config.yaml] [--max-fps 20]
@@ -201,7 +196,7 @@ SWITCHED_OFF = {"op": "state", "state": "off"}
 STALL_SECONDS = 10  # camera streams: a live picture nobody looks at
 BODY_STALL_SECONDS = 60  # other responses: a slow phone may pause a download for a while
 MAX_PART_HEADERS = 16 * 1024  # a camera stream part's header block; longer means it is not one
-MAX_FPS = 60  # a larger control.json "maxFps" is ignored
+MAX_FPS = 120  # a larger control.json "maxFps" is ignored
 # The cap when control.json names none: the default of the plugin's setting (remoteMaxFps).
 DEFAULT_FPS = 20.0
 FAKE_CLIENT_IP = "192.0.2.10"  # TEST-NET-1: a remote client must never look local to OctoPrint
@@ -226,11 +221,8 @@ DROP_REQUEST = {
     "x-forwarded-proto",
     "x-forwarded-port",
     "x-forwarded-server",
+    "x-forwarded-prefix",
 }
-# OctoPrint also takes the prefix from X-Forwarded-Prefix when X-Script-Name is
-# absent. So this one of a client is dropped, too: no client can ever name the
-# prefix.
-DROP_REQUEST_PROTOCOL_2 = {"x-forwarded-prefix"}
 # OctoPrint logs a visitor in by these when it trusts a login proxy on its own
 # machine (accessControl "trustedAuthProxies", in older ones "trustRemoteUser"):
 # no password is asked for. The board is on that machine, so a client must
@@ -529,11 +521,8 @@ datalink = load_beside("datalink")  # None: large transfers stay on the board li
 #   printer: the registered printer name;
 #   install: the installation ID (32 lowercase hex);
 #   key: the board key (43 base64url characters);
-#   cred_version: the credential version the plugin last wrote;
-#   root: the printer is alone there, at the root (prefix ""), not below "/" + printer.
-Identity = collections.namedtuple(
-    "Identity", "origin printer install key cred_version root", defaults=(False,)
-)
+#   cred_version: the credential version the plugin last wrote.
+Identity = collections.namedtuple("Identity", "origin printer install key cred_version")
 _HTTPS_ORIGIN = re.compile(
     r"https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z"
 )
@@ -576,10 +565,7 @@ def parse_gateway_config(data, names=None):
         raise GatewayConfigError(
             "gateway.json: credVersion is not an integer from 0 to %d" % CRED_VERSION_MAX
         )
-    root = data.get("root", False)
-    if not isinstance(root, bool):
-        raise GatewayConfigError("gateway.json: root is not true or false")
-    return Identity(origin, printer, install, key, cred, root)
+    return Identity(origin, printer, install, key, cred)
 
 
 def read_gateway_config(path, names=None):
@@ -602,10 +588,6 @@ def board_url(identity):
     return "%s://%s/__board/%s/" % ("wss" if scheme == "https" else "ws", host, identity.printer)
 
 
-def prefix_of(identity):
-    return None if identity is None else "" if identity.root else "/" + identity.printer
-
-
 def hello_problems(hello, identity):
     """The fields of the Worker's hello that do not match `identity`, in a
     fixed order; [] when it may be served."""
@@ -615,7 +597,7 @@ def hello_problems(hello, identity):
         problems.append("protocol")
     for field, want in (
         ("printer", identity.printer),
-        ("prefix", prefix_of(identity)),
+        ("prefix", ""),  # OctoPrint is at the root of the address
         ("origin", identity.origin),
         ("install", identity.install),
     ):
@@ -672,20 +654,14 @@ def login_headers(cfg):
     return LOGIN_HEADERS.union(header_key(name) for name in named if name)
 
 
-def octoprint_headers(pairs, host, ip, prefix=None, login=LOGIN_HEADERS):
+def octoprint_headers(pairs, host, ip, login=LOGIN_HEADERS):
     """Headers for OctoPrint: the client's own, minus hop-by-hop, `login` and
     any forwarding headers it tried to supply, plus ours. OctoPrint trusts
     X-Forwarded-* from localhost and builds https://<host> URLs and cookie
-    names from them; with `prefix` (protocol 2: "/<printer>", the board's
-    own, never a client's; "" for a printer at the root) also X-Script-Name, so
-    OctoPrint serves itself under that path -- its links, redirects, static
-    files, SockJS base and cookie paths and names (session_P443_R|<printer>) --
-    by its native reverse-proxy support, with no rewriting here. The empty one
-    is sent, too: without the header OctoPrint takes the prefix of the user's
-    own proxy at home (server.reverseProxy.prefixFallback)."""
+    names from them. X-Script-Name says that it is at the root here: without the
+    header OctoPrint takes the path of the user's own proxy at home
+    (server.reverseProxy.prefixFallback)."""
     drop = DROP_REQUEST | login
-    if prefix is not None:
-        drop = drop | DROP_REQUEST_PROTOCOL_2
     out = {}
     for pair in pairs or ():
         if isinstance(pair, (list, tuple)) and len(pair) == 2 and header_key(pair[0]) not in drop:
@@ -695,31 +671,16 @@ def octoprint_headers(pairs, host, ip, prefix=None, login=LOGIN_HEADERS):
     out["X-Forwarded-Proto"] = "https"
     out["X-Scheme"] = "https"
     out["X-Forwarded-For"] = forwarded_for(ip)
-    if prefix is not None:
-        out["X-Script-Name"] = prefix
+    out["X-Script-Name"] = ""
     return out
 
 
-def with_prefix(path, prefix):
-    """`path` (from "/", possibly with a query) carrying `prefix` exactly once."""
-    if path == prefix or path.startswith((prefix + "/", prefix + "?", prefix + "#")):
-        return path
-    return prefix + path
-
-
-def scope_location(value, prefix, host):
-    """A Location from OctoPrint as the client must see it. OctoPrint
-    behind X-Script-Name already answers /<printer>/... or
-    https://<host>/<printer>/...: that passes unchanged. Only a redirect
-    that misses the prefix (a handler that ignores X-Script-Name) gets it,
-    once, and one that names the board's own local address is moved to the
-    gateway origin, so no 127.0.0.1 URL reaches a client. Relative
-    references and other hosts pass unchanged."""
-    v = value.strip()
-    if v.startswith("/") and not v.startswith("//"):
-        return with_prefix(v, prefix)
+def scope_location(value, host):
+    """A Location from OctoPrint as the client must see it: one that names the
+    board's own local address is moved to the gateway origin, so no 127.0.0.1
+    URL reaches a client. Paths and other hosts pass unchanged."""
     try:
-        parts = urllib.parse.urlsplit(v)
+        parts = urllib.parse.urlsplit(value.strip())
         hostname = (parts.hostname or "").lower()
     except ValueError:
         return value
@@ -727,43 +688,23 @@ def scope_location(value, prefix, host):
         return value
     if hostname not in LOCAL_HOSTS and parts.netloc.lower() != host.lower():
         return value
-    path = with_prefix(parts.path or "/", prefix)
-    return urllib.parse.urlunsplit(("https", host, path, parts.query, parts.fragment))
+    return urllib.parse.urlunsplit(
+        ("https", host, parts.path or "/", parts.query, parts.fragment)
+    )
 
 
-def scope_cookie(value, prefix):
-    """A Set-Cookie from OctoPrint kept to this printer's path. OctoPrint
-    behind X-Script-Name sets Path=/<printer>/ itself: that passes
-    unchanged. A Path outside the prefix (one that would reach every
-    printer on the shared origin) becomes "<prefix>/", and a Domain is
-    dropped (host-only). No Path stays as it is: the browser's default is
-    the request's directory, inside the prefix."""
-    pieces = value.split(";")
-    out = [pieces[0]]
-    for attr in pieces[1:]:
-        name, _, val = attr.partition("=")
-        low = name.strip().lower()
-        if low == "domain":
-            continue
-        if low == "path":
-            path = val.strip()
-            if not (path == prefix or path.startswith(prefix + "/")):
-                attr = " Path=%s/" % prefix
-        out.append(attr)
-    return ";".join(out)
+def scope_cookie(value):
+    """A Set-Cookie from OctoPrint, for this address only: without a Domain."""
+    first, *attrs = value.split(";")
+    return ";".join(
+        [first] + [a for a in attrs if a.partition("=")[0].strip().lower() != "domain"]
+    )
 
 
-def scope_response_headers(pairs, prefix, host):
-    """Response header pairs with Location and Set-Cookie kept to the prefix."""
-    out = []
-    for k, v in pairs:
-        low = k.lower()
-        if low == "location":
-            v = scope_location(v, prefix, host)
-        elif low == "set-cookie":
-            v = scope_cookie(v, prefix)
-        out.append([k, v])
-    return out
+def scope_response_headers(pairs, host):
+    """Response header pairs with Location and Set-Cookie for this address."""
+    scoped = {"location": lambda v: scope_location(v, host), "set-cookie": scope_cookie}
+    return [[k, scoped.get(k.lower(), str)(v)] for k, v in pairs]
 
 
 # Content types a relative or derived camera alias may pass on (see
@@ -772,10 +713,9 @@ def scope_response_headers(pairs, prefix, host):
 # user typed: only pictures and picture streams go through.
 CAMERA_TYPES = ("multipart/x-mixed-replace", "image/")
 # Response headers of a camera that reach a client: what a picture needs. The
-# rest is dropped, because the answer arrives on the origin all printers share:
-# a camera's Set-Cookie (Path=/ or another printer's path), Clear-Site-Data or
-# WWW-Authenticate would act on every printer, and Location or Link would show
-# the camera's LAN address, which the alias hides.
+# rest is dropped, because the answer arrives on OctoPrint's origin: a camera's
+# Set-Cookie, Clear-Site-Data or WWW-Authenticate would act on OctoPrint, and
+# Location or Link would show the camera's LAN address, which the alias hides.
 CAMERA_RESPONSE_HEADERS = {
     "content-type",
     "content-disposition",
@@ -812,6 +752,8 @@ WATCH_WARN_SECONDS = 600
 # (Board.relay_snapshots): this rate while the stream cap is off (nothing else
 # would bound the polling), this boundary, this timeout for one snapshot.
 SNAPSHOT_STREAM_FPS = 10
+SNAPSHOT_MAX_FPS = 30  # never asked more often, whatever the cap says
+SNAPSHOT_REPEAT_SECONDS = 5  # an app that reads nothing for 10 s or more gives up
 SNAPSHOT_BOUNDARY = "pinozcamsnapshot"
 SNAPSHOT_SECONDS = 10
 
@@ -987,13 +929,9 @@ def is_json_type(content_type):
 class Cameras:
     """Configured camera URLs and their same-origin aliases.
 
-    With `origin` and `prefix` an alias is the full same-origin URL origin +
-    prefix + "/__pinozcam_webcam/" + token, because a relative one cannot
-    serve every client: OctoPod joins it to a base URL that ends in
-    /<printer> already, so the prefix would stand there twice, and a browser
-    would lose a prefix that is left out. The Worker strips the prefix, so
-    the board still receives the path "/__pinozcam_webcam/<token>". Without
-    origin and prefix the alias is that path.
+    With `origin` an alias is the full same-origin URL origin +
+    "/__pinozcam_webcam/" + token, which every client can use. Without origin it
+    is that path.
 
     An alias is opaque: an HMAC of the URL as configured (keyed with the
     board key, so it stays the same across restarts and cannot be guessed or
@@ -1008,10 +946,10 @@ class Cameras:
     relative stream URL whose snapshot URL is absolute can be made from that
     snapshot URL when no local front serves it (stand_in)."""
 
-    def __init__(self, urls, key=b"", pairs=(), origin=None, prefix=None):
+    def __init__(self, urls, key=b"", pairs=(), origin=None):
         self.key = key.encode() if isinstance(key, str) else bytes(key)
         self.raw_urls, self.raw_pairs = list(urls), list(pairs)
-        self.base = origin + prefix if origin and prefix is not None else ""
+        self.base = origin or ""
         self.entries = {}
         for raw in urls:
             entry = camera_entry(raw)
@@ -1051,9 +989,9 @@ class Cameras:
                 out.add("%s:%d" % e.target[1:3])
         return ", ".join(sorted(out)) or "none"
 
-    def rebased(self, key, origin, prefix):
-        """The same cameras for another identity (board key, origin, prefix)."""
-        return Cameras(self.raw_urls, key, self.raw_pairs, origin, prefix)
+    def rebased(self, key, origin):
+        """The same cameras for another identity (board key, origin)."""
+        return Cameras(self.raw_urls, key, self.raw_pairs, origin)
 
     def token(self, url):
         return hmac.new(self.key, url.encode(), hashlib.sha256).hexdigest()[:32]
@@ -1075,10 +1013,9 @@ class Cameras:
         """The configured URL a client's alias string stands for, or None.
         Exactly two forms are accepted for a token of the current
         configuration: the full alias this board hands out
-        (origin + prefix + "/__pinozcam_webcam/" + token) and the bare path
-        "/__pinozcam_webcam/" + token. Another origin, another printer's
-        prefix, a prefixed path without origin, an unknown token or anything
-        appended give None."""
+        (origin + "/__pinozcam_webcam/" + token) and the bare path
+        "/__pinozcam_webcam/" + token. Another origin, an unknown token or
+        anything appended give None."""
         for head in (self.base + WEBCAM_PATH, WEBCAM_PATH) if self.base else (WEBCAM_PATH,):
             if s.startswith(head):
                 view = view_path(s[len(head) - len(WEBCAM_PATH) :])
@@ -1246,8 +1183,8 @@ class Cameras:
         """Aliases in a JSON body posted to OctoPrint (a settings save) put
         back to the configured URLs, strictly: a string that is exactly an
         accepted alias (restored) becomes its URL; any other string holding
-        "/__pinozcam_webcam/" -- another printer's alias, another origin, an
-        unknown or stale token, the alias inside a longer string -- raises
+        "/__pinozcam_webcam/" -- another origin, an unknown or stale token, the
+        alias inside a longer string -- raises
         ForeignAlias, and the caller forwards nothing. So neither the public
         origin nor an alias ever reaches OctoPrint's config.yaml. Every JSON
         encoding is seen: the body is parsed whenever it holds the segment in
@@ -1337,8 +1274,8 @@ class WebFronts:
     that stops answering with a picture is dropped at once (forget). A path
     that no candidate serves is warned about once per FRONT_WARN_SECONDS."""
 
-    def __init__(self, octoprint_port):
-        self.octoprint_port = octoprint_port
+    def __init__(self, octoprint_port, octoprint_host="127.0.0.1"):
+        self.octoprint_port, self.octoprint_host = octoprint_port, octoprint_host
         self.lock = threading.Lock()
         self.known = {}  # path -> (front or None, monotonic time of the probe)
         self.warned = {}  # path -> monotonic time of its last warning
@@ -1346,7 +1283,7 @@ class WebFronts:
     def candidates(self):
         out = [("http", "127.0.0.1", FRONT_PROBE_PORT)]
         if self.octoprint_port != FRONT_PROBE_PORT:
-            out.append(("http", "127.0.0.1", self.octoprint_port))
+            out.append(("http", self.octoprint_host, self.octoprint_port))
         return out
 
     def find(self, path, stand_in=False):
@@ -2585,11 +2522,8 @@ class Board:
     ):
         self.url, self.key, self.port, self.cameras = url, key, port, cameras
         # Who this board is on the gateway (Identity, from gateway.json). url
-        # and key follow it, and so does the prefix every request must carry
-        # (prefix_of). Without one nothing is ever dialled (serve refuses) and
-        # the prefix is None.
-        self.identity = None
-        self.prefix = self.origin = None
+        # and key follow it. Without one nothing is ever dialled (serve refuses).
+        self.identity = self.origin = None
         if identity is not None:
             self.set_identity(identity)
         # gateway.json, re-read when it changes (check_gateway_config).
@@ -2785,14 +2719,14 @@ class Board:
     # -- identity --------------------------------------------------------
 
     def set_identity(self, identity):
-        """Take `identity` (Identity) for the next link: url, key, prefix, origin."""
+        """Take `identity` (Identity) for the next link: url, key, origin."""
         self.identity = identity
         self.url, self.key = board_url(identity), identity.key
-        self.prefix, self.origin = prefix_of(identity), identity.origin
+        self.origin = identity.origin
         cameras = getattr(self, "cameras", None)
         if cameras is not None:
-            # Aliases are made from the key, the origin and the prefix.
-            self.cameras = cameras.rebased(identity.key, identity.origin, self.prefix)
+            # Aliases are made from the key and the origin.
+            self.cameras = cameras.rebased(identity.key, identity.origin)
 
     def set_state(self, state, keep_failure=False):
         setter = getattr(self.clients, "set_state", None)
@@ -2860,7 +2794,7 @@ class Board:
             self.new_key_until = time.monotonic() + KEY_SPREAD_SECONDS
         with self.state_lock:
             self.set_identity(ident)
-            # Camera aliases are made from the key, origin and prefix.
+            # Camera aliases are made from the key and the origin.
             self.config_stamp = None
             self.generation += 1  # retire everything of the old identity's link
             ws = self.ws
@@ -3711,22 +3645,6 @@ class Board:
         if generation is None:
             generation = self.generation
         op, sid = m.get("op"), m.get("id")
-        if op in ("req", "ws") and m.get("prefix") != getattr(self, "prefix", None):
-            # The Worker routes by the first path segment and names it here;
-            # another printer's prefix (or none) is never served by this
-            # board, and nothing reaches OctoPrint.
-            self.stats["refused"] = self.stats.get("refused", 0) + 1
-            log.warning(
-                "a %s for prefix %r reached printer %s; refused",
-                op,
-                str(m.get("prefix"))[:70],
-                getattr(self, "prefix", None) or "/",
-            )
-            if op == "req":
-                return self.send_json(
-                    {"op": "err", "id": sid, "status": 421, "msg": "misdirected request"}
-                )
-            return self.send_json({"op": "ws_close", "id": sid})
         if op == "note":
             log.info("gateway: %s", m.get("msg"))
         elif op == "push" and self.door is not None:
@@ -3943,7 +3861,6 @@ class Board:
                     self.key,
                     camera_pairs(cfg),
                     getattr(self, "origin", None),
-                    getattr(self, "prefix", None),
                 )
             except Exception as exc:  # noqa: BLE001
                 log.warning("could not read %s for camera URLs: %r", path, exc)
@@ -3957,11 +3874,7 @@ class Board:
         """octoprint_headers of `m`, a request or a socket from the gateway."""
         self.current_cameras()  # config.yaml may name another login header by now
         return octoprint_headers(
-            m.get("headers"),
-            m.get("host", ""),
-            m.get("ip", ""),
-            getattr(self, "prefix", None),
-            self.login_names,
+            m.get("headers"), m.get("host", ""), m.get("ip", ""), self.login_names
         )
 
     def web_front(self, path, stand_in=False):
@@ -3975,10 +3888,21 @@ class Board:
                 return target[:3]
         return self.web_fronts().find(path, stand_in)
 
+    # Where OctoPrint listens (server.host): 127.0.0.1, or one address of this computer.
+    host = "127.0.0.1"
+
+    def from_here(self):
+        """The address that a connection to OctoPrint comes from. OctoPrint
+        believes the headers about the client only from 127.0.0.1 and ::1, and
+        a connection from there cannot leave this computer."""
+        if self.host in LOCAL_HOSTS:
+            return {}
+        return {"source_address": ("::1" if ":" in self.host else "127.0.0.1", 0)}
+
     def web_fronts(self):
         fronts = self.__dict__.get("fronts")
         if fronts is None:
-            fronts = self.__dict__.setdefault("fronts", WebFronts(self.port))
+            fronts = self.__dict__.setdefault("fronts", WebFronts(self.port, self.host))
         return fronts
 
     def check_web_fronts(self):
@@ -4003,7 +3927,6 @@ class Board:
         self.clients.seen(client, 1)
         conn = poll = None
         cameras = self.current_cameras()
-        prefix = getattr(self, "prefix", None)
         entry, head_sent, asked = None, False, False
         try:
             path = m.get("path")
@@ -4091,7 +4014,9 @@ class Board:
                         if size <= MAX_JSON_REWRITE:  # it was not in memory because of others
                             code, msg = 503, "too many large requests at once; send this one again"
                         return self.send_json({"op": "err", "id": sid, "status": code, "msg": msg})
-                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=90)
+                conn = http.client.HTTPConnection(
+                    self.host, self.port, timeout=90, **self.from_here()
+                )
             if not self.permitted(s.generation):
                 # The lease or the auto-off ran out after this request
                 # arrived, or its session was switched off (or replaced).
@@ -4175,8 +4100,7 @@ class Board:
                 out += CAMERA_GUARD
             else:
                 out = [[k, v] for k, v in res.getheaders() if k.lower() not in DROP_RESPONSE]
-                if prefix is not None:
-                    out = scope_response_headers(out, prefix, m.get("host", ""))
+                out = scope_response_headers(out, m.get("host", ""))
             delimiter = (
                 multipart_boundary(res.getheader("Content-Type")) if camera is not None else None
             )
@@ -4453,7 +4377,9 @@ class Board:
         """The OctoPrint user behind a request, if it may watch the webcam;
         None if not. OctoPrint decides, from the request's own cookies or API
         key: the gateway password alone does not open direct video."""
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn = http.client.HTTPConnection(
+            self.host, self.port, timeout=10, **self.from_here()
+        )
         try:
             headers = self.headers_for(m)
             for name in [
@@ -5047,7 +4973,9 @@ class Board:
         URL's (scheme, host, port, path), never a client's choice): fetched
         again and again, each picture sent as one part of a multipart
         stream, at most self.max_fps a second (read for every picture, like
-        relay_mjpeg; SNAPSHOT_STREAM_FPS while the cap is off). Nothing is
+        relay_mjpeg; SNAPSHOT_STREAM_FPS while the cap is off) and never more
+        than SNAPSHOT_MAX_FPS. A camera that makes fewer gives the same picture
+        again: that one is not sent, but every SNAPSHOT_REPEAT_SECONDS. Nothing is
         fetched while the gateway asks us to pause; a stream paused
         STALL_SECONDS is ended. A fetch that fails, or answers with anything
         but a 200 picture, ends the stream and nothing of it passes; if the
@@ -5071,6 +4999,7 @@ class Board:
         cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
         conn = s.conn = cls(host, port, timeout=SNAPSHOT_SECONDS)
         due, sent, passed, paused_at, why = 0.0, 0, 0, None, "ended"
+        last, sent_at = b"", -INF
         try:
             while not s.cancelled.is_set():
                 now = time.monotonic()
@@ -5083,7 +5012,8 @@ class Board:
                     s.running.wait(0.25)
                     continue
                 paused_at = None
-                interval = 1.0 / (self.max_fps if self.max_fps > 0 else SNAPSHOT_STREAM_FPS)
+                fps = self.max_fps if self.max_fps > 0 else SNAPSHOT_STREAM_FPS
+                interval = 1.0 / min(fps, SNAPSHOT_MAX_FPS)
                 if now < due:
                     s.cancelled.wait(min(due - now, 0.25))
                     continue
@@ -5105,10 +5035,15 @@ class Board:
                     break
                 if s.cancelled.is_set():
                     break
+                if frame == last and now - sent_at < SNAPSHOT_REPEAT_SECONDS:
+                    continue
+                last, sent_at = frame, now
+                # With the line that ends it: a browser shows a picture only then,
+                # and the next one can come much later.
+                piece = mjpeg_part(delimiter if head else b"", kind, frame) + delimiter
                 if head is not None:
                     self.send_json(head)
                     head, s.size = None, math.inf
-                piece = mjpeg_part(delimiter, kind, frame)
                 self.send_body(s, piece)
                 sent += len(piece)
                 passed += 1
@@ -5172,11 +5107,16 @@ class Board:
             # Tornado compares Origin with Host after X-Forwarded-Proto made the
             # request https; anything else gets 403 and SockJS falls back to polling.
             # Only same-origin or Origin-less (native app) sockets get this far.
+            near = "%s:%d" % ("[%s]" % self.host if ":" in self.host else self.host, self.port)
+            here, mine = self.from_here(), None
+            if here:
+                mine = socket.create_connection((self.host, self.port), 30, **here)
             conn = websocket.create_connection(
-                "ws://127.0.0.1:%d%s" % (self.port, path),
+                "ws://" + near + path,
                 header=["%s: %s" % kv for kv in headers.items()],
                 timeout=30,
-                origin="https://127.0.0.1:%d" % self.port,
+                origin="https://" + near,
+                socket=mine,
             )
         except Exception as exc:  # noqa: BLE001
             log.info("WS %s -> refused (%s)", path.split("?", 1)[0], type(exc).__name__)
@@ -5284,6 +5224,11 @@ def main():
         help="directory of the state files (default: the directory of --gateway-config)",
     )
     ap.add_argument("--port", type=int, default=5000)
+    ap.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="where OctoPrint listens on this computer, if not on 127.0.0.1",
+    )
     ap.add_argument("--config", default="~/.octoprint/config.yaml")
     ap.add_argument(
         "--max-fps",
@@ -5352,10 +5297,9 @@ def main():
         return 2
     host = urllib.parse.urlsplit(identity.origin).netloc
     log.info(
-        "printer %s at %s%s/ (install %s..., protocol %d)",
+        "printer %s at %s/ (install %s..., protocol %d)",
         identity.printer,
         identity.origin,
-        prefix_of(identity),
         identity.install[:8],
         GATEWAY_PROTOCOL,
     )
@@ -5363,9 +5307,10 @@ def main():
     log.info("cameras reachable through the gateway: %s", cameras.describe())
     if args.web_front == "auto":
         log.info(
-            "relative camera URLs are fetched from 127.0.0.1:%d or 127.0.0.1:%d, whichever "
+            "relative camera URLs are fetched from 127.0.0.1:%d or %s:%d, whichever "
             "serves them as a picture (--web-front auto)",
             FRONT_PROBE_PORT,
+            args.host,
             args.port,
         )
     else:
@@ -5396,6 +5341,7 @@ def main():
         identity=identity,
         gateway_config_path=os.path.abspath(args.gateway_config),
     )
+    b.host = args.host
     b.parent_pid = args.parent_pid
     b.run_dir = run_dir
     b.open_door(run_dir)

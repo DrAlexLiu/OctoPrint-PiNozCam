@@ -1,11 +1,9 @@
 // Notifications for the browsers of one printer, sent by its Durable Object.
 //
-//   /<printer>/__pinozcam_push/key           the printer's public key; the
-//                                            first request makes the pair
-//   .../sw.js                                the service worker (pushpage.ts)
-//   .../manifest.webmanifest                 the web app on an iPhone's Home Screen
-//
-// A printer at the root (platform.ts) has them without /<printer>.
+//   /__pinozcam_push/key           the printer's public key; the first request
+//                                  makes the pair
+//   .../sw.js                      the service worker (pushpage.ts)
+//   .../manifest.webmanifest       the web app on an iPhone's Home Screen
 //
 // The board has the list of browsers, because only an administrator of
 // OctoPrint may change it. It sends a text and the browsers it is for ({op:
@@ -13,8 +11,6 @@
 // to that browser's push service, and says what came of it. It keeps the key
 // pair only, and no text and no browser.
 import { PUSH_PER_MINUTE, PUSH_TIMEOUT_MS, PUSH_TO_MAX, PUSH_TTL_S } from "./constants.ts";
-import { homeOf } from "./platform.ts";
-import type { At } from "./platform.ts";
 import { manifest, serviceWorker } from "./pushpage.ts";
 import { json, notFound } from "./responses.ts";
 import type { Bytes } from "./signature.ts";
@@ -98,8 +94,8 @@ export const PUSH_KEY = "push";
 // The part of the object's storage used here.
 type Store = { get<T>(key: string): T | undefined; put(key: string, value: PushKey): void };
 
-// The key pair in the installation's own object (env.ts), so a rename does
-// nothing to it. `make`: a browser asks for it; else null if none ever did.
+// The key pair in the installation's own object (env.ts). `make`: a browser
+// asks for it; else null if none ever did.
 export async function pushKey(kv: Store, make: boolean): Promise<PushKey | null> {
   if (make && !kv.get<PushKey>(PUSH_KEY)) {
     const made = await newPushKey();
@@ -110,7 +106,7 @@ export async function pushKey(kv: Store, make: boolean): Promise<PushKey | null>
 }
 
 // Whose browsers.
-type Whose = At & { install: string };
+type Whose = { printer: string; install: string };
 
 export class Push {
   // When the last messages were sent (ms). In memory only.
@@ -122,7 +118,7 @@ export class Push {
   async page(method: string, path: string, who: Whose): Promise<Response> {
     const name = method === "GET" ? path.slice(PUSH_PATH.length).split("?", 1)[0] : "";
     if (name === "sw.js") return serviceWorker();
-    if (name === "manifest.webmanifest") return manifest(who);
+    if (name === "manifest.webmanifest") return manifest(who.printer);
     if (name !== "key") return notFound();
     return json(200, { key: (await this.key(who.install, true))?.public });
   }
@@ -133,7 +129,7 @@ export class Push {
     this.sent = this.sent.filter((t) => t > now - 60000);
     if (this.sent.length >= PUSH_PER_MINUTE) return { error: "often" };
     this.sent.push(now);
-    const words = new TextEncoder().encode(JSON.stringify({ ...order.message, url: homeOf(who) }));
+    const words = new TextEncoder().encode(JSON.stringify({ ...order.message, url: "/" }));
     if (words.length > TEXT_MAX) return { error: "malformed" };
     const key = await this.key(who.install, false);
     const results = await Promise.all(order.to.map(async (b): Promise<[string, Outcome]> =>

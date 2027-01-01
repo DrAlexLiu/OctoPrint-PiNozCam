@@ -1,7 +1,5 @@
 // What a browser gets from push.ts: the service worker that shows a message,
 // and the manifest that makes the printer's page a web app on an iPhone.
-import { homeOf } from "./platform.ts";
-import type { At } from "./platform.ts";
 
 // It has no "fetch" listener, and its scope is its own folder: it never sees
 // a request of OctoPrint and keeps nothing. Every message must show a
@@ -37,11 +35,10 @@ export function serviceWorker(): Response {
   });
 }
 
-// OctoPrint's own manifest opens "/", where the gateway has nothing.
-export function manifest(at: At): Response {
-  const home = homeOf(at), name = at.printer;
+// In place of OctoPrint's own: with the name of the printer.
+export function manifest(name: string): Response {
   return new Response(JSON.stringify({
-    id: home, name, short_name: name, start_url: home, scope: home, display: "standalone", background_color: "#ffffff",
-    icons: [{ src: home + "static/img/apple-touch-icon-144x144.png", type: "image/png", sizes: "144x144" }],
+    id: "/", name, short_name: name, start_url: "/", scope: "/", display: "standalone", background_color: "#ffffff",
+    icons: [{ src: "/static/img/apple-touch-icon-144x144.png", type: "image/png", sizes: "144x144" }],
   }), { headers: { "Content-Type": "application/manifest+json", "Cache-Control": "no-store" } });
 }

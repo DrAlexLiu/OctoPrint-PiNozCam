@@ -9,10 +9,6 @@ at the root of the address (`https://<printer name>.<subdomain>.workers.dev`), w
 its login, password, board key and board link. The link is encrypted on both legs,
 but not end to end: the traffic is plain text inside the Durable Object.
 
-Before 1.1.2rc7 one Worker served every printer of an account, each under its own
-path (`https://<gateway name>.<subdomain>.workers.dev/<printer>/`). The same Worker
-code still does this, for the printers that are there.
-
 | Files | Run on | What they do |
 |---|---|---|
 | `worker/src/` | Cloudflare | The Worker and its Durable Object: finds the printer, asks for its login, relays to its board. The plugin's management calls are under `/__pz/v2/` |

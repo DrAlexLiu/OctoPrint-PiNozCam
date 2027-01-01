@@ -5,7 +5,7 @@
 import { printerNameProblem } from "../../shared/names.ts";
 
 export const RECORD_VERSION = 1;
-// The program at the root of a printer's own gateway.
+// The program that the gateway opens.
 const PLATFORM = "octoprint";
 export const BINDING_PREFIX = "PZI_";
 export const MAX_CRED_VERSION = 2 ** 31 - 1;
@@ -19,9 +19,6 @@ interface Common {
   v: 1;
   install: string;
   boardKey: string;
-  // The printer is alone on this gateway, at the root of its address
-  // (platform.ts). Such a record also has the program there, as `platform`.
-  root: boolean;
 }
 export interface LockedRecord extends Common {
   state: "locked";
@@ -39,15 +36,14 @@ export interface ActiveRecord extends Common {
   passSalt: string;
   passHash: string;
   credVersion: number;
-  // The credVersion that brought this board key; 0: the key from Lock, or a
-  // plugin that never changes it (before gateway build 12).
+  // The credVersion that brought this board key; 0: the key from Lock.
   keyVersion: number;
   cookieKey: string;
 }
 export type InstallRecord = LockedRecord | ActiveRecord;
 
 export type RecordProblem =
-  | "json" | "binding_name" | "not_object" | "version" | "install_mismatch" | "board_key" | "root" | "cred_version"
+  | "json" | "binding_name" | "not_object" | "version" | "install_mismatch" | "board_key" | "platform" | "cred_version"
   | "field_type" | "locked_not_empty" | "state" | "printer" | "login" | "credential_format" | "key_version";
 
 // 1 to 32 ASCII letters and digits, because apps mangle punctuation in the
@@ -71,8 +67,8 @@ export function parseRecord(name: string, text: string): { record: InstallRecord
   if (r["v"] !== RECORD_VERSION) return { problem: "version" };
   if (r["install"] !== m[1]) return { problem: "install_mismatch" };
   if (typeof r["boardKey"] !== "string" || !B64URL_32.test(r["boardKey"])) return { problem: "board_key" };
-  if (r["root"] !== undefined && (r["root"] !== true || r["platform"] !== PLATFORM)) return { problem: "root" };
-  const common = { v: RECORD_VERSION, install: m[1] as string, boardKey: r["boardKey"], root: r["root"] === true } as const;
+  if (r["platform"] !== undefined && r["platform"] !== PLATFORM) return { problem: "platform" };
+  const common = { v: RECORD_VERSION, install: m[1] as string, boardKey: r["boardKey"] } as const;
   const cred = r["credVersion"];
   if (typeof cred !== "number" || !Number.isInteger(cred)) return { problem: "cred_version" };
   const fields = ["printer", "login", "passSalt", "passHash", "cookieKey"] as const;
@@ -153,9 +149,8 @@ export function gateCookieSignature(record: ActiveRecord, exp: number): Promise<
 }
 
 // Which login a record has, without a word about it: the plugin makes a new
-// random cookie key for each new password and login name, and keeps it for a
-// new printer name (control.py, _register_flow). gateway/records.py has the
-// same: base64url(HMAC-SHA256(key = the cookie key's 32 bytes, message =
+// random cookie key for each new password and login name (control.py,
+// _register_flow). gateway/records.py has the same: base64url(HMAC-SHA256(key = the cookie key's 32 bytes, message =
 // "pzpasskey.login.v1")).
 export function loginIdOf(record: ActiveRecord): Promise<string> {
   return hmac(b64urlDecode(record.cookieKey), "pzpasskey.login.v1");

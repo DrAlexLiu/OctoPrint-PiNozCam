@@ -6,8 +6,6 @@ import { b64url } from "./records.ts";
 
 export interface PageData {
   printer: string;
-  // The path of the printer (platform.ts).
-  base: string;
   challenge: string;
   again: boolean;
 }
@@ -45,10 +43,10 @@ label.show{display:flex;align-items:center;gap:8px;font-weight:400}
 // its key (plugin/appkeys/) does. Else the home page opens.
 const SCRIPT = `(() => {
 const $ = (id) => document.getElementById(id);
-const base = DATA.base, here = base + "__pinozcam_login", path = location.pathname;
+const here = "/__pinozcam_login", path = location.pathname;
 const plain = (s) => { try { return decodeURIComponent(s); } catch { return "api/"; } };
-const safe = !/^\\/*(api|plugin\\/(?!appkeys\\/)[^/]*)\\//.test(plain(path.slice(base.length)));
-const target = safe && !path.startsWith(here) ? path + location.search + location.hash : base;
+const safe = !/^\\/*(api|plugin\\/(?!appkeys\\/)[^/]*)\\//.test(plain(path));
+const target = safe && !path.startsWith(here) ? path + location.search + location.hash : "/";
 // The step over "here" makes it a new request also when only "#..." differs.
 const open = () => { history.replaceState(null, "", here); location.replace(location.origin + target); };
 // An address with the login in it ("Address for apps"): the browser does not

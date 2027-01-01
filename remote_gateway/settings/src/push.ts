@@ -4,8 +4,8 @@
 //
 // The button works only on the printer's page behind the gateway: browsers
 // give notifications to https pages only, and the service worker and the key
-// are the gateway's (worker/src/push.ts). The service worker's folder is below
-// the printer's path, so no page of OctoPrint is under its control.
+// are the gateway's (worker/src/push.ts). The service worker has a
+// folder of its own, so no page of OctoPrint is under its control.
 import { BASE } from "./api.ts";
 import type { Computed, Deferred, JQueryLike, Ko, Observable, XhrLike } from "./host.ts";
 
@@ -73,6 +73,8 @@ const WHY: Readonly<Record<string, string>> = {
 
 // A browser can show its question only as a small icon, or never answer.
 const ANSWER_MS = 60_000;
+// The gateway's part (worker/src/push.ts), and where a browser keeps its id on the list.
+const FOLDER = "/__pinozcam_push/", MEMORY = "pinozcam.push/";
 
 // What went wrong, for the user.
 class Refusal extends Error {}
@@ -102,12 +104,11 @@ function fromApp(w: Window): boolean {
 }
 
 // "Add to Home Screen" on an iPhone reads the page's manifest. OctoPrint's is
-// asked for without the login, and on a shared gateway it opens "/", where
-// nothing is. Safari reads the link only then, so this costs no request. At
-// home, and on every other device, OctoPrint's stays.
+// asked for without the login, which the gateway refuses. Safari reads the link
+// only then, so this costs no request. At home, and on every other device,
+// OctoPrint's stays.
 export function homeScreen(w: Window): void {
-  const at = /^https:\/\/[^/]+\.workers\.dev(\/(?:[a-z0-9-]+\/)?)(?:[?#]|$)/.exec(w.location.href);
-  if (!at || !isApplePhone(w.navigator)) return;
+  if (!/^https:\/\/[^/]+\.workers\.dev\/(?:[?#]|$)/.test(w.location.href) || !isApplePhone(w.navigator)) return;
   let link = w.document.querySelector('link[rel="manifest"]');
   if (!link) {
     link = w.document.createElement("link");
@@ -115,7 +116,7 @@ export function homeScreen(w: Window): void {
     w.document.head.appendChild(link);
   }
   link.setAttribute("crossorigin", "use-credentials");
-  link.setAttribute("href", at[1] + "__pinozcam_push/manifest.webmanifest");
+  link.setAttribute("href", FOLDER + "manifest.webmanifest");
 }
 
 function bytes(key: string): Uint8Array<ArrayBuffer> {
@@ -141,19 +142,17 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
   self.pushBad = ko.observable<boolean>(false);
   try { homeScreen(w); } catch { /* a page without a head */ }
 
-  // The path of the printer, if this page is behind the gateway.
-  function home(): string {
+  // Whether this page is behind the gateway.
+  function away(): boolean {
     const address = state()?.address ?? "";
-    return address && w.location.href.startsWith(address + "/") && w.isSecureContext ? new URL(address + "/").pathname : "";
+    return address !== "" && w.location.href.startsWith(address + "/") && w.isSecureContext;
   }
-  const folder = (): string => home() + "__pinozcam_push/";
-  const memory = (): string => "pinozcam.push" + home();
 
   function reason(): string {
     const s = state();
     if (!s) return "";
     if (s.problem) return s.problem;
-    if (!home()) return "home";
+    if (!away()) return "home";
     if (isApplePhone(w.navigator) && !fromApp(w)) return "iphone";
     if (!("serviceWorker" in w.navigator) || !("PushManager" in w) || !("Notification" in w)) return "none";
     return w.Notification.permission === "denied" ? "blocked" : "";
@@ -178,19 +177,6 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
     });
   }
 
-  // Rename gives the printer another path, and memory() goes by the path. The
-  // ids are random, so one that is on this printer's list is this browser.
-  function renamed(storage: Storage): string {
-    for (let i = 0; i < storage.length; i++) {
-      const key = storage.key(i)!, id = storage.getItem(key)!;
-      if (!key.startsWith("pinozcam.push") || !state()!.devices.some((d) => d.id === id)) continue;
-      storage.removeItem(key);
-      storage.setItem(memory(), id);
-      return id;
-    }
-    return "";
-  }
-
   function inTime<T>(answer: Promise<T>, late: string): Promise<T> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Refusal(late)), ANSWER_MS);
@@ -206,7 +192,7 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
       gone: list(s["gone"]).map((g) => ({ name: text(g["name"]), at: Number(g["at"]) || 0 })),
     });
     let mine = "";
-    try { if (home()) mine = w.localStorage.getItem(memory()) ?? renamed(w.localStorage); } catch { /* storage is off */ }
+    try { if (away()) mine = w.localStorage.getItem(MEMORY) ?? ""; } catch { /* storage is off */ }
     own(mine);
     self.pushDevices(state()!.devices.map((d) => ({ id: d.id, name: d.name, problem: d.problem,
       note: `added ${day(d.added)}${d.id === own() ? " (this device)" : ""}` })));
@@ -234,7 +220,7 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
   async function registration(): Promise<ServiceWorkerRegistration> {
     let reg: ServiceWorkerRegistration;
     try {
-      reg = await w.navigator.serviceWorker.register(folder() + "sw.js", { scope: folder(), updateViaCache: "none" });
+      reg = await w.navigator.serviceWorker.register(FOLDER + "sw.js", { scope: FOLDER, updateViaCache: "none" });
     } catch {
       throw new Refusal("The gateway did not give this page what it needs. Load the page again and log in.");
     }
@@ -260,7 +246,7 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
     }
     self.pushResult("");
     const reg = await registration();
-    const res = await w.fetch(folder() + "key", { cache: "no-store" });
+    const res = await w.fetch(FOLDER + "key", { cache: "no-store" });
     const key = res.ok ? text((await res.json() as Record<string, unknown>)["key"]) : "";
     if (!key) throw new Refusal("The gateway did not give this page what it needs. Load the page again and log in.");
     let sub = await reg.pushManager.getSubscription();
@@ -279,7 +265,7 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
     try {
       const answer = await ask("add", { subscription: sub.toJSON(), key, name: deviceName(w.navigator), replaces: own() });
       if (answer["ok"] !== true) throw new Refusal(text(answer["message"]) || "The device was not added.");
-      try { w.localStorage.setItem(memory(), text(answer["id"])); } catch { /* storage is off */ }
+      try { w.localStorage.setItem(MEMORY, text(answer["id"])); } catch { /* storage is off */ }
     } catch (e) {
       if (!known) await sub.unsubscribe().catch(() => false);
       throw e;
@@ -297,9 +283,9 @@ export function attachPush(vm: object, { ko, $, get, window: w }: PushHost): Pus
     const answer = await ask("remove", { id: device.id });
     if (answer["ok"] !== true) throw new Refusal(text(answer["message"]) || "The device was not removed.");
     if (device.id === own()) {
-      const reg = await w.navigator.serviceWorker.getRegistration(folder()).catch(() => undefined);
+      const reg = await w.navigator.serviceWorker.getRegistration(FOLDER).catch(() => undefined);
       await reg?.unregister();
-      try { w.localStorage.removeItem(memory()); } catch { /* storage is off */ }
+      try { w.localStorage.removeItem(MEMORY); } catch { /* storage is off */ }
     }
     return "";
   }, "The device was not removed. Try again.");

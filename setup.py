@@ -7,8 +7,8 @@ import sysconfig
 
 from setuptools import setup
 
-plugin_version = "1.1.2rc7"
-runtime_version = "1.1.2rc7"
+plugin_version = "1.1.2rc8"
+runtime_version = "1.1.2rc8"
 plugin_license = "AGPL-3.0-only"
 plugin_url = "https://github.com/DrAlexLiu/OctoPrint-PiNozCam"
 

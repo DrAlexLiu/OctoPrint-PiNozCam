@@ -1,11 +1,10 @@
-// The Worker's own answers. Nothing here names a printer except the 401's
-// realm, which is the path the client asked for.
+// The Worker's own answers. Only the 401's realm names the printer.
 export type Unavailable = "off" | "offline" | "unreachable" | "conflict" | "unavailable";
 
 const NO_STORE = "no-store";
 
-// The one generic 404: the same bytes for the root, unknown and reserved
-// paths, unregistered printers, refused management calls.
+// The one generic 404: the same bytes for a gateway without a printer, for
+// paths that nothing serves, and for refused management calls.
 export function notFound(): Response {
   return new Response("Not found\n", {
     status: 404, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": NO_STORE },

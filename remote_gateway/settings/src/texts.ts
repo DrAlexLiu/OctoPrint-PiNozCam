@@ -3,6 +3,11 @@
 import type { ConnectionState, GatewayError, OpKind, OpStep, TestState } from "./api.ts";
 import type { PrinterNameProblem } from "../../shared/names.ts";
 
+// While Cloudflare makes the certificate for a new subdomain.
+export const PREPARING = "Cloudflare is preparing your new address. This usually takes 1 to 2 minutes.";
+export const LATE = "The new address is not ready yet at Cloudflare. PiNozCam tries it again by itself.";
+const NOT_READY = "The new address is not ready yet at Cloudflare. Press Test again in a few minutes.";
+
 export const STEP_LABELS: Readonly<Record<OpStep, string>> = {
   checking_account: "Checking account",
   checking_subdomain: "Checking subdomain",
@@ -16,7 +21,7 @@ export const STEP_LABELS: Readonly<Record<OpStep, string>> = {
   waiting_for_version: "Waiting for the gateway to use it",
   starting_board: "Connecting this board",
   settling: "Waiting for all Cloudflare servers (10 to 60 s)",
-  freezing: "Stopping new printers from joining",
+  freezing: "Preparing the removal",
   removing_printer: "Removing this printer",
   removing_worker: "Removing the gateway",
   done: "Done",
@@ -26,7 +31,6 @@ export const OP_TITLES: Readonly<Record<OpKind, string>> = {
   lock: "Lock",
   unlock: "Unlock",
   register: "Saving this printer",
-  rename: "Renaming this printer",
   subdomain: "Checking the subdomain",
   upgrade: "Updating the gateway",
 };
@@ -42,6 +46,8 @@ export const ERROR_HINTS: Readonly<Record<string, string>> = {
   insufficient_permission: "The token needs the permission Developer \u2192 Workers \u2192 Admin on this account.",
   subdomain_required: "Set the subdomain first: press Update \u2197. Then press Lock again, or Refresh if the gateway is locked.",
   network: "The board could not reach Cloudflare. Check its internet connection and try again.",
+  address_not_ready: "The new address is not ready yet at Cloudflare. Press the button again in a few minutes.",
+  gateway_unreachable: "This board cannot reach its gateway, but its internet connection works. Try again in a few minutes.",
   rate_limited: "Cloudflare gets too many requests at the moment.",
   foreign_worker: "A Worker with this name already exists in the account, and it is not a PiNozCam gateway. PiNozCam changed nothing. Choose another printer name.",
   legacy_worker: "The account has an old PiNozCam gateway for one printer under this name. PiNozCam changed nothing. Choose another printer name.",
@@ -49,10 +55,10 @@ export const ERROR_HINTS: Readonly<Record<string, string>> = {
   name_used: "Another printer in this Cloudflare account has this name. PiNozCam changed nothing. Choose another printer name.",
   gateway_newer: "The gateway in the account is newer than this PiNozCam. Update PiNozCam first.",
   name_invalid: "Choose another printer name.",
-  name_taken: "Another printer already uses this name on the gateway. Choose another name, or rename the other printer. If it was an earlier installation of this printer (a new SD card, for example), choose another name.",
+  name_taken: "Another board has this printer name on the gateway. If you removed this printer a moment ago, wait 10 minutes and try again. If not, choose another printer name.",
   frozen: "Another board removes the gateway at the moment. Try again later.",
   propagation_timeout: "Cloudflare did not show the change in time. Press the button again to continue.",
-  shared: "Other printers still use the gateway, so PiNozCam did not remove it.",
+  not_alone: "Another board uses this gateway, too, so PiNozCam did not remove it.",
   removal_unconfirmed: "Removal not confirmed. This page shows nothing as removed. Press Unlock again.",
   busy: "Another remote access operation still runs. Wait until it ends.",
   cloudflare_error: "Cloudflare refused the request.",
@@ -75,7 +81,7 @@ export const CONNECTION_LABELS: Readonly<Record<ConnectionState, string>> = {
   connecting: "Connecting",
   off: "Configured; remote access is off",
   offline: "Offline: this board is not connected to the gateway",
-  identity_mismatch: "The gateway answered for a different printer",
+  identity_mismatch: "The gateway does not know this printer. Press Unlock, and then Lock",
   incompatible_gateway: "The gateway's version does not match this PiNozCam",
   conflict: "Another board uses this printer's connection",
   auth_failed: "The gateway refused this board's key. Press New password, and then Save",
@@ -96,7 +102,9 @@ export const TEST_LABELS: Readonly<Record<TestState, string>> = {
   unavailable: "The gateway cannot work now. Cloudflare's free limit for today is probably used up. It starts again at midnight UTC.",
   not_registered: "This printer is not saved on the gateway yet.",
   not_found: "The gateway was removed or does not know this printer. If you saved the printer just now, test again in one minute. If not, press Unlock \u2192 Remove this printer only, and then Lock.",
-  network: "This board could not reach the gateway.",
+  network: "This board could not reach the gateway. Check its internet connection and try again.",
+  preparing: NOT_READY,
+  unreached: "This board cannot reach its gateway, but its internet connection works. Try again in a few minutes.",
   unknown: "Unexpected answer.",
 };
 
@@ -107,12 +115,10 @@ export const CHECK_LABELS: Readonly<Record<string, string>> = {
   octoprint: "OctoPrint answers",
 };
 
-export const PRINTER_NAME_PROBLEMS: Readonly<Record<PrinterNameProblem | "rename_not_supported", string>> = {
+export const PRINTER_NAME_PROBLEMS: Readonly<Record<PrinterNameProblem | "name_locked", string>> = {
   empty: "Enter a printer name.",
   bad_char: "The printer name can have only lowercase letters, digits and dashes.",
   too_long: "The printer name can have at most 63 characters.",
   edge_hyphen: "The printer name cannot start or end with a dash.",
-  reserved: "This printer name is reserved for the gateway itself. Choose another one.",
-  route_prefix: "This printer name is too short, or OctoPrint uses it (such as api or plugin). Choose a longer name.",
-  rename_not_supported: "To change the name of a saved printer, press Rename.",
+  name_locked: "To change the name of this printer, press Unlock. Then enter the new name and press Lock.",
 };

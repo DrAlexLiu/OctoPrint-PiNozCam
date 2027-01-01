@@ -2,7 +2,6 @@
 // with a printer's own login and password, the printer's signed gate cookie,
 // and the board's key.
 import { GATE_TTL } from "./constants.ts";
-import { homeOf } from "./platform.ts";
 import { gateCookieName, gateCookieSignature, gateCookieValue } from "./records.ts";
 import type { ActiveRecord } from "./records.ts";
 
@@ -30,8 +29,7 @@ const GATE_VALUE = /^v2\.([0-9a-f]{32})\.([1-9][0-9]{0,9})\.([1-9][0-9]{0,11})\.
 // Expiry (unix seconds) of a valid gate cookie of `record` in `header`, else
 // 0. Valid: named for this printer, issued for this installation and
 // credential version, not expired and not further ahead than GATE_TTL, and
-// signed with this record's cookie key. Another printer's cookie value under
-// this printer's name fails the signature (its key and message differ).
+// signed with this record's cookie key.
 export async function gateExpiry(header: string | null, record: ActiveRecord, now: number): Promise<number> {
   for (const value of readCookies(header, gateCookieName(record.printer))) {
     const m = GATE_VALUE.exec(value);
@@ -43,11 +41,9 @@ export async function gateExpiry(header: string | null, record: ActiveRecord, no
   return 0;
 }
 
-// __Secure- rather than __Host-: __Host- requires Path=/, and each printer's
-// cookie must stay on its own path. Only that of a printer at the root has "/".
 export async function gateCookieHeader(record: ActiveRecord, now: number): Promise<string> {
   const exp = now + GATE_TTL;
-  return `${gateCookieName(record.printer)}=${await gateCookieValue(record, exp)}; Path=${homeOf(record)}; `
+  return `${gateCookieName(record.printer)}=${await gateCookieValue(record, exp)}; Path=/; `
     + `Secure; HttpOnly; SameSite=Strict; Max-Age=${GATE_TTL}`;
 }
 

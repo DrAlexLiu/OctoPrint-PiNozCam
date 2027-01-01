@@ -39,7 +39,7 @@ export function often(signature: string, now: number, most = VIEW_PER_MINUTE): b
   return n > most;
 }
 
-// null: let it in. `rest` is the path below the printer's name.
+// null: let it in. `rest`: the path.
 export async function viewRefusal(request: Request, rec: ActiveRecord, rest: string, now: number): Promise<Refusal | null> {
   const m = SIGNED.exec(rest);
   if (!m) return "login";

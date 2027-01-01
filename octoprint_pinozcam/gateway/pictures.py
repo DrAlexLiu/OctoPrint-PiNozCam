@@ -1,8 +1,6 @@
 """The pictures of the last alerts, each behind a link that ends by itself.
 
-    https://<gateway>/<printer>/__pinozcam_picture/<id>.<end>.<signature>.jpg
-
-A printer with a gateway of its own has it without /<printer>.
+    https://<gateway>/__pinozcam_picture/<id>.<end>.<signature>.jpg
 
 A phone notification needs an address for its picture, and nobody can log in
 there, so the address carries the right itself: it opens this one picture until
@@ -61,8 +59,7 @@ def link(config, ident, end):
     """The address of a kept picture. `config`: the object of gateway.json."""
     printer = config["printer"]
     signature = sign(config["boardKey"], printer, config["credVersion"], ident, end)
-    place = config["origin"] + ("" if config.get("root") else "/" + printer)
-    return "%s%s%s.%s.%s.jpg" % (place, PATH, ident, end, signature)
+    return "%s%s%s.%s.%s.jpg" % (config["origin"], PATH, ident, end, signature)
 
 
 class Store(object):

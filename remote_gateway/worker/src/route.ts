@@ -18,14 +18,14 @@ export type RouteMeta =
   // for the board's log. `from`: it got in by the password alone, and from
   // which address (guard.ts). `picture`: the link to one picture let it in.
   // `keyVersion`: which credVersion brought the board key (records.ts); not
-  // there for 0. `root`: the printer is at the root (platform.ts).
+  // there for 0.
   | { kind: "client"; printer: string; install: string; credVersion: number; path: string; view?: true; note?: string;
-    from?: string; picture?: true; keyVersion?: number; root?: true }
+    from?: string; picture?: true; keyVersion?: number }
   // A board link whose key and installation matched the printer's record.
   // `pictures`: from CAN_HEADER.
-  | { kind: "board"; printer: string; install: string; credVersion: number; keyVersion?: number; root?: true; pictures?: true }
+  | { kind: "board"; printer: string; install: string; credVersion: number; keyVersion?: number; pictures?: true }
   // The same for its data link; ticket: what the board shows for it (datalink.ts).
-  | { kind: "data"; printer: string; install: string; credVersion: number; keyVersion?: number; root?: true; ticket: string };
+  | { kind: "data"; printer: string; install: string; credVersion: number; keyVersion?: number; ticket: string };
 
 export function readRoute(headers: Headers): RouteMeta | null {
   let m: unknown;

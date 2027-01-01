@@ -72,7 +72,7 @@ nav:
       - Allwinner NPU: allwinner-npu.md
   - Maintainers:
       - Releasing: maintainers/releasing.md
-      - Changes to the gateway: maintainers/shared-gateway.md
+      - Changes to the gateway: maintainers/gateway-changes.md
       - How a runtime is chosen: maintainers/runtime-install-pipeline.md
       - Native runtime CI: maintainers/runtime-ci.md
       - macOS runtime CI: maintainers/macos-runtime.md

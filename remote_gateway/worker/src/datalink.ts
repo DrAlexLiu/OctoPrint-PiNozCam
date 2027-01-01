@@ -5,10 +5,10 @@
 // word about a body (credit, pause, resume, cancel), stays on the board link.
 //
 // A body changes to it at most once, and its order needs no numbers for each
-// piece (contract 6.8): its sender says on the board link how much of it went
-// there (`at`) and sends nothing more of it until the other side, which then
-// has all of that, answers `ok`. From there on the rest and the end of the body
-// come on the data link only. A piece or an end on the other link ends the
+// piece: its sender says on the board link how much of it went there (`at`) and
+// sends nothing more of it until the other side, which then has all of that,
+// answers `ok`. From there on the rest and the end of the body come on the data
+// link only. A piece or an end on the other link ends the
 // request, and so does the end of the data link.
 const TAG = "data";
 

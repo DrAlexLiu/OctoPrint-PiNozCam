@@ -6,21 +6,18 @@ import { BINDING_PREFIX, parseRecord } from "./records.ts";
 import type { ActiveRecord, InstallRecord } from "./records.ts";
 
 export interface Registry {
-  // Active records by printer name; more than one is a conflict.
-  byPrinter: ReadonlyMap<string, readonly ActiveRecord[]>;
+  // The printer's active record; more than one is a conflict.
+  active: readonly ActiveRecord[];
   // Every valid record (locked or active) by install id.
   byInstall: ReadonlyMap<string, InstallRecord>;
-  // Active records of a printer at the root; more than one is a conflict.
-  roots: readonly ActiveRecord[];
   invalidRecords: number;
 }
 
 const cache = new WeakMap<object, Registry>();
 
 function build(env: object): Registry {
-  const byPrinter = new Map<string, ActiveRecord[]>();
+  const active: ActiveRecord[] = [];
   const byInstall = new Map<string, InstallRecord>();
-  const roots: ActiveRecord[] = [];
   let invalidRecords = 0;
   for (const [name, value] of Object.entries(env)) {
     if (!name.startsWith(BINDING_PREFIX)) continue;
@@ -32,14 +29,9 @@ function build(env: object): Registry {
     }
     const rec = parsed.record;
     byInstall.set(rec.install, rec);
-    if (rec.state === "active") {
-      const list = byPrinter.get(rec.printer) ?? [];
-      list.push(rec);
-      byPrinter.set(rec.printer, list);
-      if (rec.root) roots.push(rec);
-    }
+    if (rec.state === "active") active.push(rec);
   }
-  return { byPrinter, byInstall, roots, invalidRecords };
+  return { active, byInstall, invalidRecords };
 }
 
 export function registry(env: object): Registry {
@@ -51,8 +43,8 @@ export function registry(env: object): Registry {
   return reg;
 }
 
-// The printer's one active record; null when it has none or several.
+// The one active record, if it is this printer's.
 export function soleRecord(reg: Registry, printer: string): ActiveRecord | null {
-  const list = reg.byPrinter.get(printer);
-  return list && list.length === 1 ? (list[0] as ActiveRecord) : null;
+  const [rec, other] = reg.active;
+  return rec && !other && rec.printer === printer ? rec : null;
 }

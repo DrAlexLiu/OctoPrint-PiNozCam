@@ -46,12 +46,11 @@ function control(env: Env) {
 const FROZEN = (): Response => json(423, { error: "frozen" });
 
 // The login of this server's record, and the newest one that any server has
-// shown for this installation (passkeystore.ts). `owner`: whether the name in
-// the record is this installation's; undefined: that was not asked.
-async function loginsOf(env: Env, rec: InstallRecord, owner?: boolean): Promise<{ loginId: string | null; newest: Login | null }> {
-  const loginId = rec.state === "active" ? await loginIdOf(rec) : null, named = owner === false ? {} : { printer: rec.printer };
-  const seen = loginId === null ? null : { credVersion: rec.credVersion, loginId, ...named };
-  return { loginId, newest: await installationStub(env, rec.install).newestLogin(seen, owner) };
+// shown for this installation (passkeystore.ts).
+async function loginsOf(env: Env, rec: InstallRecord): Promise<{ loginId: string | null; newest: Login | null }> {
+  const loginId = rec.state === "active" ? await loginIdOf(rec) : null;
+  const seen = loginId === null ? null : { credVersion: rec.credVersion, loginId };
+  return { loginId, newest: await installationStub(env, rec.install).newestLogin(seen) };
 }
 
 async function probe(env: Env, rec: InstallRecord, holder: string | null): Promise<Response> {
@@ -60,11 +59,10 @@ async function probe(env: Env, rec: InstallRecord, holder: string | null): Promi
     const owner = await printerStub(env, rec.printer).claimOwner(rec.install, rec.credVersion, rec.keyVersion);
     claim = { printer: rec.printer, owner: owner === rec.install };
   }
-  const { loginId, newest } = await loginsOf(env, rec, claim?.owner);
+  const { loginId, newest } = await loginsOf(env, rec);
   return json(200, {
     app: "pinozcam-gateway", protocol: GATEWAY_PROTOCOL, build: GATEWAY_BUILD, version: GATEWAY_VERSION,
-    install: { id: rec.install, state: rec.state, printer: rec.printer, credVersion: rec.credVersion, loginId,
-      ...(rec.root ? { root: true } : {}) },
+    install: { id: rec.install, state: rec.state, printer: rec.printer, credVersion: rec.credVersion, loginId },
     newest, claim, frozen: holder === rec.install, invalidRecords: registry(env).invalidRecords,
   });
 }
@@ -81,26 +79,19 @@ function noteLogin(env: Env, rec: InstallRecord, ctx: ExecutionContext): void {
   ctx.waitUntil(loginsOf(env, rec).catch(() => undefined));
 }
 // Whether the key of this record was replaced; null: the printer's object did
-// not say it. One that still runs an older build has no such method, and knows
-// of no new key.
+// not say it.
 async function keyReplaced(env: Env, rec: ActiveRecord): Promise<boolean | null> {
   try {
-    const said: unknown = await printerStub(env, rec.printer).keyReplaced(rec.install, rec.printer, rec.credVersion);
-    return typeof said === "boolean" ? said : null;
-  } catch (e) {
-    // The runtime's own words, and only for this method: an error inside of it counts as no answer.
-    return String(e).includes('does not implement the method "keyReplaced"') ? false : null;
+    return await printerStub(env, rec.printer).keyReplaced(rec.install, rec.printer, rec.credVersion);
+  } catch {
+    return null;
   }
 }
 
-// Whether a printer that comes new has no place here: one at the root is alone
-// on its gateway (platform.ts). A record that came later cannot stop a new
-// password, so who has a name goes on, and a locked record gets the one it has
-// (after a restored backup: control.py, _new_key).
-function crowded(env: Env, rec: InstallRecord): boolean {
-  const others = [...registry(env).byInstall.values()].filter((r) => r !== rec);
-  return rec.state === "locked" && others.some((r) => r.root || rec.root);
-}
+// Whether an installation that comes new finds another one here. A record that
+// came later cannot stop a new password, so who has the name goes on, and a
+// locked record gets the one it has (after a restored backup: control.py, _new_key).
+const taken = (env: Env, rec: InstallRecord): boolean => rec.state === "locked" && registry(env).byInstall.size > 1;
 
 // Compared with when the installation is not there: as much work as for one that is.
 const NOBODY = { boardKey: "-".repeat(43) };
@@ -130,9 +121,9 @@ export async function manage(request: Request, env: Env, ctx: ExecutionContext, 
     const holder = await control(env).freezeHolder();
     if (holder !== null && holder !== rec.install) return FROZEN();
     const printer = printerStub(env, p.printer);
-    if (crowded(env, rec) && await printer.claimOwner() !== rec.install) return json(409, { error: "name_taken", problem: "root" });
+    if (taken(env, rec) && await printer.claimOwner() !== rec.install) return json(409, { error: "name_taken", problem: "used" });
     if (!await printer.claim(p.printer, rec.install)) return json(409, { error: "name_taken" });
-    return json(200, { printer: p.printer, owner: true, newest: (await loginsOf(env, rec, false)).newest });
+    return json(200, { printer: p.printer, owner: true, newest: (await loginsOf(env, rec)).newest });
   }
   if (call === "POST release") {
     const p = await printerOf(request);

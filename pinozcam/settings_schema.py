@@ -330,7 +330,7 @@ SETTINGS = (
     # The remote session that switch-on started (opaque; "" = off). The
     # board keys its auto-off clock by it (control.json "session").
     Setting("remoteSession", None, str, default="", strip="all", secret=True),
-    Setting("remoteMaxFps", None, int, default=20, lo=0, hi=30),
+    Setting("remoteMaxFps", None, int, default=20, lo=0, hi=120),
     # OctoApp gets a page of ours as its camera: direct (WebRTC) video, MJPEG
     # where that does not work (gateway/board.py, app_settings). Only the paid
     # OctoApp opens it; the free one gets MJPEG again by itself.
@@ -338,16 +338,14 @@ SETTINGS = (
     # The gateway. The draft printer name is the form's; everything after it
     # is written by Lock, Save credentials and Unlock only (SERVER_OWNED).
     Setting("remotePrinterName", None, str, default="", strip="all", secret=True,
-            note="also that of its gateway; on a shared one its path, e.g. cm4 for /cm4/"),
-    # The install ID of the Lock that gave this printer a gateway of its own.
-    # It counts while it is that of now (gateway/control.py, _alone). Empty: the
-    # printer was locked before 1.1.2rc7, on a gateway that others can share.
-    Setting("remoteOwnGateway", None, str, default="", strip="all", secret=True),
+            note="also that of its gateway"),
     Setting("remoteInstallId", None, str, default="", strip="all", secret=True),
     # Salted hashes of the board the identity was made on (gateway/machine.py):
     # tells a cloned SD card or a restored backup from the original.
     Setting("remoteMachine", None, str, default="", strip="ends", secret=True),
     Setting("remoteSubdomain", None, str, default="", strip="all", secret=True),
+    Setting("remoteNewAddress", None, str, default="", strip="ends", secret=True,
+            note="since when the address is new, until the user has read that (JSON)"),
     Setting("remoteRegisteredPrinter", None, str, default="", strip="all", secret=True),
     Setting("remoteCredVersion", None, int, default=0, lo=0, hi=2 ** 31 - 1, secret=True),
     Setting("remoteGatewayBuild", None, int, default=0, lo=0, hi=2 ** 31 - 1, secret=True),
@@ -373,9 +371,9 @@ SERVER_OWNED = (
     "printerMachine",
     "remoteWorkerUrl", "remoteBoardKey", "remoteOnSince", "remoteSession",
     "cloudflareAccountId", "remoteWorkerName", "remoteInstallId",
-    "remoteMachine", "remoteSubdomain", "remoteRegisteredPrinter",
+    "remoteMachine", "remoteSubdomain", "remoteNewAddress", "remoteRegisteredPrinter",
     "remoteCredVersion", "remoteGatewayBuild", "remoteGatewayVersion",
-    "remoteGatewayState", "remoteOwnGateway",
+    "remoteGatewayState",
 )
 
 # Obsolete keys of older versions, removed from config.yaml on the next
@@ -385,11 +383,12 @@ SERVER_OWNED = (
 # remoteDevStateFile: the plugin runs the board program from its own run dir
 # (gateway/board_process.py).
 # liveWebrtc: a video that cannot play gives way to snapshots by itself.
+# remoteOwnGateway: it had the value of remoteInstallId.
 # printLayoutThreshold: the boxes on the picture are the ones that count, from
 # scoresThreshold up.
 RETIRED_KEYS = (
     "blurThreshold", "notifyRatio", "aiCpuModel", "remoteDevStateFile",
-    "remoteKeepToken", "liveWebrtc", "printLayoutThreshold",
+    "remoteKeepToken", "liveWebrtc", "remoteOwnGateway", "printLayoutThreshold",
 )
 
 

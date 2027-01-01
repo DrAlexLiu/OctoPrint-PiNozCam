@@ -54,7 +54,7 @@ RATE_LIMIT_CODE = 971
 NOT_FOUND_CODE = 10007
 # The account has as many Workers, or classes of Durable Objects, as its plan allows.
 ACCOUNT_FULL_CODES = frozenset((10037, 10067))
-# "The Worker was modified concurrently by another request": two printers
+# "The Worker was modified concurrently by another request": two boards
 # wrote their records at the same moment and one of them must ask again.
 CONFLICT_CODE = 11024
 CONFLICT_TRIES = 6
@@ -77,6 +77,10 @@ MESSAGES = {
     "choose a workers.dev subdomain in Cloudflare, then come back.",
     "network": "Cloudflare could not be reached. "
     "Check this printer's internet connection and try again.",
+    "address_not_ready": "The new address is not ready yet at Cloudflare. "
+    "Press the button again in a few minutes.",
+    "gateway_unreachable": "This board cannot reach its gateway, but its internet connection "
+    "works. Try again in a few minutes.",
     "rate_limited": "Cloudflare asked to slow down. Wait a little and try again.",
     "foreign_worker": "A Worker with this name already exists in the account "
     "and is not a PiNozCam gateway; it was left untouched. Choose another printer name.",
@@ -91,13 +95,12 @@ MESSAGES = {
     "gateway_newer": "The gateway in this account was set up by a newer PiNozCam. "
     "Update this plugin first.",
     "name_invalid": "This printer name cannot be used.",
-    "name_taken": "Another printer on this gateway already uses this name. "
-    "Choose another name, or rename the other printer. If it was an earlier installation of "
-    "this printer (a new SD card, for example), choose another name.",
-    "frozen": "The gateway is being removed by another printer right now. Try again later.",
+    "name_taken": "Another board has this printer name on the gateway. If you removed this "
+    "printer a moment ago, wait 10 minutes and try again. If not, choose another printer name.",
+    "frozen": "The gateway is being removed by another board right now. Try again later.",
     "propagation_timeout": "Cloudflare did not show the change in time. "
     "Try again; nothing is repeated twice.",
-    "shared": "Other printers use this gateway, so it was not removed. "
+    "not_alone": "Another board uses this gateway, too, so PiNozCam did not remove it. "
     "Remove only this printer instead.",
     "removal_unconfirmed": "Removal not confirmed: Cloudflare did not confirm the result. "
     "Try Unlock again.",
@@ -109,7 +112,7 @@ MESSAGES = {
 
 # Call 5 gave something else than the whole list, before anything was written.
 LIST_INCOMPLETE = (
-    "Cloudflare did not give a complete list of the printers on this gateway, "
+    "Cloudflare did not give a complete list of the records on this gateway, "
     "so PiNozCam changed nothing. Try again later."
 )
 # The same for call 12.
@@ -198,17 +201,13 @@ def newer(one, other):
     return key(one) > key(other)
 
 
-def marker_text(protocol, build, version, root=False):
-    """The PINOZCAM_GATEWAY plain_text value: compact, sorted keys. `root`: the
-    gateway is of one printer only (records.py). Its record says that, too, but
-    a secret cannot be read back, and older versions look here."""
+def marker_text(protocol, build, version):
+    """The PINOZCAM_GATEWAY plain_text value: compact, sorted keys."""
     marker = {"app": MARKER_APP, "build": build, "protocol": protocol, "version": version}
-    if root:
-        marker["root"] = True
     return json.dumps(marker, separators=(",", ":"), sort_keys=True)
 
 
-def first_deploy_metadata(protocol, build, version, own_binding, own_record_text, root=False):
+def first_deploy_metadata(protocol, build, version, own_binding, own_record_text):
     """The metadata of a first deployment: the class, the marker, this
     installation's record only, and the first migration."""
     return {
@@ -224,7 +223,7 @@ def first_deploy_metadata(protocol, build, version, own_binding, own_record_text
             {
                 "type": "plain_text",
                 "name": MARKER_BINDING,
-                "text": marker_text(protocol, build, version, root),
+                "text": marker_text(protocol, build, version),
             },
             {"type": "secret_text", "name": own_binding, "text": own_record_text},
         ],
@@ -232,7 +231,7 @@ def first_deploy_metadata(protocol, build, version, own_binding, own_record_text
     }
 
 
-def upgrade_metadata(protocol, build, version, root=False):
+def upgrade_metadata(protocol, build, version):
     """The metadata of an upgrade of our own Worker: no secrets listed, so
     every installation's record is kept, and no migration replayed."""
     return {
@@ -248,7 +247,7 @@ def upgrade_metadata(protocol, build, version, root=False):
             {
                 "type": "plain_text",
                 "name": MARKER_BINDING,
-                "text": marker_text(protocol, build, version, root),
+                "text": marker_text(protocol, build, version),
             },
         ],
         "keep_bindings": ["secret_text"],
@@ -293,16 +292,14 @@ class WorkerInfo(object):
     kind: "absent", "ours", "legacy", "foreign" or "newer"; protocol,
     build and version from our marker (None otherwise; "" for an older
     gateway, whose marker has no version); installs: install IDs among
-    its secret bindings, when listed; root: it is the gateway of one printer
-    only (marker_text)."""
+    its secret bindings, when listed."""
 
-    def __init__(self, kind, protocol=None, build=None, installs=(), version=None, root=False):
+    def __init__(self, kind, protocol=None, build=None, installs=(), version=None):
         self.kind = kind
         self.protocol = protocol
         self.build = build
         self.version = version
         self.installs = list(installs)
-        self.root = root
 
     def __repr__(self):
         return "WorkerInfo(%s, protocol=%r, build=%r)" % (self.kind, self.protocol, self.build)
@@ -329,13 +326,12 @@ def classify_worker(result):
         if isinstance(marker, dict) and marker.get("app") == MARKER_APP:
             protocol, build = marker.get("protocol"), marker.get("build")
             version = marker.get("version") if isinstance(marker.get("version"), str) else ""
-            root = marker.get("root") is True
             if type(protocol) is not int or type(build) is not int:
                 return WorkerInfo("foreign")
             if protocol > SUPPORTED_PROTOCOL:
-                return WorkerInfo("newer", protocol, build, installs, version, root)
+                return WorkerInfo("newer", protocol, build, installs, version)
             if protocol == SUPPORTED_PROTOCOL:
-                return WorkerInfo("ours", protocol, build, installs, version, root)
+                return WorkerInfo("ours", protocol, build, installs, version)
             return WorkerInfo("foreign", protocol, build)
     secret_names = {
         b.get("name") for b in bindings if isinstance(b, dict) and b.get("type") == "secret_text"
@@ -451,7 +447,7 @@ class Cloudflare(object):
             status, env, rheaders = self._call(call, method, path, json_body)
             if CONFLICT_CODE not in _codes(env) or not left:
                 return status, env, rheaders
-            # Two printers that collided must not collide again in step.
+            # Two boards that collided must not collide again in step.
             self._sleep(0.5 + 1.5 * random.random())
 
     @staticmethod
@@ -518,8 +514,8 @@ class Cloudflare(object):
     def installs(self, account, name):
         """Call 5: the install IDs that have a record (PZI_* secrets), or
         None when Cloudflare finds no script. A list that is not whole is an
-        error: read as a short one, it would hide the other printers from
-        Unlock."""
+        error: read as a short one, it would hide the record of another board
+        from Lock and Unlock."""
         status, env, _ = self._call(
             5,
             "GET",
