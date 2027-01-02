@@ -353,14 +353,6 @@ SETTINGS = (
             note="PiNozCam's version the gateway was last seen with"),
     Setting("remoteGatewayState", None, str, default="unlocked", strip="all", secret=True,
             choices=("unlocked", "locked", "remove_unconfirmed")),
-
-    # Retained only for compatibility with existing configuration files.
-    Setting("maxCount", "max_count", int, default=2, lo=1, hi=100,
-            detection=False),
-    Setting("enableMaxFailureCountNotification",
-            "enable_max_failure_count_notification", bool, default=True,
-            detection=False),
-    Setting("riseFactor", None, float, default=0.5, lo=0.01, hi=5.0),
 )
 
 BY_KEY = {s.key: s for s in SETTINGS}
@@ -386,9 +378,12 @@ SERVER_OWNED = (
 # remoteOwnGateway: it had the value of remoteInstallId.
 # printLayoutThreshold: the boxes on the picture are the ones that count, from
 # scoresThreshold up.
+# maxCount, enableMaxFailureCountNotification, riseFactor: failureRatio alone
+# decides when there is a failure.
 RETIRED_KEYS = (
     "blurThreshold", "notifyRatio", "aiCpuModel", "remoteDevStateFile",
     "remoteKeepToken", "liveWebrtc", "remoteOwnGateway", "printLayoutThreshold",
+    "maxCount", "enableMaxFailureCountNotification", "riseFactor",
 )
 
 

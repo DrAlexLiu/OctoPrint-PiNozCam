@@ -245,12 +245,6 @@ $(function () {
         self.currentScoresThreshold = ko.observable();
         self.newScoresThreshold = validated(undefined, parseFloat, 0, 1, "Score Threshold");
 
-        self.currentMaxCount = ko.observable();
-        self.newMaxCount = validated(undefined, function (v) { return parseInt(v, 10); }, 1, 100, "Max Failure Count");
-
-        self.currentEnableMaxFailureCountNotification = ko.observable();
-        self.newEnableMaxFailureCountNotification = ko.observable();
-
         self.currentCountTime = ko.observable();
         self.newCountTime = validated(undefined, function (v) { return parseInt(v, 10); }, 10, 3600, "Black Box Duration (s)");
 
@@ -1986,8 +1980,6 @@ $(function () {
             aiStartDelay: whole,
             imgSensitivity: parseFloat,
             scoresThreshold: parseFloat,
-            maxCount: whole,
-            enableMaxFailureCountNotification: function (value) { return value === "true"; },
             countTime: whole,
             failureRatio: parseFloat,
             cpuSpeedControl: parseFloat,
@@ -2016,7 +2008,6 @@ $(function () {
             enableAI: flag,
             action: normalizeAction,
             aiBackend: onThisBoard,
-            enableMaxFailureCountNotification: String,
             cpuSpeedControl: String,
             enableTelegram: flag,
             enableDiscord: flag,

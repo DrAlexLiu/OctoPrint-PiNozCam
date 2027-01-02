@@ -295,11 +295,6 @@ class SettingsMixin(SettingsStoreMixin):
             "imgSensitivity", self.img_sensitivity))
         new_scores_threshold = float(data.get(
             "scoresThreshold", self.scores_threshold))
-        new_max_count = int(data.get("maxCount", self.max_count))
-        # The stored value, as load_settings() reads it.
-        new_enable_max_failure_count_notification = self._coerce(
-            schema.BY_KEY["enableMaxFailureCountNotification"],
-            self.setting_get("enableMaxFailureCountNotification"))
         new_count_time = int(data.get("countTime", self.count_time))
         new_frame_buffer_max_age = int(data.get(
             "frameBufferMaxAge", self.frame_buffer_max_age))
@@ -373,9 +368,6 @@ class SettingsMixin(SettingsStoreMixin):
             self.ai_start_delay = new_ai_start_delay
             self.img_sensitivity = new_img_sensitivity
             self.scores_threshold = new_scores_threshold
-            self.max_count = new_max_count
-            self.enable_max_failure_count_notification = \
-                new_enable_max_failure_count_notification
             self.count_time = new_count_time
             self.frame_buffer_max_age = new_frame_buffer_max_age
             self.frame_buffer_capacity = new_frame_buffer_capacity
