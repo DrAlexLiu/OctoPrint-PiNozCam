@@ -1,9 +1,9 @@
 """HTTP endpoints, and who is allowed to reach them.
 
-Every route here is behind a dedicated permission resolved AT REQUEST
-TIME. A decorator cannot do it: Permissions.PLUGIN_PINOZCAM_CONTROL is a
-lazy placeholder while the module is imported, so a decorator evaluated
-then raises AttributeError on every call.
+The routes that show more than the live view, or test something, are behind
+PiNozCam's own permission: @Permissions.PLUGIN_PINOZCAM_CONTROL.require(403).
+OctoPrint registers that permission after it has imported this module, and the
+decorator looks it up at each request.
 """
 
 import functools
@@ -466,7 +466,7 @@ class ApiMixin:
     def frame_jpg(self):
         """The picture /check describes, as plain JPEG bytes.
 
-        Not behind _require_control(), and neither is /check: whoever may
+        Not behind PLUGIN_PINOZCAM_CONTROL, and neither is /check: whoever may
         watch OctoPrint's webcam may see the live view (_may_watch).
 
         Caching: the ETag names the frame. An analysis ?fid= that is no
@@ -512,6 +512,7 @@ class ApiMixin:
 
     @octoprint.plugin.BlueprintPlugin.route("/evidence/<int:eid>",
                                             methods=["GET"])
+    @Permissions.PLUGIN_PINOZCAM_CONTROL.require(403)
     def evidence_image(self, eid):
         """One retained annotated frame, by id.
 
@@ -519,9 +520,6 @@ class ApiMixin:
         JPEGs are ~120 KB, and /check is polled once a second by every
         open tab.
         """
-        denied = self._require_control()
-        if denied is not None:
-            return denied
         with self.lock:
             entry = next(
                 (item[2] for item in self.evidence if item[1] == eid), None)
@@ -673,11 +671,9 @@ class ApiMixin:
                 for name in names if name in body}
 
     @octoprint.plugin.BlueprintPlugin.route("/test_notify", methods=["POST"])
+    @Permissions.PLUGIN_PINOZCAM_CONTROL.require(403)
     def test_notify(self):
         """Test one selected channel or every configured channel."""
-        denied = self._require_control()
-        if denied is not None:
-            return denied
         # An omitted channel retains the combined-test API behaviour.
         wanted = (flask.request.args.get("channel") or "").strip().lower()
         if wanted and wanted not in ("telegram", "discord", "webhook"):
@@ -946,6 +942,7 @@ class ApiMixin:
                 f"printer.")
 
     @octoprint.plugin.BlueprintPlugin.route("/test_snapshot", methods=["POST"])
+    @Permissions.PLUGIN_PINOZCAM_CONTROL.require(403)
     def test_snapshot(self):
         """Fetch one frame and report what came back.
 
@@ -963,9 +960,6 @@ class ApiMixin:
         A custom URL that fails is reported as URL-specific and does not fall
         back to the webcam.
         """
-        denied = self._require_control()
-        if denied is not None:
-            return denied
         # The URL in the box, not the one last saved. Pressing Test beside a
         # field you have just edited and having it check the previous value is
         # worse than having no button.
@@ -1012,6 +1006,7 @@ class ApiMixin:
 
     @octoprint.plugin.BlueprintPlugin.route(
         "/test_inference", methods=["POST"])
+    @Permissions.PLUGIN_PINOZCAM_CONTROL.require(403)
     def test_inference(self):
         """Run ONE frame end to end and report how long it took.
 
@@ -1025,9 +1020,6 @@ class ApiMixin:
         throughput derived from it. `fetch_ms` and `total_ms` are returned
         separately so camera speed does not affect it.
         """
-        denied = self._require_control()
-        if denied is not None:
-            return denied
         draft = self._draft("cpuSpeedControl", "aiBackend")
         wanted = draft.get("aiBackend") or self.ai_backend
         if wanted not in settings_schema.BY_KEY["aiBackend"].choices:
@@ -1363,11 +1355,9 @@ class ApiMixin:
             available=available_backends(plugin_dir=self.plugin_dir))
 
     @octoprint.plugin.BlueprintPlugin.route("/snapshot_raw", methods=["GET"])
+    @Permissions.PLUGIN_PINOZCAM_CONTROL.require(403)
     def snapshot_raw(self):
         """Return an unmasked snapshot for the mask editor."""
-        denied = self._require_control()
-        if denied is not None:
-            return denied
         raw = self.get_snapshot()
         if raw is None:
             return Response(
@@ -1424,8 +1414,7 @@ class ApiMixin:
             if Permissions.ADMIN.can():
                 return None
         except Exception:                                   # noqa: BLE001
-            # Unresolvable permission: refuse, rather than fall open. The
-            # same fail-closed choice _require_control makes.
+            # Unresolvable permission: refuse, rather than fall open.
             pass
         self._logger.warning(
             "Refusing a test of unsaved values or of a channel that is off "
@@ -1437,29 +1426,14 @@ class ApiMixin:
                            "or a channel that is switched off."}),
             status=403, mimetype="application/json")
 
-    def _require_control(self):
-        """Refuse the request unless the caller may control this plugin.
+    @octoprint.plugin.BlueprintPlugin.errorhandler(403)
+    def forbidden(self, _error):
+        """Every 403 of these routes has the same JSON body.
 
-        Not a decorator. Permissions.PLUGIN_PINOZCAM_CONTROL is a lazy
-        placeholder at import time -- the real permission does not exist
-        until OctoPrint has registered it -- so a decorator evaluated while
-        the module loads raises AttributeError on every request. Resolving
-        it here, per request, is what makes it work.
-
-        Returns a 403 Response to return, or None to continue.
+        OctoPrint 1.8 needs this: its decorator puts the permission itself
+        into the error. OctoPrint cannot write that as JSON, so the answer
+        would be a 500.
         """
-        try:
-            permission = Permissions.PLUGIN_PINOZCAM_CONTROL
-            if permission.can():
-                return None
-        except Exception:
-            # If the permission cannot be resolved at all, fall back to
-            # requiring an admin rather than letting everyone through.
-            try:
-                if Permissions.ADMIN.can():
-                    return None
-            except Exception:
-                pass
         return self._not_permitted()
 
     @staticmethod

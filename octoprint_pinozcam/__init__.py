@@ -349,7 +349,7 @@ def __plugin_load__():
     __plugin_hooks__ = {
         "octoprint.plugin.softwareupdate.check_config": plugin.get_update_information,
         # Without this line OctoPrint never creates PLUGIN_PINOZCAM_CONTROL,
-        # and _require_control() (api.py) quietly falls back to ADMIN-only:
-        # administrators notice nothing, the "users" group gets 403.
+        # and the routes that need it (api.py) fail for everybody, also for an
+        # administrator.
         "octoprint.access.permissions": plugin.get_additional_permissions,
     }
